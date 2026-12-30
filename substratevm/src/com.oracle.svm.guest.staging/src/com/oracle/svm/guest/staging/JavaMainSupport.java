@@ -51,8 +51,7 @@ import com.oracle.svm.shared.util.ReflectionUtil;
  * Main-method state installed by the image builder for Java main images.
  * <p>
  * This class contains the method handles, declaring class name, and argument state needed to invoke
- * the application Java main method. Launcher control flow, C argument handling, thread setup,
- * shutdown, and other runtime behavior are owned by {@code com.oracle.svm.core.JavaMainWrapper}.
+ * the application Java main method. {@link JavaMainWrapper} coordinates startup and shutdown.
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
 public class JavaMainSupport {

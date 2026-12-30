@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,10 +30,9 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ParsingReason;
-import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.c.NonmovableArrays;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.isolated.IsolatedCompilationExceptionDispatch;
@@ -46,25 +45,38 @@ import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
 import com.oracle.svm.core.graal.thread.StoreVMThreadLocalNode;
 import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfos;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
+import com.oracle.svm.guest.staging.core.thread.MonitorThreadAccess;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.VMThreadLocalTable;
+import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
+import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.nodes.ReadReservedRegister;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.memory.MemoryOrderMode;
+import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.Receiver;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInlineOnlyInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.graal.compiler.replacements.ReplacementsUtil;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
@@ -84,6 +96,11 @@ public class VMThreadFeature implements InternalFeature {
             var collector = ImageLayerBuildingSupport.buildingImageLayer() ? new LayeredVMThreadLocalCollector() : new VMThreadLocalCollector();
             ImageSingletons.add(VMThreadLocalCollector.class, collector);
             ImageSingletons.add(VMThreadLocalSupport.class, new VMThreadLocalSupport());
+            GuestImageSingletonSupport.installRuntimeInstance(VMThreadLocalSupport.class, VMThreadLocalSupport.class);
+            if (GuestAccess.get().isFullyIsolated()) {
+                var table = GuestAccess.get().lookupType(VMThreadLocalTable.class);
+                GuestImageSingletonSupport.add(table, JVMCIReflectionUtil.newInstance(table));
+            }
         }
 
         threadLocalCollector = ImageSingletons.lookup(VMThreadLocalCollector.class);
@@ -110,7 +127,26 @@ public class VMThreadFeature implements InternalFeature {
          * snippet graphs, especially for runtime compilation, and likely the added complexity would
          * outweigh the benefits.
          */
-        config.registerObjectReplacer(threadLocalCollector);
+        DuringSetupAccessImpl access = (DuringSetupAccessImpl) config;
+        GuestVMThreadLocals guestLocals = threadLocalCollector.guestLocals;
+        if (guestLocals != null) {
+            var hostVM = access.getHostVM();
+            access.registerJVMCIObjectReplacer(source -> {
+                if (!hostVM.isRelocatedPointer(source) && guestLocals.keyType.isInstance(source)) {
+                    guestLocals.forGuestKey(threadLocalCollector, source);
+                }
+                return source;
+            });
+        } else {
+            access.registerObjectReplacer(threadLocalCollector);
+        }
+    }
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess config) {
+        if (threadLocalCollector.guestLocals != null) {
+            threadLocalCollector.guestLocals.beforeAnalysis((BeforeAnalysisAccessImpl) config);
+        }
     }
 
     /**
@@ -149,6 +185,29 @@ public class VMThreadFeature implements InternalFeature {
         }
 
         registerAddressAccessors(new Registration(plugins.getInvocationPlugins(), FastThreadLocalBytes.class));
+
+        /* Snippets must use the same thread locals that the scheduler updates. */
+        Registration carrier = new Registration(plugins.getInvocationPlugins(), CarrierThreadAccess.class);
+        registerSnippetKey(carrier, "snippetCarrierThreadKey", CarrierThreadAccess.currentThread);
+        Registration monitor = new Registration(plugins.getInvocationPlugins(), MonitorThreadAccess.class);
+        registerSnippetKey(monitor, "snippetThreadIdKey", MonitorThreadAccess.currentVThreadId);
+        monitor.register(new RequiredInlineOnlyInvocationPlugin("snippetAssertionsEnabled") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(ReplacementsUtil.REPLACEMENTS_ASSERTIONS_ENABLED));
+                return true;
+            }
+        });
+    }
+
+    private static void registerSnippetKey(Registration registration, String name, FastThreadLocal key) {
+        registration.register(new RequiredInlineOnlyInvocationPlugin(name) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.addPush(JavaKind.Object, ConstantNode.forConstant(b.getSnippetReflection().forObject(key), b.getMetaAccess()));
+                return true;
+            }
+        });
     }
 
     private void registerAddressAccessors(Registration r) {
@@ -211,7 +270,8 @@ public class VMThreadFeature implements InternalFeature {
     private boolean handleGet(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode threadNode, boolean isVolatile) {
         VMThreadLocalInfo threadLocalInfo = threadLocalCollector.findInfo(b, receiver.get(true));
 
-        LoadVMThreadLocalNode node = new LoadVMThreadLocalNode(b.getMetaAccess(), threadLocalInfo, threadNode, threadLocalObjectReadBarrierType(threadLocalInfo),
+        LoadVMThreadLocalNode node = new LoadVMThreadLocalNode(threadLocalCollector.valueType(threadLocalInfo, b.getMetaAccess()), threadLocalInfo, threadNode, threadLocalObjectReadBarrierType(
+                        threadLocalInfo),
                         isVolatile ? MemoryOrderMode.VOLATILE : MemoryOrderMode.PLAIN);
         b.addPush(targetMethod.getSignature().getReturnKind(), node);
 
@@ -293,13 +353,23 @@ public class VMThreadFeature implements InternalFeature {
             encoder.add(referenceMap);
             NonmovableArray<Byte> referenceMapEncoding = encoder.encodeAll();
 
-            var threadLocalSupport = ImageSingletons.lookup(VMThreadLocalSupport.class);
-            threadLocalSupport.vmThreadReferenceMapEncoding = NonmovableArrays.getHostedArray(referenceMapEncoding);
-            threadLocalSupport.vmThreadReferenceMapIndex = encoder.lookupEncoding(referenceMap);
-            threadLocalSupport.vmThreadSize = nextOffset;
+            byte[] encoding = NonmovableArrays.getHostedArray(referenceMapEncoding);
+            long mapIndex = encoder.lookupEncoding(referenceMap);
+            ImageSingletons.lookup(VMThreadLocalSupport.class).installLayout(encoding, mapIndex, nextOffset);
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                var support = guest.lookupType(VMThreadLocalSupport.class);
+                var install = guest.lookupMethod(support, "installLayout", byte[].class, long.class, int.class);
+                guest.invoke(install, GuestImageSingletonSupport.lookup(support), guest.getSnippetReflection().forObject(encoding), JavaConstant.forLong(mapIndex), JavaConstant.forInt(nextOffset));
+            }
 
             /* Remember the final sorted list. */
-            VMThreadLocalInfos.setInfos(threadLocalCollector.getSortedThreadLocalInfos());
+            var infos = threadLocalCollector.getSortedThreadLocalInfos();
+            if (threadLocalCollector.guestLocals != null) {
+                threadLocalCollector.guestLocals.installLayout(infos);
+            } else {
+                VMThreadLocalInfos.setInfos(infos);
+            }
         }
     }
 }

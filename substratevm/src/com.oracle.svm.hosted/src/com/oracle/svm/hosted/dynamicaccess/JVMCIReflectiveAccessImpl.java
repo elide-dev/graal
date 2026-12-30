@@ -26,37 +26,30 @@ package com.oracle.svm.hosted.dynamicaccess;
 
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Arrays;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
-import com.oracle.svm.hosted.ReflectiveAccessImpl;
+import com.oracle.svm.hosted.DynamicAccessSupport;
+import com.oracle.svm.hosted.reflect.proxy.ProxyRegistry;
+import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.GuestType;
-import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.OriginalFieldProvider;
-import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
 import com.oracle.svm.util.dynamicaccess.JVMCIReflectiveAccess;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
-/**
- * This implementation is not yet Terminus-ready: it converts JVMCI metadata back to core
- * reflection objects before delegating to {@link ReflectiveAccessImpl}. GR-76813 tracks replacing
- * the generic fallback; GR-71804 tracks the serialization-specific fallback.
- */
 public final class JVMCIReflectiveAccessImpl implements JVMCIReflectiveAccess {
-    private final ReflectiveAccessImpl rdaInstance;
     private static JVMCIReflectiveAccess instance;
 
     private JVMCIReflectiveAccessImpl() {
-        rdaInstance = ReflectiveAccessImpl.singleton();
     }
 
     public static JVMCIReflectiveAccess singleton() {
@@ -69,21 +62,24 @@ public final class JVMCIReflectiveAccessImpl implements JVMCIReflectiveAccess {
     @Override
     public void register(AccessCondition condition, ResolvedJavaType... types) {
         for (ResolvedJavaType type : types) {
-            rdaInstance.register(condition, OriginalClassProvider.getJavaClass(type));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following classes for reflection: " + type);
+            JVMCIRegistrationSupport.forReflection().register(condition, false, type);
         }
     }
 
     @Override
     public void register(AccessCondition condition, ResolvedJavaMethod... methods) {
         for (ResolvedJavaMethod method : methods) {
-            rdaInstance.register(condition, OriginalMethodProvider.getJavaMethod(method));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following methods for reflection: " + method);
+            JVMCIRegistrationSupport.forReflection().register(condition, false, method);
         }
     }
 
     @Override
     public void register(AccessCondition condition, ResolvedJavaField... fields) {
         for (ResolvedJavaField field : fields) {
-            rdaInstance.register(condition, OriginalFieldProvider.getJavaField(field));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following fields for reflection: " + field);
+            JVMCIRegistrationSupport.forReflection().register(condition, false, false, field);
         }
     }
 
@@ -127,8 +123,9 @@ public final class JVMCIReflectiveAccessImpl implements JVMCIReflectiveAccess {
     public void registerForSerialization(JavaConstant condition, ResolvedJavaType... types) {
         AccessCondition accessCondition = JVMCIAccessCondition.guestAccessCondition(condition);
         for (ResolvedJavaType type : types) {
-            // GR-71804 tracks registering serialization metadata without converting to Class objects.
-            rdaInstance.registerForSerialization(accessCondition, OriginalClassProvider.getJavaClass(type));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(accessCondition, "following classes for serialization: " + type);
+            SerializationFeature.register(accessCondition, type);
+            JVMCIRegistrationSupport.forReflection().register(accessCondition, false, type);
         }
     }
 
@@ -147,12 +144,12 @@ public final class JVMCIReflectiveAccessImpl implements JVMCIReflectiveAccess {
     @Override
     public ResolvedJavaType registerProxy(JavaConstant condition, ResolvedJavaType... interfaces) {
         AccessCondition accessCondition = JVMCIAccessCondition.guestAccessCondition(condition);
-        List<Class<?>> reflectionInterfaces = new ArrayList<>();
-        for (ResolvedJavaType intf : interfaces) {
-            reflectionInterfaces.add(OriginalClassProvider.getJavaClass(intf));
+        DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(accessCondition, "following interfaces that define a dynamic proxy class: " + Arrays.toString(interfaces));
+        ResolvedJavaType proxy = ImageSingletons.lookup(ProxyRegistry.class).registerResolvedProxy(accessCondition, false, interfaces);
+        if (proxy != null) {
+            register(accessCondition, proxy);
         }
-        Class<?> proxy = rdaInstance.registerProxy(accessCondition, reflectionInterfaces.toArray(Class[]::new));
-        return GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(proxy);
+        return proxy;
     }
 
     /**
@@ -172,7 +169,8 @@ public final class JVMCIReflectiveAccessImpl implements JVMCIReflectiveAccess {
     public void registerForUnsafeAllocation(JavaConstant condition, ResolvedJavaType... types) {
         AccessCondition accessCondition = JVMCIAccessCondition.guestAccessCondition(condition);
         for (ResolvedJavaType type : types) {
-            rdaInstance.registerForUnsafeAllocation(accessCondition, OriginalClassProvider.getJavaClass(type));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(accessCondition, "following classes for reflection and unsafe allocation: " + type);
+            JVMCIRegistrationSupport.forReflection().registerUnsafeAllocation(accessCondition, false, type);
         }
     }
 

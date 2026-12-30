@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.analysis;
 
-import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.concurrent.ConcurrentHashMap;
@@ -49,16 +48,21 @@ import com.oracle.svm.hosted.code.IncompatibleClassChangeFallbackMethod;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.java.StoreFieldNode;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.code.BytecodePosition;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.Signature;
 
 public class NativeImagePointsToAnalysis extends PointsToAnalysis implements Inflation {
@@ -104,6 +108,17 @@ public class NativeImagePointsToAnalysis extends PointsToAnalysis implements Inf
     @Override
     public void processSnippetGraph(StructuredGraph graph) {
         registerUsedElements(graph, true);
+        /*
+         * Snippets are scanned for reachability without building method type flows. A store
+         * marks the field as written, but its value never reaches the field's flow. In particular,
+         * a counter updated only by snippets would otherwise appear to always contain zero.
+         */
+        for (StoreFieldNode store : graph.getNodes().filter(StoreFieldNode.class)) {
+            AnalysisField field = (AnalysisField) store.field();
+            if (field.getJavaKind().isPrimitive()) {
+                field.injectFieldValueBound();
+            }
+        }
     }
 
     @Override
@@ -222,7 +237,7 @@ public class NativeImagePointsToAnalysis extends PointsToAnalysis implements Inf
             }
 
             var uniqueFallbackMethod = fallbackMethods.computeIfAbsent(new FallbackDescriptor(resolvingType, method.getName(), method.getSignature()),
-                            _ -> new IncompatibleClassChangeFallbackMethod(resolvingType.getWrapped(), method.getWrapped(), findResolutionError(resolvingType, method.getJavaMethod())));
+                            _ -> new IncompatibleClassChangeFallbackMethod(resolvingType.getWrapped(), method.getWrapped(), findResolutionError(resolvingType, method)));
             return getUniverse().lookup(uniqueFallbackMethod);
         }
         return super.fallbackResolveConcreteMethod(resolvingType, method);
@@ -234,25 +249,34 @@ public class NativeImagePointsToAnalysis extends PointsToAnalysis implements Inf
      * down the class hierarchy to see if there would be an appropriate method with a matching
      * signature which is just not accessible.
      *
-     * We do all the method lookups (to search for a method with the same signature as searchMethod)
-     * using reflection and not JVMCI because the lookup can throw all sorts of errors, and we want
-     * to ignore the errors without any possible side effect on AnalysisType and AnalysisMethod.
+     * Perform the reflective lookup in the VM owning the class. Walk the original hierarchy
+     * so that failed lookups cannot cause more analysis types or methods to be created.
      */
-    private static Class<? extends IncompatibleClassChangeError> findResolutionError(AnalysisType resolvingType, Executable searchMethod) {
-        if (searchMethod != null) {
-            Class<?>[] searchSignature = searchMethod.getParameterTypes();
-            for (Class<?> cur = OriginalClassProvider.getJavaClass(resolvingType); cur != null; cur = cur.getSuperclass()) {
-                Method found;
+    private static Class<? extends IncompatibleClassChangeError> findResolutionError(AnalysisType resolvingType, AnalysisMethod searchMethod) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant executable;
+        try {
+            executable = JVMCIReflectionUtil.asReflectionConstant(guest, searchMethod);
+        } catch (IllegalArgumentException | LinkageError ignored) {
+            return AbstractMethodError.class;
+        }
+        if (executable != null && !executable.isNull()) {
+            var methodType = guest.lookupType(Method.class);
+            var parameters = guest.invoke(guest.lookupMethod(methodType, "getParameterTypes"), executable);
+            var name = guest.asGuestString(searchMethod.getName());
+            var lookup = guest.lookupMethod(guest.elements.java_lang_Class, "getDeclaredMethod", String.class, Class[].class);
+            var modifiers = guest.lookupMethod(methodType, "getModifiers");
+            for (ResolvedJavaType cur = OriginalClassProvider.getOriginalType(resolvingType); cur != null; cur = cur.getSuperclass()) {
+                int flags;
                 try {
-                    found = cur.getDeclaredMethod(searchMethod.getName(), searchSignature);
-                } catch (Throwable ex) {
-                    /*
-                     * Method does not exist, a linkage error was thrown, or something else random
-                     * is wrong with the class files. Ignore this class.
-                     */
+                    var mirror = guest.getProviders().getConstantReflection().asJavaClass(cur);
+                    JavaConstant found = guest.invoke(lookup, mirror, name, parameters);
+                    flags = guest.invoke(modifiers, found).asInt();
+                } catch (jdk.graal.compiler.vmaccess.InvocationException | LinkageError ignored) {
+                    // The method is missing or a signature could not be linked. Try the superclass.
                     continue;
                 }
-                if (Modifier.isAbstract(found.getModifiers()) || Modifier.isPrivate(found.getModifiers()) || Modifier.isStatic(found.getModifiers())) {
+                if (Modifier.isAbstract(flags) || Modifier.isPrivate(flags) || Modifier.isStatic(flags)) {
                     /*
                      * We found a method with a matching signature, but it does not have an
                      * implementation, or it is a private / static method that does not count from
@@ -268,7 +292,7 @@ public class NativeImagePointsToAnalysis extends PointsToAnalysis implements Inf
                 }
             }
         }
-        /* Not matching method found at all. */
+        /* No matching method was found. */
         return AbstractMethodError.class;
     }
 }

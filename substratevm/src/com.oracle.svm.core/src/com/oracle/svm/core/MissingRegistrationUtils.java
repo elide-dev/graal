@@ -51,6 +51,7 @@ import com.oracle.svm.core.util.ExitStatus;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.StringUtil;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.util.json.JsonPrettyWriter;
 import jdk.graal.compiler.util.json.JsonPrintable;
@@ -58,6 +59,8 @@ import jdk.graal.compiler.util.json.JsonWriter;
 
 public class MissingRegistrationUtils {
 
+    /** The builder resolves the option selectors. Only the resulting class filter lives in the guest. */
+    @Fold
     public static boolean throwMissingRegistrationErrors() {
         return ThrowMissingRegistrationErrors.hasBeenSet();
     }

@@ -38,6 +38,7 @@ import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
+import com.oracle.svm.guest.staging.core.hub.ClassLoadingConfiguration;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
@@ -238,7 +239,7 @@ public class RuntimeClassLoading {
     public static final class NoRuntimeClassLoading implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return !isSupported();
+            return !ClassLoadingConfiguration.singleton().runtimeClassLoadingSupported();
         }
     }
 
@@ -246,7 +247,7 @@ public class RuntimeClassLoading {
     public static final class WithRuntimeClassLoading implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return isSupported();
+            return ClassLoadingConfiguration.singleton().runtimeClassLoadingSupported();
         }
     }
 }

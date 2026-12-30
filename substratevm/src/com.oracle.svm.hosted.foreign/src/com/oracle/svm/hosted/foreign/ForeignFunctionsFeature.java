@@ -25,26 +25,23 @@
 package com.oracle.svm.hosted.foreign;
 
 import static com.oracle.svm.core.invoke.MethodHandleUtils.JLI_PACKAGE;
-import static java.lang.invoke.MethodHandles.exactInvoker;
-import static java.lang.invoke.MethodHandles.insertArguments;
+import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.HAS_SIDE_EFFECT;
 
+import java.lang.reflect.Method;
+import java.lang.invoke.MethodHandles.Lookup;
+import java.lang.invoke.MethodHandles;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.constant.DirectMethodHandleDesc;
-import java.lang.constant.DirectMethodHandleDesc.Kind;
 import java.lang.foreign.AddressLayout;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodHandles.Lookup;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
 import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -60,44 +57,39 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.nativeimage.c.type.CIntPointer;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import com.oracle.svm.util.GuestAccess;
-import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
-import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
+import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.configure.ConfigurationParser;
-import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.ForeignSupport;
-import com.oracle.svm.core.JavaMemoryUtil;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.IsolateListenerSupport;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
-import com.oracle.svm.core.code.FactoryMethodHolder;
-import com.oracle.svm.core.code.FactoryThrowMethodHolder;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.foreign.AbiUtils;
 import com.oracle.svm.core.foreign.DowncallHandleLinker;
+import com.oracle.svm.core.foreign.ForeignAPIPredicates.SharedArenaConfiguration;
+import com.oracle.svm.core.foreign.ForeignFunctionCalls;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.JavaEntryPointInfo;
 import com.oracle.svm.core.foreign.LinkedUpcallPool;
@@ -118,11 +110,19 @@ import com.oracle.svm.core.methodhandles.MethodHandleLinkInfo;
 import com.oracle.svm.core.methodhandles.RuntimeMethodHandleLinker;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
-import com.oracle.svm.core.sboutlining.OutlinedSBMethodHolder;
+import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
+import com.oracle.svm.guest.staging.core.JavaMemoryUtil;
+import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.code.FactoryMethodHolder;
+import com.oracle.svm.guest.staging.core.code.FactoryThrowMethodHolder;
+import com.oracle.svm.guest.staging.core.code.OutlinedSBMethodHolder;
+import com.oracle.svm.guest.staging.core.foreign.CallStateCapture;
+import com.oracle.svm.guest.staging.core.invoke.VarHandleInitialization;
+import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
@@ -134,9 +134,10 @@ import com.oracle.svm.hosted.c.codegen.CCompilerInvoker;
 import com.oracle.svm.hosted.c.util.FileUtils;
 import com.oracle.svm.hosted.code.CEntryPointData;
 import com.oracle.svm.hosted.config.ConfigurationParserUtils;
-import com.oracle.svm.hosted.jdk.VarHandleFeature;
+import com.oracle.svm.hosted.dynamicaccess.GuestForeignDescriptors;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -148,7 +149,13 @@ import com.oracle.svm.shared.util.ModuleSupport;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
+import com.oracle.svm.util.OriginalClassProvider;
+import com.oracle.svm.util.OriginalMethodProvider;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.debug.GraalError;
@@ -157,6 +164,7 @@ import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInlineOnlyInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.NodePlugin;
@@ -173,10 +181,8 @@ import jdk.graal.compiler.word.WordTypes;
 import jdk.internal.foreign.AbstractMemorySegmentImpl;
 import jdk.internal.foreign.MemorySessionImpl;
 import jdk.internal.foreign.NativeMemorySegmentImpl;
-import jdk.internal.foreign.abi.AbstractLinker;
+import jdk.internal.foreign.abi.CapturableState;
 import jdk.internal.foreign.abi.LinkerOptions;
-import jdk.internal.foreign.abi.NativeEntryPoint;
-import jdk.internal.foreign.abi.SharedUtils;
 import jdk.internal.misc.ScopedMemoryAccess.ScopedAccessError;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -189,6 +195,8 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 @Platforms(Platform.HOSTED_ONLY.class)
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSupport {
+    static final SnippetRuntime.SubstrateForeignCallDescriptor CAPTURE_CALL_STATE = SnippetRuntime.findForeignCall(CallStateCapture.class,
+                    "captureCallState", HAS_SIDE_EFFECT, LocationIdentity.any());
 
     private static final Map<String, String[]> REQUIRES_CONCEALED = Map.of(
                     "jdk.internal.vm.ci", new String[]{"jdk.vm.ci.code", "jdk.vm.ci.meta", "jdk.vm.ci.amd64", "jdk.vm.ci.aarch64"},
@@ -230,8 +238,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     private final Deque<AnalysisMethod> pendingRuntimeCompilationEntries = new ConcurrentLinkedDeque<>();
     private volatile FeatureImpl.BeforeAnalysisAccessImpl analysisAccess;
     private volatile Lookup implLookup;
+    private final DirectUpcallStubFactory directUpcallStubFactory = new DirectUpcallStubFactory();
 
-    private final Deque<Object> nativeEntryPointsInImageHeap = new ConcurrentLinkedDeque<>();
+    private final Deque<JavaConstant> nativeEntryPointsInImageHeap = new ConcurrentLinkedDeque<>();
 
     @Fold
     public static ForeignFunctionsFeature singleton() {
@@ -250,6 +259,17 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             implLookup = result;
         }
         return result;
+    }
+
+    @Override
+    public void registerGuestDirectUpcall(AccessCondition condition, JavaConstant target, JavaConstant descriptor, JavaConstant[] options) {
+        GuestAccess guest = GuestAccess.get();
+        FunctionDescriptor fd = GuestForeignDescriptors.descriptor(guest, descriptor);
+        Linker.Option[] decoded = new Linker.Option[options.length];
+        for (int i = 0; i < decoded.length; i++) {
+            decoded[i] = GuestForeignDescriptors.option(guest, options[i]);
+        }
+        accessSupport.registerDirectUpcall(condition, target, descriptor, options, fd, decoded);
     }
 
     @Override
@@ -296,28 +316,11 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     private record SharedDesc(FunctionDescriptor fd, LinkerOptions options) {
     }
 
-    private record DirectUpcallDesc(MethodHandle mh, DirectMethodHandleDesc mhDesc, FunctionDescriptor fd, LinkerOptions options) {
-
-        public SharedDesc toSharedDesc() {
-            return new SharedDesc(fd, options);
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            if (this == o || !(o instanceof DirectUpcallDesc that)) {
-                return this == o;
-            }
-            return Objects.equals(mhDesc, that.mhDesc) && Objects.equals(fd, that.fd) && Objects.equals(options, that.options);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(mhDesc, fd, options);
-        }
+    private record DirectUpcallDesc(GuestDirectUpcalls.Target target, JavaConstant descriptor, JavaConstant guestOptions, SharedDesc signature) {
     }
 
     @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
-    private final class RuntimeForeignAccessSupportImpl extends ConditionalConfigurationRegistry implements StronglyTypedRuntimeForeignAccessSupport {
+    private final class RuntimeForeignAccessSupportImpl extends ConditionalConfigurationRegistry implements ForeignFunctionsConfigurationParser.RegistrationSupport {
 
         private AnalysisMetaAccess analysisMetaAccess;
 
@@ -401,29 +404,34 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public void registerForDirectUpcall(AccessCondition condition, MethodHandle target, FunctionDescriptor desc, Linker.Option... options) {
-            abortIfSealed();
-            DirectMethodHandleDesc directMethodHandleDesc = target.describeConstable()
-                            .filter(x -> x instanceof DirectMethodHandleDesc dmh && (dmh.kind() == Kind.STATIC || dmh.kind() == Kind.VIRTUAL || dmh.kind() == Kind.SPECIAL))
-                            .map(x -> ((DirectMethodHandleDesc) x))
-                            .orElseThrow(() -> new IllegalArgumentException("Target must be a direct method handle to a static, virtual, or special method"));
+        public void registerConfiguredDirectUpcall(AccessCondition condition, ResolvedJavaMethod method, FunctionDescriptor desc, Linker.Option[] options) {
+            // The metadata parser validates that this JDK accepts no upcall options.
+            VMError.guarantee(options.length == 0, "Unexpected configured upcall options");
+            JavaConstant target = GuestDirectUpcalls.unreflect(method);
+            JavaConstant descriptor = GuestForeignDescriptors.asGuestDescriptor(GuestAccess.get(), desc);
+            registerDirectUpcall(condition, target, descriptor, new JavaConstant[0], desc, options);
+        }
 
-            /*
-             * The call 'lookup.revealDirect' can only succeed if the method handle is
-             * crackable. The call is expected to succeed because we already call
-             * 'describeConstable' before and this also requires the method handle to be crackable.
-             * Further, since we use Lookup.IMPL_LOOKUP, we also do not expect any access violation
-             * exceptions.
-             */
-            Lookup lookup = getImplLookup();
-            Executable method = lookup.revealDirect(Objects.requireNonNull(target)).reflectAs(Executable.class, lookup);
+        @Override
+        public void registerForDirectUpcall(AccessCondition condition, MethodHandle target, FunctionDescriptor desc, Linker.Option... options) {
+            var reflection = GuestAccess.get().getSnippetReflection();
+            JavaConstant[] guestOptions = new JavaConstant[options.length];
+            for (int i = 0; i < options.length; i++) {
+                guestOptions[i] = reflection.forObject(options[i]);
+            }
+            registerDirectUpcall(condition, reflection.forObject(target), reflection.forObject(desc), guestOptions, desc, options);
+        }
+
+        void registerDirectUpcall(AccessCondition condition, JavaConstant target, JavaConstant descriptor, JavaConstant[] guestOptions, FunctionDescriptor fd, Linker.Option[] options) {
+            abortIfSealed();
+            var resolved = GuestDirectUpcalls.resolve(target);
             try {
-                LinkerOptions linkerOptions = LinkerOptions.forUpcall(desc, options);
-                DirectUpcallDesc directUpcallDesc = new DirectUpcallDesc(target, directMethodHandleDesc, desc, linkerOptions);
+                var signature = new SharedDesc(fd, LinkerOptions.forUpcall(fd, options));
+                var direct = new DirectUpcallDesc(resolved, descriptor, GuestDirectUpcalls.options(descriptor, guestOptions), signature);
                 runConditionalTask(condition, _ -> {
-                    ImageSingletons.lookup(RuntimeReflectionSupport.class).register(AccessCondition.unconditional(), false, method);
-                    createStub(UpcallStubFactory.INSTANCE, directUpcallDesc.toSharedDesc());
-                    createStub(DirectUpcallStubFactory.INSTANCE, directUpcallDesc);
+                    JVMCIRuntimeReflection.register(resolved.method());
+                    createStub(UpcallStubFactory.INSTANCE, signature);
+                    createStub(directUpcallStubFactory, direct);
                 });
             } catch (IllegalArgumentException e) {
                 throw UserError.abort(e, "Could not register direct upcall");
@@ -498,7 +506,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                     return getNeverAccessesSharedArenaMethods().contains(((HostedMethod) method).getWrapped());
                 }));
             } else {
-                sharedArenaPhases.appendPhase(new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), foreignFunctionsRuntime));
+                sharedArenaPhases.appendPhase(new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), foreignFunctionsRuntime::isSafeCallee));
             }
             /*
              * After we injected all necessary scope wide session checks we need to cleanup any new,
@@ -551,12 +559,23 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         abiUtils = AbiUtils.create();
         accessSupport = new RuntimeForeignAccessSupportImpl();
         foreignFunctionsRuntime = new ForeignFunctionsRuntime(abiUtils, accessSupport::ensureDowncallStubCreated,
-                        accessSupport::ensureDowncallStubInvokerCreated);
+                        accessSupport::ensureDowncallStubInvokerCreated, SubstrateOptions.ForeignUpcallSlots.getValue() != 0);
         ImageSingletons.add(RuntimeForeignAccessSupport.class, accessSupport);
         ImageSingletons.add(AbiUtils.class, abiUtils);
-        ImageSingletons.add(ForeignSupport.class, foreignFunctionsRuntime);
+        ImageSingletons.add(ForeignSupport.class, new ForeignFunctionCalls());
+        GuestImageSingletonSupport.installRuntimeInstance(ForeignFunctionCalls.class, ForeignSupport.class);
         ImageSingletons.add(ForeignFunctionsRuntime.class, foreignFunctionsRuntime);
+        GuestForeignFunctions.install(abiUtils, foreignFunctionsRuntime.getLinkedPool() != null);
         ImageSingletons.add(ForeignHostedSupport.class, this);
+
+        boolean sharedArenas = SubstrateOptions.isSharedArenaSupportEnabled();
+        ImageSingletons.add(SharedArenaConfiguration.class, new SharedArenaConfiguration(sharedArenas));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            ResolvedJavaType type = guest.lookupType(SharedArenaConfiguration.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, JavaConstant.forBoolean(sharedArenas)));
+        }
         if (specializesDowncalls()) {
             downcallHandleLinker = new DowncallHandleLinker();
             ImageSingletons.add(RuntimeMethodHandleLinker.class, downcallHandleLinker);
@@ -570,9 +589,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
      * benefit: from AOT-compiled code, a handle that is not a compilation constant is invoked by
      * the lambda form interpreter either way. Layered images are not supported, because the
      * entry methods of the handles are indexed per layer (see {@link DowncallHandleLinker}).
+     * Building a specialized handle also requires the lookup and the generated entry class to
+     * be in the same VM as the runtime compiler.
      */
     private static boolean specializesDowncalls() {
-        return ForeignFunctionsRuntime.areFunctionCallsSupported() && SubstrateOptions.ConcealedOptions.SpecializeForeignDowncalls.getValue() && RuntimeCompilation.isEnabled() &&
+        return !GuestAccess.get().isFullyIsolated() && ForeignFunctionsRuntime.areFunctionCallsSupported() && SubstrateOptions.ConcealedOptions.SpecializeForeignDowncalls.getValue() &&
+                        RuntimeCompilation.isEnabled() &&
                         !ImageLayerBuildingSupport.buildingImageLayer();
     }
 
@@ -583,6 +605,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                 throw UserError.abort("ForeignUpcallSlots requires a native, non-layered FFM image without software CFI.");
             }
             IsolateListenerSupport.singleton().register(foreignFunctionsRuntime.getLinkedPool());
+            GuestForeignFunctions.registerLinkedPool();
         }
         var access = (FeatureImpl.DuringSetupAccessImpl) a;
         accessSupport.duringSetup(access.getMetaAccess(), access.getUniverse());
@@ -594,7 +617,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
         ImageClassLoader imageClassLoader = access.getImageClassLoader();
         ConfigurationParserUtils.parseAndRegisterConfigurationsFromCombinedFile(getConfigurationParser(imageClassLoader), imageClassLoader, "panama foreign");
-        a.registerObjectReachabilityHandler(nativeEntryPointsInImageHeap::add, NativeEntryPoint.class);
+        access.registerObjectReachabilityHandler(nativeEntryPointsInImageHeap::add, GuestAccess.get().elements.jdk_internal_foreign_abi_NativeEntryPoint);
     }
 
     @Override
@@ -636,12 +659,14 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     }
 
     @Override
-    public void beforeCompilation(BeforeCompilationAccess access) {
+    public void beforeCompilation(BeforeCompilationAccess a) {
+        var access = (FeatureImpl.BeforeCompilationAccessImpl) a;
         if (ForeignFunctionsRuntime.areFunctionCallsSupported() && foreignFunctionsRuntime.getLinkedPool() == null) {
-            FeatureImpl.BeforeCompilationAccessImpl a = (FeatureImpl.BeforeCompilationAccessImpl) access;
-            SubstrateBackend b = a.getRuntimeConfiguration().getBackendForNormalMethod();
+            SubstrateBackend b = access.getRuntimeConfiguration().getBackendForNormalMethod();
             if (b instanceof SubstrateBackendWithAssembler<?> bAsm) {
-                foreignFunctionsRuntime.generateTrampolineTemplate(bAsm);
+                var code = abiUtils.generateTrampolineTemplate(bAsm);
+                foreignFunctionsRuntime.setTrampolineTemplate(code.assembly(), code.isolateOffset(), code.methodHandleOffset(), code.stubOffset());
+                GuestForeignFunctions.installTrampoline(code);
             } else {
                 throw VMError.shouldNotReachHere("Support for the Foreign Function and Memory API needs a backend with an assembler, it is not available with backend %s", b.getClass());
             }
@@ -673,7 +698,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
         U generateStub(MetaAccessProvider metaAccessProvider, AnalysisUniverse universe, S stubDescriptor);
 
-        boolean registerStub(ForeignFunctionsRuntime runtime, S stubDescriptor, CFunctionPointer stubPointer);
+        boolean registerStub(ForeignFunctionsRuntime runtime, S stubDescriptor, MethodPointer stubPointer);
 
         boolean stubExists(ForeignFunctionsRuntime runtime, S key);
 
@@ -694,8 +719,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, NativeEntryPointInfo stubDescriptor, CFunctionPointer stubPointer) {
-            return runtime.addDowncallStubPointer(stubDescriptor, stubPointer);
+        public boolean registerStub(ForeignFunctionsRuntime runtime, NativeEntryPointInfo stubDescriptor, MethodPointer stubPointer) {
+            if (runtime.addDowncallStubPointer(stubDescriptor, stubPointer)) {
+                GuestForeignFunctions.registerDowncall(stubDescriptor, stubPointer);
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -724,8 +753,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, MethodType methodType, CFunctionPointer stubPointer) {
-            return runtime.addDowncallStubInvokerPointer(methodType, stubPointer);
+        public boolean registerStub(ForeignFunctionsRuntime runtime, MethodType methodType, MethodPointer stubPointer) {
+            if (runtime.addDowncallStubInvokerPointer(methodType, stubPointer)) {
+                GuestForeignFunctions.registerInvoker(methodType, stubPointer);
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -739,8 +772,8 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
     }
 
-    private record DirectUpcall(DirectMethodHandleDesc targetDesc, MethodHandle bindings, FunctionDescriptor nativeFd, JavaEntryPointInfo nativeJep, JavaEntryPointInfo targetJep,
-                    boolean injectedReceiver) {
+    private record DirectUpcall(DirectMethodHandleDesc targetDesc, JavaConstant guestTargetDesc, JavaConstant bindings, FunctionDescriptor nativeFd, JavaConstant guestNativeFd,
+                    JavaEntryPointInfo nativeJep, JavaEntryPointInfo targetJep, boolean injectedReceiver) {
         @Override
         public boolean equals(Object o) {
             if (this == o || !(o instanceof DirectUpcall that)) {
@@ -769,8 +802,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, JavaEntryPointInfo stubDescriptor, CFunctionPointer stubPointer) {
-            return runtime.addUpcallStubPointer(stubDescriptor, stubPointer);
+        public boolean registerStub(ForeignFunctionsRuntime runtime, JavaEntryPointInfo stubDescriptor, MethodPointer stubPointer) {
+            if (runtime.addUpcallStubPointer(stubDescriptor, stubPointer)) {
+                GuestForeignFunctions.registerUpcall(stubDescriptor, stubPointer);
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -784,106 +821,28 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
     }
 
-    /**
-     * The DirectMethodHandle provided by the "user" is not directly called but will be wrapped into
-     * other method handles that do appropriate argument and result value conversions.
-     * <p>
-     * However, there is no clean way to get access to the MethodHandle that is actually executed by
-     * the upcall stub. This class extracts the 'UpcallStubFactory' and then re-creates an equal
-     * method handle. This one is then passed to the DirectUpcallStub and is there subject for
-     * intrinsification.
-     */
+    /** Builder-side ABI selection and stub generation. Each build owns its guest binding cache. */
     private static final class DirectUpcallStubFactory implements StubFactory<DirectUpcall, DirectUpcallDesc, UpcallStub> {
-        private static final DirectUpcallStubFactory INSTANCE = new DirectUpcallStubFactory();
-        private static final String COULD_NOT_EXTRACT_METHOD_HANDLE_FOR_UPCALL = "Could not extract method handle for upcall.";
-
-        private final Method arrangeUpcallMethod;
-        private final Method adaptUpcallForIMRMethod;
-        private final Method stripNamesMethod;
-        private final ConcurrentMap<SharedDesc, UnaryOperator<MethodHandle>> bindingsMakers = new ConcurrentHashMap<>();
-
-        DirectUpcallStubFactory() {
-            this.arrangeUpcallMethod = ReflectionUtil.lookupMethod(LINKER.getClass(), "arrangeUpcall", MethodType.class, FunctionDescriptor.class, LinkerOptions.class);
-            this.adaptUpcallForIMRMethod = ReflectionUtil.lookupMethod(SharedUtils.class, "adaptUpcallForIMR", MethodHandle.class, boolean.class);
-            this.stripNamesMethod = ReflectionUtil.lookupMethod(AbstractLinker.class, "stripNames", FunctionDescriptor.class);
-        }
+        private final ConcurrentMap<SharedDesc, JavaConstant> bindingsMakers = new ConcurrentHashMap<>();
 
         @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-24+25/src/java.base/share/classes/jdk/internal/foreign/abi/AbstractLinker.java#L117-L135")
-        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+13/src/java.base/share/classes/jdk/internal/foreign/abi/SharedUtils.java#L191-L210")
         @Override
         public DirectUpcall createKey(ForeignFunctionsFeature feature, DirectUpcallDesc desc) {
+            // Match both sides of the link to AbstractLinker.upcallStub's descriptor normalization.
             AbiUtils abiUtils = feature.abiUtils;
-            MethodHandle target = desc.mh();
-            // Match the descriptor normalization performed by AbstractLinker.upcallStub at run time.
-            FunctionDescriptor nativeFd = ReflectionUtil.invokeMethod(stripNamesMethod, null, desc.fd());
-            FunctionDescriptor targetFd = nativeFd;
-
-            /*
-             * Support for bound method handles that invoke a direct method handle with a bound
-             * receiver argument. The low-level upcall stub must keep the original native callback
-             * ABI, while the high-level upcall stub needs a synthetic receiver-address parameter.
-             * If the invoke kind is special or virtual, build a target descriptor and method handle
-             * that additionally expect that synthetic receiver parameter.
-             */
-            boolean injectedReceiver = false;
-            target = switch (desc.mhDesc().kind()) {
-                case VIRTUAL, SPECIAL -> {
-                    try {
-                        targetFd = targetFd.insertArgumentLayouts(0, ValueLayout.JAVA_LONG);
-                        injectedReceiver = true;
-                        MethodHandle objectFromAddress = MethodHandles.lookup().findStatic(SubstrateForeignUtil.class, "objectFromAddress", MethodType.methodType(Object.class, long.class));
-                        MethodHandle cast = MethodHandles.explicitCastArguments(objectFromAddress, objectFromAddress.type().changeReturnType(target.type().parameterType(0)));
-                        yield MethodHandles.filterArguments(target, 0, cast);
-                    } catch (NoSuchMethodException | IllegalAccessException e) {
-                        throw VMError.shouldNotReachHere(e);
-                    }
-                }
-                case STATIC -> desc.mh();
-                default -> throw VMError.shouldNotReachHere("Unsupported method handle kind for direct upcall: " + desc.mhDesc().kind());
-            };
-
-            /*
-             * For each unique link request, 'AbstractLinker.upcallStub' calls
-             * 'AbstractLinker.arrangeUpcall' which produces an upcall stub factory. This factory is
-             * a closure created in 'UpcallLinker.makeFactory' and it closes over the
-             * 'doBindingsMaker' (stored in a private field). This is a unary operator that is
-             * applied to the user-provided method handle. We then re-create a method handle that is
-             * equal to the one created in 'UpcallLinker.makeFactory'. This MH is then invoked from
-             * the specialized upcall stub.
-             *
-             * Additionally, if the return type requires an in-memory return (e.g. in case of a
-             * struct that doesn't fit into registers) the upcall stub factory is decorated (in
-             * 'SharedUtils.arrangeUpcallHelper') with another factory that preprocesses the
-             * user-provided method handle.
-             */
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant guestNativeFd = GuestDirectUpcalls.stripNames(desc.descriptor());
+            FunctionDescriptor nativeFd = guest.isFullyIsolated() ? GuestForeignDescriptors.descriptor(guest, guestNativeFd) : guest.asHostObject(FunctionDescriptor.class, guestNativeFd);
+            boolean receiver = desc.target().needsReceiver();
+            FunctionDescriptor targetFd = receiver ? nativeFd.insertArgumentLayouts(0, ValueLayout.JAVA_LONG) : nativeFd;
+            var options = desc.signature().options();
             boolean inMemoryReturn = abiUtils.isInMemoryReturn(targetFd.returnLayout());
-            if (inMemoryReturn) {
-                target = ReflectionUtil.invokeMethod(adaptUpcallForIMRMethod, null, target, abiUtils.dropReturn());
-            }
-            SharedDesc targetDesc = new SharedDesc(targetFd, desc.options());
-            UnaryOperator<MethodHandle> doBindingsMaker = bindingsMakers.computeIfAbsent(targetDesc, key -> createBindingsMaker(feature, key, inMemoryReturn));
-            MethodHandle doBindings = doBindingsMaker.apply(target);
-            doBindings = insertArguments(exactInvoker(doBindings.type()), 0, doBindings);
-
-            JavaEntryPointInfo nativeJepi = abiUtils.makeJavaEntryPoint(nativeFd, desc.options());
-            JavaEntryPointInfo targetJepi = abiUtils.makeJavaEntryPoint(targetFd, desc.options());
-            return new DirectUpcall(desc.mhDesc(), doBindings, nativeFd, nativeJepi, targetJepi, injectedReceiver);
-        }
-
-        private UnaryOperator<MethodHandle> createBindingsMaker(ForeignFunctionsFeature feature, SharedDesc desc, boolean inMemoryReturn) {
-            AbstractLinker.UpcallStubFactory upcallStubFactory = ReflectionUtil.invokeMethod(arrangeUpcallMethod, LINKER, desc.fd().toMethodType(), desc.fd(), desc.options());
-            UnaryOperator<MethodHandle> bindingsMaker = lookupAndReadUnaryOperatorField(upcallStubFactory, inMemoryReturn);
-
-            /*
-             * BindingSpecializer defines UpcallStub as a hidden class, whose VM-generated suffix
-             * changes from one image build to another. The captured direct method handle reveals
-             * that class without making it reachable to analysis. Register its semantic name
-             * before analysis observes the binding method handle.
-             */
-            MethodHandle specializedBindings = lookupAndReadMethodHandleField(bindingsMaker);
-            Class<?> upcallStubClass = feature.getImplLookup().revealDirect(specializedBindings).getDeclaringClass();
-            feature.stubRenamingSubstitutionProcessor.register(upcallStubClass, stableUpcallStubName(desc));
-            return bindingsMaker;
+            var targetDesc = new SharedDesc(targetFd, options);
+            var maker = bindingsMakers.computeIfAbsent(targetDesc, key -> GuestDirectUpcalls.createBindingsMaker(guestNativeFd, desc.guestOptions(), receiver, inMemoryReturn,
+                            feature.stubRenamingSubstitutionProcessor, stableUpcallStubName(key)));
+            var bindings = GuestDirectUpcalls.bind(desc.target(), maker, inMemoryReturn, abiUtils.dropReturn());
+            return new DirectUpcall(desc.target().symbolic(), desc.target().descriptor(), bindings, nativeFd, guestNativeFd,
+                            abiUtils.makeJavaEntryPoint(nativeFd, options), abiUtils.makeJavaEntryPoint(targetFd, options), receiver);
         }
 
         private static String stableUpcallStubName(SharedDesc desc) {
@@ -902,8 +861,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, DirectUpcall stubDescriptor, CFunctionPointer stubPointer) {
-            return runtime.addDirectUpcallStubPointer(stubDescriptor.targetDesc(), stubDescriptor.nativeJep(), stubDescriptor.nativeFd(), stubPointer);
+        public boolean registerStub(ForeignFunctionsRuntime runtime, DirectUpcall stubDescriptor, MethodPointer stubPointer) {
+            if (runtime.addDirectUpcallStubPointer(stubDescriptor.targetDesc(), stubDescriptor.nativeJep(), stubDescriptor.nativeFd(), stubPointer)) {
+                GuestForeignFunctions.registerDirectUpcall(stubDescriptor.guestTargetDesc(), stubDescriptor.nativeJep(), stubDescriptor.guestNativeFd(), stubPointer);
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -915,69 +878,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         public boolean registerAsEntryPoint() {
             return true;
         }
-
-        /**
-         * Looks up a field of type {@link UnaryOperator}, reads its value and returns it. There
-         * must be exactly one such field that is readable. Otherwise, an Error is thrown.
-         */
-        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+13/src/java.base/share/classes/jdk/internal/foreign/abi/UpcallLinker.java#L62-L110")
-        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+13/src/java.base/share/classes/jdk/internal/foreign/abi/SharedUtils.java#L201-L207")
-        private static UnaryOperator<MethodHandle> lookupAndReadUnaryOperatorField(AbstractLinker.UpcallStubFactory outerFactory, boolean inMemoryReturn) {
-            AbstractLinker.UpcallStubFactory upcallStubFactory = outerFactory;
-
-            /*
-             * The upcall stub factory created in 'UpcallLinker.makeFactory' may be decorated in
-             * 'SharedUtils.arrangeUpcallHelper' if an in-memory return is necessary. We need to
-             * extract the original factory first.
-             */
-            if (inMemoryReturn) {
-                Class<? extends AbstractLinker.UpcallStubFactory> outerFactoryClass = outerFactory.getClass();
-                Field upcallStubFactoryField = findSingleFieldOfType(AbstractLinker.UpcallStubFactory.class, outerFactoryClass.getDeclaredFields());
-                upcallStubFactory = ReflectionUtil.readField(outerFactoryClass, upcallStubFactoryField.getName(), outerFactory);
-            }
-
-            Class<? extends AbstractLinker.UpcallStubFactory> upcallStubFactoryClass = upcallStubFactory.getClass();
-            Field unaryOperatorField = findSingleFieldOfType(UnaryOperator.class, upcallStubFactoryClass.getDeclaredFields());
-            UnaryOperator<MethodHandle> value = ReflectionUtil.readField(upcallStubFactoryClass, unaryOperatorField.getName(), upcallStubFactory);
-            if (value == null) {
-                throw VMError.shouldNotReachHere(COULD_NOT_EXTRACT_METHOD_HANDLE_FOR_UPCALL);
-            }
-
-            return value;
-        }
-
-        /** Reads the specialized upcall method handle captured by the binding-maker closure. */
-        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+13/src/java.base/share/classes/jdk/internal/foreign/abi/UpcallLinker.java#L70-L93")
-        private static MethodHandle lookupAndReadMethodHandleField(UnaryOperator<MethodHandle> bindingsMaker) {
-            Class<?> bindingsMakerClass = bindingsMaker.getClass();
-            Field methodHandleField = findSingleFieldOfType(MethodHandle.class, bindingsMakerClass.getDeclaredFields());
-            MethodHandle value = ReflectionUtil.readField(bindingsMakerClass, methodHandleField.getName(), bindingsMaker);
-            if (value == null) {
-                throw VMError.shouldNotReachHere(COULD_NOT_EXTRACT_METHOD_HANDLE_FOR_UPCALL);
-            }
-            return value;
-        }
-
-        private static Field findSingleFieldOfType(Class<?> expectedFieldType, Field[] declaredFields) {
-            Field candidate = null;
-            for (Field field : declaredFields) {
-                if (expectedFieldType.isAssignableFrom(field.getType())) {
-                    if (candidate != null) {
-                        // found a second field of type 'expectedFieldType' -> fail
-                        throw VMError.shouldNotReachHere(COULD_NOT_EXTRACT_METHOD_HANDLE_FOR_UPCALL);
-                    }
-                    candidate = field;
-                }
-            }
-            if (candidate == null) {
-                // did not find any field of type 'expectedFieldType' -> fail
-                throw VMError.shouldNotReachHere(COULD_NOT_EXTRACT_METHOD_HANDLE_FOR_UPCALL);
-            }
-            return candidate;
-        }
     }
-
-    private static final Linker LINKER = Linker.nativeLinker();
 
     /**
      * List of (generated) classes that provide accessor methods for memory segments. Those methods
@@ -998,9 +899,10 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                     "VarHandleSegmentAsFloats",
                     "VarHandleSegmentAsDoubles");
 
-    private static void registerVarHandleMethodsForReflection(@SuppressWarnings("unused") FeatureAccess access, Class<?> subtype) {
-        assert JLI_PACKAGE.equals(subtype.getPackage().getName());
-        RuntimeReflection.register(subtype.getDeclaredMethods());
+    private static void registerVarHandleMethodsForReflection(@SuppressWarnings("unused") JVMCIFeatureAccess.DuringAnalysisAccess access, ResolvedJavaType subtype) {
+        ResolvedJavaType original = OriginalClassProvider.getOriginalType(subtype);
+        assert JLI_PACKAGE.equals(JVMCIReflectionUtil.getPackageName(original));
+        JVMCIRuntimeReflection.register(original.getDeclaredMethods(false));
     }
 
     private static String platform() {
@@ -1024,8 +926,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
         analysisAccess = access;
 
+        GuestAccess guest = GuestAccess.get();
         for (String simpleName : VAR_HANDLE_SEGMENT_ACCESSORS) {
-            Class<?> varHandleSegmentAsXClass = ReflectionUtil.lookupClass(JLI_PACKAGE + '.' + simpleName);
+            ResolvedJavaType varHandleSegmentAsXClass = guest.lookupBootClassLoaderType(JLI_PACKAGE + '.' + simpleName);
             access.registerSubtypeReachabilityHandler(ForeignFunctionsFeature::registerVarHandleMethodsForReflection, varHandleSegmentAsXClass);
         }
 
@@ -1033,29 +936,23 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * Allow constant folding of stable field 'MemorySessionImpl.state' to enable cut-offs for
          * implicit/global sessions.
          */
-        access.allowStableFieldFoldingBeforeAnalysis(ReflectionUtil.lookupField(MemorySessionImpl.class, "state"));
+        var sessionState = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(MemorySessionImpl.class), "state");
+        access.allowStableFieldFoldingBeforeAnalysis(sessionState);
 
         /*
          * Specializing an adapter would define a new class at runtime, which is not allowed in
          * SubstrateVM
          */
-        access.registerFieldValueTransformer(
-                        ReflectionUtil.lookupField(
-                                        ReflectionUtil.lookupClass(false, "jdk.internal.foreign.abi.DowncallLinker"),
-                                        "USE_SPEC"),
-                        (_, _) -> false);
+        for (String linker : List.of("jdk.internal.foreign.abi.DowncallLinker", "jdk.internal.foreign.abi.UpcallLinker")) {
+            var useSpecialization = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupBootClassLoaderType(linker), "USE_SPEC");
+            access.registerFieldValueTransformer(useSpecialization, (_, _) -> JavaConstant.FALSE);
+        }
 
-        access.registerFieldValueTransformer(
-                        ReflectionUtil.lookupField(
-                                        ReflectionUtil.lookupClass(false, "jdk.internal.foreign.abi.UpcallLinker"),
-                                        "USE_SPEC"),
-                        (_, _) -> false);
-
-        JVMCIRuntimeClassInitializationSupport.singleton().initializeAtRunTime(GuestAccess.get().lookupType(RuntimeSystemLookup.class));
+        JVMCIRuntimeClassInitializationSupport.singleton().initializeAtRunTime(guest.lookupType(RuntimeSystemLookup.class));
 
         if (ForeignFunctionsRuntime.isLibcSupported()) {
-            access.registerAsRoot(ReflectionUtil.lookupMethod(ForeignFunctionsRuntime.class, "captureCallState", int.class, CIntPointer.class), false,
-                            "Runtime support, registered in " + ForeignFunctionsFeature.class);
+            AnalysisMethod captureCallState = (AnalysisMethod) CAPTURE_CALL_STATE.findMethod(access.getMetaAccess());
+            access.registerAsRoot(captureCallState, false, "Runtime support, registered in " + ForeignFunctionsFeature.class);
         }
 
         /*
@@ -1063,7 +960,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * 'MemorySessionImpl.state' which may trigger registration of the declaring type after the
          * analysis universe was sealed. So, we eagerly register the field as accessed.
          */
-        access.registerAsRead(ReflectionUtil.lookupField(MemorySessionImpl.class, "state"), "field location is killed after safepoint");
+        access.registerAsRead(access.getUniverse().lookup(sessionState), "field location is killed after safepoint");
         try {
             initSafeArenaAccessors(access);
         } catch (Throwable t) {
@@ -1097,7 +994,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             /* Registered before with a descriptor that differs only in layout names. */
             return;
         }
-        MethodHandle handle = DowncallHandleEntryGenerator.createDowncallHandle(LINKER, desc.fd, options);
+        MethodHandle handle = DowncallHandleEntryGenerator.createDowncallHandle(Linker.nativeLinker(), desc.fd, options);
         Lookup lookup = getImplLookup();
         Class<?> stubClass = DowncallHandleEntryGenerator.findSpecializedStubClass(handle, lookup);
         if (stubClass == null) {
@@ -1109,9 +1006,10 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                         "|capturedState=" + linkerOptions.capturedCallStateMask() +
                         "|critical=" + linkerOptions.isCritical() +
                         "|heap=" + linkerOptions.allowsHeapAccess());
-        stubRenamingSubstitutionProcessor.register(stubClass, "L" + DowncallHandleEntryGenerator.SPECIALIZED_STUB_CLASS_NAME.replace('.', '/') + ".s" + digest + ";");
+        stubRenamingSubstitutionProcessor.register(GuestAccess.get().lookupType(stubClass), "L" + DowncallHandleEntryGenerator.SPECIALIZED_STUB_CLASS_NAME.replace('.', '/') + ".s" + digest + ";");
         Method entry = DowncallHandleEntryGenerator.generateEntry(handle, lookup);
-        stubRenamingSubstitutionProcessor.register(entry.getDeclaringClass(), "L" + DowncallHandleEntryGenerator.ENTRY_CLASS_NAME.replace('.', '/') + ".s" + digest + ";");
+        stubRenamingSubstitutionProcessor.register(GuestAccess.get().lookupType(entry.getDeclaringClass()), "L" + DowncallHandleEntryGenerator.ENTRY_CLASS_NAME.replace('.', '/') + ".s" + digest +
+                        ";");
         AnalysisMethod entryMethod = accessSupport.analysisMetaAccess.lookupJavaMethod(entry);
         /* The handle is registered with the linker before it becomes reachable through the map. */
         downcallHandleLinker.registerEntry(handle, entryMethod);
@@ -1211,6 +1109,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(SubstrateMappedMemoryUtils.class, "load", long.class, boolean.class, long.class));
         registerSafeArenaAccessorMethod(metaAccess, Thread.class.getMethod("currentThread"));
         registerSafeArenaAccessorMethod(metaAccess, JavaThreads.class.getMethod("getCurrentThreadOrNull"));
+        registerSafeArenaAccessorMethod(metaAccess, CarrierThreadAccess.class.getMethod("getCurrentThreadOrNull"));
 
         /*
          * The actual method checking a valid session state (if not inlined) is also safe as this
@@ -1321,7 +1220,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
     @Override
     public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
-        foreignCalls.register(ForeignFunctionsRuntime.CAPTURE_CALL_STATE);
+        foreignCalls.register(CAPTURE_CALL_STATE);
     }
 
     @Override
@@ -1363,13 +1262,8 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
      */
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25.0.2+4/src/java.base/share/classes/jdk/internal/foreign/layout/ValueLayouts.java#L69-L70")
     private static final class FoldValueLayoutVarHandlePlugin extends RequiredInvocationPlugin {
-        private final Class<?> receiverClass;
-        private final Function<Object, VarHandle> varHandleInvoker;
-
-        FoldValueLayoutVarHandlePlugin(Class<?> receiverClass, Function<Object, VarHandle> varHandleInvoker) {
+        FoldValueLayoutVarHandlePlugin() {
             super("varHandle", Receiver.class);
-            this.receiverClass = receiverClass;
-            this.varHandleInvoker = varHandleInvoker;
         }
 
         @Override
@@ -1378,16 +1272,20 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             if (!receiverNode.isJavaConstant() || receiverNode.isNullConstant()) {
                 return false;
             }
-            JavaConstant receiverConst = receiverNode.asJavaConstant();
-            Object receiverHostedObject = b.getSnippetReflection().asObject(receiverClass, receiverConst);
-            if (receiverHostedObject == null) {
+            JavaConstant layout = toHostedConstant(receiverNode.asJavaConstant());
+            if (layout == null) {
                 return false;
             }
-            VarHandle varHandle = varHandleInvoker.apply(receiverHostedObject);
-            VMError.guarantee(varHandle != null);
-            VarHandleFeature.eagerlyInitializeVarHandle(varHandle);
-            JavaConstant varHandleConst = b.getSnippetReflection().forObject(varHandle);
-            b.addPush(JavaKind.Object, ConstantNode.forConstant(varHandleConst, b.getMetaAccess(), b.getGraph()));
+
+            // The layout and its stable VarHandle caches belong to the VM being analyzed.
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant handle = guest.invoke(OriginalMethodProvider.getOriginalMethod(targetMethod), layout);
+            VMError.guarantee(!handle.isNull());
+            guest.invokeStatic(guest.lookupMethod(guest.lookupType(VarHandleInitialization.class), "eagerlyInitializeVarHandle", VarHandle.class), handle);
+            if (b.getMetaAccess() instanceof UniverseMetaAccess metaAccess) {
+                handle = metaAccess.getUniverse().lookup(handle);
+            }
+            b.addPush(JavaKind.Object, ConstantNode.forConstant(handle, b.getMetaAccess(), b.getGraph()));
             return true;
         }
     }
@@ -1397,7 +1295,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
      * final store in a run-time initialized class sees the same constant each time. The existing
      * varHandle plugin then specializes the access without changing the segment checks.
      */
-    private final ConcurrentMap<ValueLayout, ValueLayout> foldedLayouts = new ConcurrentHashMap<>();
+    private final ConcurrentMap<ValueLayout, JavaConstant> foldedLayouts = new ConcurrentHashMap<>();
 
     private final class FoldValueLayoutPlugin extends RequiredInvocationPlugin {
         FoldValueLayoutPlugin(String name, Class<?> argumentType) {
@@ -1410,9 +1308,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             if (!value.isJavaConstant() || value.isNullConstant() || !argument.isJavaConstant() || argument.isNullConstant()) {
                 return false;
             }
-            if (!(b.getSnippetReflection().asObject(Object.class, value.asJavaConstant()) instanceof ValueLayout layout) || layout instanceof AddressLayout) {
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant constant = toHostedConstant(value.asJavaConstant());
+            if (constant == null || !guest.lookupType(ValueLayout.class).isInstance(constant) || guest.lookupType(AddressLayout.class).isInstance(constant)) {
                 return false;
             }
+            ValueLayout layout = guest.isFullyIsolated() ? (ValueLayout) GuestForeignDescriptors.layout(guest, constant) : guest.asHostObject(ValueLayout.class, constant);
             ValueLayout result;
             if (argument.getStackKind() == JavaKind.Long) {
                 try {
@@ -1422,30 +1323,52 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                     return false;
                 }
             } else {
-                ByteOrder order = b.getSnippetReflection().asObject(ByteOrder.class, argument.asJavaConstant());
+                JavaConstant order = toHostedConstant(argument.asJavaConstant());
                 if (order == null) {
                     return false;
                 }
-                result = layout.withOrder(order);
+                JavaConstant bigEndian = JVMCIReflectionUtil.readStaticField(guest.lookupType(ByteOrder.class), "BIG_ENDIAN");
+                result = layout.withOrder(order.equals(bigEndian) ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
             }
-            ValueLayout canonical = foldedLayouts.computeIfAbsent(result, Function.identity());
-            b.addPush(JavaKind.Object, ConstantNode.forConstant(b.getSnippetReflection().forObject(canonical), b.getMetaAccess(), b.getGraph()));
+            JavaConstant canonical = foldedLayouts.computeIfAbsent(result,
+                            key -> guest.isFullyIsolated() ? GuestForeignDescriptors.asGuestLayout(guest, key) : guest.getSnippetReflection().forObject(key));
+            if (b.getMetaAccess() instanceof UniverseMetaAccess metaAccess) {
+                canonical = metaAccess.getUniverse().lookup(canonical);
+            }
+            b.addPush(JavaKind.Object, ConstantNode.forConstant(canonical, b.getMetaAccess(), b.getGraph()));
             return true;
         }
     }
 
     @Override
     public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
+        InvocationPlugins.Registration capture = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), CallStateCapture.class);
+        capture.register(new RequiredInlineOnlyInvocationPlugin("isWindows") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(OS.WINDOWS.isCurrent()));
+                return true;
+            }
+        });
+        capture.register(new RequiredInlineOnlyInvocationPlugin("getMask", String.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode state) {
+                VMError.guarantee(state.isJavaConstant(), "Call state name must be constant");
+                String name = b.getSnippetReflection().asObject(String.class, state.asJavaConstant());
+                b.addPush(JavaKind.Int, ConstantNode.forInt(CapturableState.maskFromName(name)));
+                return true;
+            }
+        });
+
         InvocationPlugins.Registration valueLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), ValueLayout.class);
-        valueLayoutRegistration.register(new FoldValueLayoutVarHandlePlugin(ValueLayout.class, rcv -> ((ValueLayout) rcv).varHandle()));
+        valueLayoutRegistration.register(new FoldValueLayoutVarHandlePlugin());
 
         Class<?> abstractValueLayout = ReflectionUtil.lookupClass("jdk.internal.foreign.layout.ValueLayouts$AbstractValueLayout");
-        Method varHandle = ReflectionUtil.lookupMethod(abstractValueLayout, "varHandle");
         InvocationPlugins.Registration abstractValueLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), abstractValueLayout);
         abstractValueLayoutRegistration.register(new FoldValueLayoutPlugin("withOrder", ByteOrder.class));
         InvocationPlugins.Registration abstractLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), abstractValueLayout.getSuperclass());
         abstractLayoutRegistration.register(new FoldValueLayoutPlugin("withByteAlignment", long.class));
-        abstractValueLayoutRegistration.register(new FoldValueLayoutVarHandlePlugin(abstractValueLayout, rcv -> ReflectionUtil.invokeMethod(varHandle, rcv)));
+        abstractValueLayoutRegistration.register(new FoldValueLayoutVarHandlePlugin());
     }
 
     /* Testing and reporting interface */

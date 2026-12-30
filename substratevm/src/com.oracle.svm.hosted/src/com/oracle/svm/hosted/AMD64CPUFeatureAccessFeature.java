@@ -31,8 +31,8 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.amd64.AMD64CPUFeatureAccess;
-import com.oracle.svm.core.amd64.AMD64LibCHelper;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.core.amd64.AMD64LibCHelper;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 
 import jdk.vm.ci.amd64.AMD64;

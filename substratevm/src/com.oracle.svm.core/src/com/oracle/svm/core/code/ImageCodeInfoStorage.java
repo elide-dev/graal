@@ -24,25 +24,29 @@
  */
 package com.oracle.svm.core.code;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.guest.staging.core.c.CIsolateData;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.core.c.CIsolateData;
+import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.NumUtil;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 /**
@@ -60,12 +64,19 @@ public class ImageCodeInfoStorage {
     static final int ALIGNMENT = Long.BYTES;
 
     protected ImageCodeInfoStorage() {
+        this(storageSize());
+    }
+
+    private ImageCodeInfoStorage(int bytes) {
+        data = new byte[bytes];
+    }
+
+    static int storageSize() {
         long size = SizeOf.get(CodeInfoImpl.class);
         int arrayBaseOffset = ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte);
         int alignedOffset = getAlignedOffsetInArray();
         int addend = alignedOffset - arrayBaseOffset;
-        int dataSize = NumUtil.safeToInt(size + addend);
-        data = new byte[dataSize];
+        return NumUtil.safeToInt(size + addend);
     }
 
     @Fold
@@ -85,5 +96,11 @@ class ImageCodeInfoStorageFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
         ImageSingletons.add(ImageCodeInfoStorage.class, new ImageCodeInfoStorage());
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            /* C layout is a property of the target, computed in the builder. */
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(ImageCodeInfoStorage.class), guest.elements.primitiveInt);
+            GuestImageSingletonSupport.add(ImageCodeInfoStorage.class, guest.invoke(constructor, null, JavaConstant.forInt(ImageCodeInfoStorage.storageSize())));
+        }
     }
 }

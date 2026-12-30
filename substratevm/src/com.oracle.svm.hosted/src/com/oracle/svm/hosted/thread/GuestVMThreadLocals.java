@@ -1,0 +1,202 @@
+/*
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.hosted.thread;
+
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntSupplier;
+
+import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
+import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.genscavenge.ThreadLocalAllocation;
+import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
+import com.oracle.svm.core.thread.SafepointCheckCounter;
+import com.oracle.svm.core.thread.VMThreads;
+import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
+import com.oracle.svm.guest.staging.core.graal.snippets.StackOverflowRuntimeCalls;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchorSupport;
+import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
+import com.oracle.svm.guest.staging.core.thread.MonitorThreadAccess;
+import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
+import com.oracle.svm.guest.staging.core.threadlocal.VMThreadLocalTable;
+import com.oracle.svm.guest.staging.snippets.ExceptionUnwindRuntimeCalls;
+import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
+import com.oracle.svm.hosted.util.ObservableMap;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
+
+/** Keeps the runtime descriptors in the guest while the compiler assigns the thread-local layout. */
+final class GuestVMThreadLocals {
+    private final GuestAccess guest = GuestAccess.get();
+    final ResolvedJavaType keyType = guest.lookupType(FastThreadLocal.class);
+    private final ResolvedJavaType entryType = guest.lookupType(VMThreadLocalTable.Entry.class);
+    private final ResolvedJavaMethod fromKey = JVMCIReflectionUtil.getDeclaredConstructor(entryType, keyType);
+    private final Map<FastThreadLocal, JavaConstant> guestKeys = new HashMap<>();
+    private final Map<JavaConstant, FastThreadLocal> builderKeys = new HashMap<>();
+    private final Map<JavaConstant, VMThreadLocalInfo> guestOnly = new ConcurrentHashMap<>();
+    private final Map<VMThreadLocalInfo, ResolvedJavaType> valueTypes = new ConcurrentHashMap<>();
+    private final ObservableMap<VMThreadLocalInfo, JavaConstant> entries = new ObservableMap<>();
+
+    GuestVMThreadLocals() {
+        /*
+         * GR-78997: while snippets still supply builder keys, pair them with the exact guest
+         * fields. Names are diagnostic and need not be unique. Delete each binding once all
+         * accesses to that key originate in guest code.
+         */
+        if (SubstrateOptions.useSerialGC() || SubstrateOptions.useEpsilonGC()) {
+            /* Compiled allocation snippets and the guest slow path must update the same TLAB. */
+            bind(ThreadLocalAllocation.getTlabThreadLocal(), ThreadLocalAllocation.class, "regularTLAB");
+        }
+        bind(SafepointCheckCounter.getThreadLocal(), SafepointCheckCounter.class, "valueTL");
+        bind(VMThreads.StatusSupport.statusTL, VMThreads.StatusSupport.class, "statusTL");
+        bind(VMThreads.IsolateTL, VMThreads.class, "IsolateTL");
+        bind(VMThreads.CodeBaseTL, VMThreads.class, "CodeBaseTL");
+        bind(CarrierThreadAccess.currentThread, CarrierThreadAccess.class, "currentThread");
+        bind(MonitorThreadAccess.currentVThreadId, MonitorThreadAccess.class, "currentVThreadId");
+        bind(JavaFrameAnchorSupport.lastAnchorTL, JavaFrameAnchorSupport.class, "lastAnchorTL");
+        bind(OSThreadLocals.OSThreadIdTL, OSThreadLocals.class, "OSThreadIdTL");
+        bind(OSThreadLocals.OSThreadHandleTL, OSThreadLocals.class, "OSThreadHandleTL");
+        bind(StackOverflowCheckImpl.stackBoundaryTL, StackOverflowCheckImpl.class, "stackBoundaryTL");
+        bind(StackOverflowRuntimeCalls.yellowZoneStateTL, StackOverflowRuntimeCalls.class, "yellowZoneStateTL");
+        bind(ExceptionUnwindRuntimeCalls.currentException, ExceptionUnwindRuntimeCalls.class, "currentException");
+        bind(ExceptionUnwindRuntimeCalls.lazyDeoptStubShouldReturnToExceptionHandler, ExceptionUnwindRuntimeCalls.class, "lazyDeoptStubShouldReturnToExceptionHandler");
+    }
+
+    private void bind(FastThreadLocal key, Class<?> holder, String field) {
+        ResolvedJavaType type = guest.lookupType(holder);
+        type.initialize();
+        JavaConstant guestKey = JVMCIReflectionUtil.readStaticField(type, field);
+        VMError.guarantee(guest.lookupType(key.getClass()).isInstance(guestKey) && key.getName().equals(readName(guestKey)), "Mismatched thread-local field %s.%s", holder, field);
+        VMError.guarantee(!guestKeys.containsKey(key) && !builderKeys.containsKey(guestKey), "Duplicate thread-local binding for %s.%s", holder, field);
+        guestKeys.put(key, guestKey);
+        builderKeys.put(guestKey, key);
+    }
+
+    void beforeAnalysis(BeforeAnalysisAccessImpl access) {
+        /* Replay keys collected while parsing snippets, then scan each new guest descriptor. */
+        OtherReason reason = new OtherReason("VM thread-local descriptor");
+        var scanner = access.getUniverse().getHeapScanner();
+        entries.addObserver((_, entry) -> scanner.rescanConstant((JavaConstant) entry, reason));
+    }
+
+    void addBuilderKey(FastThreadLocal key, VMThreadLocalInfo info) {
+        JavaConstant guestKey = guestKeys.get(key);
+        /*
+         * A fabricated guest key would give a shared local two different offsets. For example,
+         * stack checks in a method prologue must read the boundary set by the guest thread.
+         */
+        VMError.guarantee(guestKey != null, "Missing guest field binding for compiler thread local %s", info.name);
+        entries.put(info, guest.invoke(fromKey, null, guestKey));
+    }
+
+    VMThreadLocalInfo forGuestKey(VMThreadLocalCollector collector, JavaConstant key) {
+        FastThreadLocal builderKey = builderKeys.get(key);
+        if (builderKey != null) {
+            return collector.forFastThreadLocal(builderKey);
+        }
+        VMThreadLocalInfo existing = guestOnly.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        collector.checkNotSealed();
+        ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(key);
+        Class<? extends FastThreadLocal> localClass = localClass(type);
+        int maxOffset = JVMCIReflectionUtil.readInstanceField(key, keyType, "maxOffset").asInt();
+        boolean floating = JVMCIReflectionUtil.readInstanceField(key, keyType, "allowFloatingReads").asBoolean();
+        IntSupplier sizeSupplier = null;
+        if (localClass == FastThreadLocalBytes.class) {
+            JavaConstant supplier = JVMCIReflectionUtil.readInstanceField(key, type, "sizeSupplier");
+            ResolvedJavaMethod getSize = JVMCIReflectionUtil.getUniqueDeclaredMethod(guest.lookupType(IntSupplier.class), "getAsInt");
+            sizeSupplier = () -> guest.invoke(getSize, supplier).asInt();
+        }
+        VMThreadLocalInfo info = new VMThreadLocalInfo(localClass, readName(key), maxOffset, floating, sizeSupplier);
+        if (localClass == FastThreadLocalObject.class) {
+            JavaConstant valueClass = JVMCIReflectionUtil.readInstanceField(key, type, "valueClass");
+            valueTypes.put(info, guest.getProviders().getConstantReflection().asJavaType(valueClass));
+        }
+        existing = guestOnly.putIfAbsent(key, info);
+        if (existing != null) {
+            valueTypes.remove(info);
+            return existing;
+        }
+        collector.checkName(info.name);
+        entries.put(info, guest.invoke(fromKey, null, key));
+        return info;
+    }
+
+    private String readName(JavaConstant key) {
+        return guest.asHostString(JVMCIReflectionUtil.readInstanceField(key, keyType, "name"));
+    }
+
+    private Class<? extends FastThreadLocal> localClass(ResolvedJavaType type) {
+        if (type.equals(guest.lookupType(FastThreadLocalBytes.class))) {
+            return FastThreadLocalBytes.class;
+        }
+        for (var candidate : VMThreadLocalInfo.THREAD_LOCAL_CLASSES) {
+            if (type.equals(guest.lookupType(candidate))) {
+                return candidate;
+            }
+        }
+        throw VMError.shouldNotReachHereUnexpectedInput(type);
+    }
+
+    ResolvedJavaType valueType(VMThreadLocalInfo info, MetaAccessProvider metaAccess) {
+        if (metaAccess instanceof UniverseMetaAccess wrapped) {
+            return wrapped.getUniverse().lookup(valueType(info, wrapped.getWrapped()));
+        }
+        return valueTypes.get(info);
+    }
+
+    Collection<VMThreadLocalInfo> infos() {
+        return entries.keySet();
+    }
+
+    void installLayout(List<VMThreadLocalInfo> sorted) {
+        ResolvedJavaMethod setLayout = JVMCIReflectionUtil.getUniqueDeclaredMethod(entryType, "setLayout", guest.lookupType(int.class), guest.lookupType(int.class));
+        JavaConstant[] result = new JavaConstant[sorted.size()];
+        for (int i = 0; i < result.length; i++) {
+            VMThreadLocalInfo info = sorted.get(i);
+            result[i] = entries.get(info);
+            guest.invoke(setLayout, result[i], JavaConstant.forInt(info.offset), JavaConstant.forInt(info.sizeInBytes));
+        }
+        ResolvedJavaType table = guest.lookupType(VMThreadLocalTable.class);
+        ResolvedJavaMethod setEntries = JVMCIReflectionUtil.getUniqueDeclaredMethod(table, "setEntries", entryType.getArrayClass());
+        guest.invoke(setEntries, GuestImageSingletonSupport.lookup(table), guest.asArrayConstant(entryType, result));
+    }
+}

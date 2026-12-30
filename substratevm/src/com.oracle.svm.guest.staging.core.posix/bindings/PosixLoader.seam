@@ -1,0 +1,21 @@
+# Calls can take the loader lock, run constructors or re-enter Java. Keep full transitions.
+# Expose the raw result to the existing POSIX error handling, including dlerror().
+module svm_dlfcn target=x86_64-unknown-linux-gnu java_package=com.oracle.svm.guest.staging.core.posix.headers java_class=PosixLoader c_context=com.oracle.svm.guest.staging.core.posix.headers.PosixDirectives c_library=dl
+opaque Dl_info
+import dlopen return=ptr<void> error=no_failure native_leaf=false@explicit_contract
+  param file type=ptr<char> nullable=true ownership=borrowed access=read
+  param mode type=i32
+end
+import dlsym return=ptr<void> error=no_failure native_leaf=false@explicit_contract
+  param handle type=ptr<void>
+  param name type=ptr<char> nullable=false ownership=borrowed access=read
+end
+import dlclose return=i32 error=no_failure native_leaf=false@explicit_contract
+  param handle type=ptr<void>
+end
+import dlerror return=ptr<char> error=no_failure native_leaf=false@explicit_contract
+end
+import dladdr return=i32 error=no_failure native_leaf=false@explicit_contract
+  param address type=ptr<void> nullable=true ownership=borrowed access=read
+  param info type=ptr<Dl_info> nullable=false ownership=borrowed access=write
+end

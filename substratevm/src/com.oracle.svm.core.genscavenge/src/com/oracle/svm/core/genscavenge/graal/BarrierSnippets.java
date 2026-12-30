@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.genscavenge.graal;
 
-import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.FREQUENT_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.NOT_FREQUENT_PROBABILITY;
@@ -40,19 +39,17 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.guest.staging.SubstrateGCOptions;
-import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
 import com.oracle.svm.core.genscavenge.SerialGCOptions;
-import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.core.genscavenge.remset.CardTableBarrier;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
-import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.core.snippets.SnippetRuntime;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.guest.staging.core.genscavenge.GenScavengeObjectHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.graal.GenScavengeRuntimeCalls;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
-import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
@@ -97,9 +94,9 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
     /** A LocationIdentity to distinguish card locations from other locations. */
     public static final LocationIdentity CARD_REMEMBERED_SET_LOCATION = NamedLocationIdentity.mutable("CardRememberedSet");
 
-    private static final SnippetRuntime.SubstrateForeignCallDescriptor POST_WRITE_BARRIER = SnippetRuntime.findForeignCall(BarrierSnippets.class, "postWriteBarrierStub",
+    private static final SnippetRuntime.SubstrateForeignCallDescriptor POST_WRITE_BARRIER = SnippetRuntime.findForeignCall(GenScavengeRuntimeCalls.class, "postWriteBarrierStub",
                     NO_SIDE_EFFECT, CARD_REMEMBERED_SET_LOCATION);
-    private static final SnippetRuntime.SubstrateForeignCallDescriptor ARRAY_RANGE_POST_WRITE_BARRIER = SnippetRuntime.findForeignCall(BarrierSnippets.class, "arrayRangePostWriteBarrierStub",
+    private static final SnippetRuntime.SubstrateForeignCallDescriptor ARRAY_RANGE_POST_WRITE_BARRIER = SnippetRuntime.findForeignCall(GenScavengeRuntimeCalls.class, "arrayRangePostWriteBarrierStub",
                     NO_SIDE_EFFECT, CARD_REMEMBERED_SET_LOCATION);
 
     private final SnippetInfo postWriteBarrierSnippet;
@@ -126,29 +123,14 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
         provider.register(ARRAY_RANGE_POST_WRITE_BARRIER);
     }
 
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void postWriteBarrierStub(Object object, Pointer address) {
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
-        UnsignedWord objectHeader = oh.readHeaderFromObject(object);
-        if (ObjectHeaderImpl.isUnalignedHeader(objectHeader)) {
-            RememberedSet.get().dirtyCardForUnalignedObject(object, address, false);
-        } else {
-            RememberedSet.get().dirtyCardForAlignedObject(object, false);
-        }
+    @Fold
+    static ForeignCallDescriptor postWriteBarrierDescriptor() {
+        return POST_WRITE_BARRIER;
     }
 
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void arrayRangePostWriteBarrierStub(Object object, Pointer startAddress, Pointer endAddress) {
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
-        UnsignedWord objectHeader = oh.readHeaderFromObject(object);
-        if (ObjectHeaderImpl.isUnalignedHeader(objectHeader)) {
-            RememberedSet.get().dirtyCardRangeForUnalignedObject(object, startAddress, endAddress);
-        } else {
-            // Arrays in aligned chunks are always marked imprecise.
-            RememberedSet.get().dirtyCardForAlignedObject(object, false);
-        }
+    @Fold
+    static ForeignCallDescriptor arrayRangePostWriteBarrierDescriptor() {
+        return ARRAY_RANGE_POST_WRITE_BARRIER;
     }
 
     @NodeIntrinsic(ForeignCallNode.class)
@@ -165,7 +147,7 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
         }
 
         Object fixedObject = FixedValueAnchorNode.getObject(object);
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
+        ObjectHeader oh = ObjectHeader.singleton();
         UnsignedWord objectHeader = oh.readHeaderFromObject(fixedObject);
 
         if (shouldVerify && !precise) {
@@ -173,7 +155,7 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
              * To increase verification coverage, we do the verification before checking if a
              * barrier is needed at all.
              */
-            if (probability(SLOW_PATH_PROBABILITY, ObjectHeaderImpl.isUnalignedHeader(objectHeader))) {
+            if (probability(SLOW_PATH_PROBABILITY, GenScavengeObjectHeader.isUnalignedHeader(objectHeader))) {
                 BreakpointNode.breakpoint();
             }
             if (probability(SLOW_PATH_PROBABILITY, fixedObject == null)) {
@@ -181,7 +163,7 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
             }
         }
 
-        boolean needsBarrier = RememberedSet.get().hasRememberedSet(objectHeader);
+        boolean needsBarrier = GenScavengeObjectHeader.hasRememberedSet(objectHeader);
         if (probability(FREQUENT_PROBABILITY, !needsBarrier)) {
             return;
         }
@@ -189,20 +171,19 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
         Word addr = WordCastNode.castToWord(address);
 
         if (shouldOutline && !eliminated) {
-            callPostWriteBarrierStub(POST_WRITE_BARRIER, fixedObject, addr);
+            callPostWriteBarrierStub(postWriteBarrierDescriptor(), fixedObject, addr);
             return;
         }
 
         if (precise) {
-            boolean unaligned = ObjectHeaderImpl.isUnalignedHeader(objectHeader);
+            boolean unaligned = GenScavengeObjectHeader.isUnalignedHeader(objectHeader);
             if (probability(NOT_LIKELY_PROBABILITY, unaligned)) {
-                RememberedSet.get().dirtyCardForUnalignedObject(fixedObject, addr, eliminated);
+                CardTableBarrier.dirtyCardForUnalignedObject(fixedObject, addr, eliminated);
                 return;
             }
         }
 
-        RememberedSet.get().dirtyCardForAlignedObject(fixedObject, eliminated);
-
+        CardTableBarrier.dirtyCardForAlignedObject(fixedObject, eliminated);
     }
 
     /**
@@ -211,7 +192,7 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
      * own {@link Fold} method avoids this issue.
      */
     @Fold
-    static Boolean getWriteBarriersValue() {
+    static boolean getWriteBarriersValue() {
         return SerialGCOptions.VerifyWriteBarriers.getValue();
     }
 
@@ -222,10 +203,10 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
         }
 
         Object fixedObject = FixedValueAnchorNode.getObject(object);
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
+        ObjectHeader oh = ObjectHeader.singleton();
         UnsignedWord objectHeader = oh.readHeaderFromObject(fixedObject);
 
-        boolean needsBarrier = RememberedSet.get().hasRememberedSet(objectHeader);
+        boolean needsBarrier = GenScavengeObjectHeader.hasRememberedSet(objectHeader);
         if (probability(FREQUENT_PROBABILITY, !needsBarrier)) {
             return;
         }
@@ -235,17 +216,17 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
         Word endAddress = WriteBarrierSnippets.getPointerToLastArrayElement(addr, length, elementStride);
 
         if (shouldOutline) {
-            callArrayRangePostWriteBarrierStub(ARRAY_RANGE_POST_WRITE_BARRIER, fixedObject, startAddress, endAddress);
+            callArrayRangePostWriteBarrierStub(arrayRangePostWriteBarrierDescriptor(), fixedObject, startAddress, endAddress);
             return;
         }
 
-        boolean unaligned = ObjectHeaderImpl.isUnalignedHeader(objectHeader);
+        boolean unaligned = GenScavengeObjectHeader.isUnalignedHeader(objectHeader);
         if (probability(NOT_LIKELY_PROBABILITY, unaligned)) {
-            RememberedSet.get().dirtyCardRangeForUnalignedObject(fixedObject, startAddress, endAddress);
+            CardTableBarrier.dirtyCardRangeForUnalignedObject(fixedObject, startAddress, endAddress);
             return;
         }
 
-        RememberedSet.get().dirtyCardForAlignedObject(fixedObject, false);
+        CardTableBarrier.dirtyCardForAlignedObject(fixedObject, false);
     }
 
     private class PostWriteBarrierLowering implements NodeLoweringProvider<SerialWriteBarrierNode> {

@@ -145,7 +145,7 @@ class DefaultOptionHandler extends NativeImage.OptionHandler<NativeImage> {
         String javaArgsPrefix = "-D";
         if (headArg.startsWith(javaArgsPrefix)) {
             args.poll();
-            nativeImage.addCustomJavaArgs(headArg);
+            nativeImage.addImageSystemProperty(headArg.substring(javaArgsPrefix.length()));
             return true;
         }
         String optionKeyPrefix = "-V";

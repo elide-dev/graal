@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,9 +24,7 @@
  */
 package com.oracle.svm.hosted.reflect;
 
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.RecordComponent;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -37,6 +35,9 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaRecordComponent;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public interface ReflectionHostedSupport {
@@ -48,7 +49,7 @@ public interface ReflectionHostedSupport {
      * {@link #retainReflectionFieldsAfterRuntimeMetadataEncoding()}, in which case implementations
      * can return a retained reporting view instead of their full build-time metadata.
      */
-    Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> getReflectionFields();
+    Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<ResolvedJavaField>>> getReflectionFields();
 
     /**
      * Requests that {@link #getReflectionFields()} remains available after
@@ -56,7 +57,7 @@ public interface ReflectionHostedSupport {
      */
     void retainReflectionFieldsAfterRuntimeMetadataEncoding();
 
-    Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<Executable>>> getReflectionExecutables();
+    Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<ResolvedJavaMethod>>> getReflectionExecutables();
 
     /** Returns the original guest accessor constant, or {@link JavaConstant#NULL_POINTER} if absent. */
     JavaConstant getAccessor(AnalysisMethod method);
@@ -79,11 +80,13 @@ public interface ReflectionHostedSupport {
      * {@link #getRecordComponentLookupErrors()} for types whose record-component query should fail
      * at run time with a preserved lookup error.
      */
-    RecordComponent[] getRecordComponents(Class<?> type);
+    List<? extends ResolvedJavaRecordComponent> getRecordComponents(AnalysisType type);
 
-    void registerHeapDynamicHub(Object hub, ScanReason reason);
+    /** Registers the original guest type represented by a hub stored in the image heap. */
+    void registerHeapDynamicHub(ResolvedJavaType type, ScanReason reason);
 
-    Set<?> getHeapDynamicHubs();
+    /** Returns whether the given type has a hub registered in the image heap. */
+    boolean hasHeapDynamicHub(AnalysisType type);
 
     /** Registers the original guest reflection field object stored in the image heap. */
     void registerHeapReflectionField(JavaConstant field, ScanReason reason);
@@ -91,9 +94,9 @@ public interface ReflectionHostedSupport {
     /** Registers the original guest reflection executable object stored in the image heap. */
     void registerHeapReflectionExecutable(JavaConstant executable, ScanReason reason);
 
-    Map<AnalysisField, Field> getHeapReflectionFields();
+    Map<AnalysisField, ResolvedJavaField> getHeapReflectionFields();
 
-    Map<AnalysisMethod, Executable> getHeapReflectionExecutables();
+    Map<AnalysisMethod, ResolvedJavaMethod> getHeapReflectionExecutables();
 
     Map<AnalysisType, Set<String>> getNegativeFieldQueries();
 
@@ -109,21 +112,21 @@ public interface ReflectionHostedSupport {
      */
     void afterRuntimeMetadataEncoding();
 
-    Map<Class<?>, Throwable> getClassLookupErrors();
+    Map<AnalysisType, Throwable> getClassLookupErrors();
 
-    Map<Class<?>, Throwable> getDeclaredFieldLookupErrors();
+    Map<AnalysisType, Throwable> getDeclaredFieldLookupErrors();
 
-    Map<Class<?>, Throwable> getPublicFieldLookupErrors();
+    Map<AnalysisType, Throwable> getPublicFieldLookupErrors();
 
-    Map<Class<?>, Throwable> getDeclaredMethodLookupErrors();
+    Map<AnalysisType, Throwable> getDeclaredMethodLookupErrors();
 
-    Map<Class<?>, Throwable> getPublicMethodLookupErrors();
+    Map<AnalysisType, Throwable> getPublicMethodLookupErrors();
 
-    Map<Class<?>, Throwable> getDeclaredConstructorLookupErrors();
+    Map<AnalysisType, Throwable> getDeclaredConstructorLookupErrors();
 
-    Map<Class<?>, Throwable> getPublicConstructorLookupErrors();
+    Map<AnalysisType, Throwable> getPublicConstructorLookupErrors();
 
-    Map<Class<?>, Throwable> getRecordComponentLookupErrors();
+    Map<AnalysisType, Throwable> getRecordComponentLookupErrors();
 
     Set<String> getKnownClassNames();
 

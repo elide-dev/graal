@@ -30,7 +30,6 @@ import java.util.Map;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
-import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 
 import jdk.graal.compiler.graph.Node;
@@ -51,11 +50,6 @@ public class StackValueFeature implements InternalFeature {
 
         // run at the end, so low tier snippet inlining graphs are also processed
         suites.getLowTier().appendPhase(new StackValueSlotAssignmentPhase());
-    }
-
-    @Override
-    public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
-        foreignCalls.register(StackValueSnippets.FOREIGN_CALLS);
     }
 
     @Override

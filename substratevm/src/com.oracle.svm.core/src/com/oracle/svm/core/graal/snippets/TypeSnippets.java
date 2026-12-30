@@ -40,7 +40,6 @@ import com.oracle.svm.core.graal.code.SubstrateMetaAccessExtensionProvider;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.meta.TypeCheckInfoProvider;
 import com.oracle.svm.core.graal.word.DynamicHubAccess;
-import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
@@ -51,6 +50,7 @@ import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.graph.Node;
+import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.PiNode;
 import jdk.graal.compiler.nodes.SnippetAnchorNode;
@@ -188,17 +188,16 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
     }
 
     /**
-     * Substrate counterpart of {@code TypeCheckSnippetUtils#createHints}. It is kept separate because
-     * this method materializes runtime {@link DynamicHub} values, whereas the HotSpot helper
-     * materializes {@code ConstantNode}s with {@code KlassPointerStamp}.
+     * Materialize exact hub hints as constants of the target image. The compiler may be running
+     * in a different VM from the one that owns these hubs.
      */
-    static Hints createHints(TypeCheckHints hints, boolean positiveOnly) {
-        DynamicHub[] hubs = new DynamicHub[hints.hints.length];
+    static Hints createHints(TypeCheckHints hints, boolean positiveOnly, LoweringTool tool, InstanceOfNode node) {
+        ConstantNode[] hubs = new ConstantNode[hints.hints.length];
         boolean[] isPositive = new boolean[hints.hints.length];
         int index = 0;
         for (int i = 0; i < hubs.length; i++) {
             if (!positiveOnly || hints.hints[i].positive) {
-                hubs[index] = DynamicHubUtils.getHub((SharedType) hints.hints[i].type);
+                hubs[index] = ConstantNode.forConstant(tool.getConstantReflection().asJavaClass(hints.hints[i].type), tool.getMetaAccess(), node.graph());
                 isPositive[index] = hints.hints[i].positive;
                 index++;
             }
@@ -212,7 +211,7 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
     }
 
     /** Exact-hub profile hints and their expected type-check results. */
-    record Hints(DynamicHub[] hubs, boolean[] isPositive) {
+    record Hints(ConstantNode[] hubs, boolean[] isPositive) {
     }
 
     /** Returns the minimum useful profile hit probability for closed-world type checks. */
@@ -316,7 +315,7 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
                  * Exact checks compare hub identities. Compilation for a loaded image must bind
                  * this hub to that image's corresponding hub.
                  */
-                DynamicHub hub = DynamicHubUtils.getHub(type);
+                ConstantNode hub = ConstantNode.forConstant(tool.getConstantReflection().asJavaClass(type), tool.getMetaAccess(), node.graph());
                 args = new SnippetTemplate.Arguments(typeEquality, node.graph(), tool.getLoweringStage());
                 args.add("object", node.getValue());
                 args.add("trueValue", replacer.trueValue);
@@ -333,7 +332,7 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
         protected SnippetTemplate.Arguments makeArgumentsForInexactType(InstanceOfUsageReplacer replacer, LoweringTool tool, InstanceOfNode node, SharedType type) {
             assert !type.isInterface() || type.getSingleImplementor() == null : "Canonicalization of InstanceOfNode produces exact type for single implementor";
             SnippetTemplate.Arguments args = new SnippetTemplate.Arguments(instanceOf, node.graph(), tool.getLoweringStage());
-            Hints hints = createHints(node);
+            Hints hints = createHints(node, tool);
             args.addVarargs("hints", DynamicHub.class, StampFactory.forKind(JavaKind.Object), hints.hubs());
             args.addVarargs("hintIsPositive", boolean.class, StampFactory.forKind(JavaKind.Boolean), hints.isPositive());
             args.add("object", node.getValue());
@@ -349,15 +348,15 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
         }
 
         /** Creates exact-hub hints for a type check, or an empty set if no profile is available. */
-        private Hints createHints(InstanceOfNode node) {
+        private Hints createHints(InstanceOfNode node, LoweringTool tool) {
             if (node.profile() == null) {
-                return new Hints(new DynamicHub[0], new boolean[0]);
+                return new Hints(new ConstantNode[0], new boolean[0]);
             }
             JavaTypeProfile profile = node.profile();
             OptionValues optionValues = node.getOptions();
             Assumptions assumptions = node.graph().getAssumptions();
             TypeCheckHints hintInfo = new TypeCheckHints(node.type(), profile, assumptions, getTypeCheckMinProfileHitProbability(optionValues), getTypeCheckMaxHints(optionValues));
-            return TypeSnippets.createHints(hintInfo, false);
+            return TypeSnippets.createHints(hintInfo, false, tool, node);
         }
     }
 

@@ -32,17 +32,12 @@ import java.util.Map;
 
 import org.graalvm.word.LocationIdentity;
 
-import com.oracle.svm.core.JavaMemoryUtil;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.core.util.ArrayUtil;
+import com.oracle.svm.guest.staging.core.util.ArrayUtil;
 
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeClass;
@@ -61,7 +56,7 @@ import jdk.graal.compiler.replacements.nodes.BasicArrayCopyNode;
 import jdk.vm.ci.meta.JavaKind;
 
 public final class SubstrateArraycopySnippets extends SubstrateTemplates implements Snippets {
-    private static final SubstrateForeignCallDescriptor ARRAYCOPY = SnippetRuntime.findForeignCall(SubstrateArraycopySnippets.class, "doArraycopy", HAS_SIDE_EFFECT, LocationIdentity.any());
+    private static final SubstrateForeignCallDescriptor ARRAYCOPY = SnippetRuntime.findForeignCall(ArrayUtil.class, "doArraycopy", HAS_SIDE_EFFECT, LocationIdentity.any());
     private static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{ARRAYCOPY};
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
@@ -73,51 +68,6 @@ public final class SubstrateArraycopySnippets extends SubstrateTemplates impleme
         /* The backend can register a specialized lowering during configuration. */
         NodeLoweringProvider<ArrayCopyNode> genericLowering = (node, _) -> lowerToGenericArraycopy(node);
         lowerings.putIfAbsent(ArrayCopyNode.class, genericLowering);
-    }
-
-    /**
-     * The actual implementation of {@link System#arraycopy}, called via the foreign call
-     * {@link #ARRAYCOPY}.
-     */
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static void doArraycopy(Object fromArray, int fromIndex, Object toArray, int toIndex, int length) {
-        if (fromArray == null || toArray == null) {
-            throw new NullPointerException();
-        }
-        DynamicHub fromHub = KnownIntrinsics.readHub(fromArray);
-        DynamicHub toHub = KnownIntrinsics.readHub(toArray);
-        int fromLayoutEncoding = fromHub.getLayoutEncoding();
-
-        if (LayoutEncoding.isPrimitiveArray(fromLayoutEncoding)) {
-            if (fromArray == toArray && fromIndex < toIndex) {
-                ArrayUtil.boundsCheckInSnippet(fromArray, fromIndex, toArray, toIndex, length);
-                JavaMemoryUtil.copyPrimitiveArrayBackward(fromArray, fromIndex, fromArray, toIndex, length, fromLayoutEncoding);
-                return;
-            } else if (fromHub == toHub) {
-                ArrayUtil.boundsCheckInSnippet(fromArray, fromIndex, toArray, toIndex, length);
-                JavaMemoryUtil.copyPrimitiveArrayForward(fromArray, fromIndex, toArray, toIndex, length, fromLayoutEncoding);
-                return;
-            }
-        } else if (LayoutEncoding.isObjectArray(fromLayoutEncoding)) {
-            if (fromArray == toArray && fromIndex < toIndex) {
-                ArrayUtil.boundsCheckInSnippet(fromArray, fromIndex, toArray, toIndex, length);
-                JavaMemoryUtil.copyObjectArrayBackward(fromArray, fromIndex, fromArray, toIndex, length, fromLayoutEncoding);
-                return;
-            } else if (fromHub == toHub) {
-                ArrayUtil.boundsCheckInSnippet(fromArray, fromIndex, toArray, toIndex, length);
-                JavaMemoryUtil.copyObjectArrayForward(fromArray, fromIndex, toArray, toIndex, length, fromLayoutEncoding);
-                return;
-            } else if (LayoutEncoding.isObjectArray(toHub.getLayoutEncoding())) {
-                ArrayUtil.boundsCheckInSnippet(fromArray, fromIndex, toArray, toIndex, length);
-                if (DynamicHub.toClass(toHub).isAssignableFrom(DynamicHub.toClass(fromHub))) {
-                    JavaMemoryUtil.copyObjectArrayForward(fromArray, fromIndex, toArray, toIndex, length, fromLayoutEncoding);
-                } else {
-                    JavaMemoryUtil.copyObjectArrayForwardWithStoreCheck(fromArray, fromIndex, toArray, toIndex, length);
-                }
-                return;
-            }
-        }
-        throw new ArrayStoreException();
     }
 
     public static void lowerToGenericArraycopy(BasicArrayCopyNode node) {

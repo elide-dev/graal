@@ -26,21 +26,12 @@ package com.oracle.svm.hosted.config;
 
 import static com.oracle.svm.core.MissingRegistrationUtils.throwMissingRegistrationErrors;
 
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
-import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.ReflectionRegistry;
-import org.graalvm.nativeimage.impl.RuntimeJNIAccessSupport;
-import org.graalvm.nativeimage.impl.RuntimeProxyRegistrySupport;
-import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
-import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 
 import com.oracle.svm.configure.ClassNameSupport;
 import com.oracle.svm.configure.ConfigurationParser;
@@ -49,46 +40,53 @@ import com.oracle.svm.configure.LambdaConfigurationTypeDescriptor;
 import com.oracle.svm.configure.NamedConfigurationTypeDescriptor;
 import com.oracle.svm.configure.ProxyConfigurationTypeDescriptor;
 import com.oracle.svm.configure.ReflectionConfigurationParserDelegate;
-import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.lambda.LambdaParser;
-import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
+import com.oracle.svm.hosted.reflect.GuestClassQueries.GuestLinkageError;
+import com.oracle.svm.hosted.reflect.proxy.ProxyRegistry;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.TypeResult;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
-public class RegistryAdapter implements ReflectionConfigurationParserDelegate<AccessCondition, Class<?>> {
-    protected final ReflectionRegistry registry;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
+
+/** Resolve metadata in the application VM. The parser never needs a builder-side class mirror. */
+public class RegistryAdapter implements ReflectionConfigurationParserDelegate<AccessCondition, ResolvedJavaType> {
+    protected final JVMCIRegistrationSupport registry;
     private final ImageClassLoader classLoader;
 
-    public static RegistryAdapter create(ReflectionRegistry registry, RuntimeProxyRegistrySupport proxyRegistry, RuntimeSerializationSupport<AccessCondition> serializationSupport,
-                    RuntimeJNIAccessSupport jniSupport, ImageClassLoader classLoader) {
-        if (registry instanceof RuntimeReflectionSupport) {
-            return new ReflectionRegistryAdapter((RuntimeReflectionSupport) registry, proxyRegistry, serializationSupport, jniSupport, classLoader);
-        } else if (registry instanceof RuntimeJNIAccessSupport) {
-            return new JNIRegistryAdapter(registry, classLoader);
-        } else {
-            return new RegistryAdapter(registry, classLoader);
+    static RegistryAdapter create(JVMCIRegistrationSupport registry, ImageClassLoader classLoader) {
+        if (registry instanceof JVMCIRegistrationSupport.Reflection reflection) {
+            return new ReflectionRegistryAdapter(reflection, classLoader);
+        } else if (registry instanceof JVMCIRegistrationSupport.JNI jni) {
+            return new JNIRegistryAdapter(jni, classLoader);
         }
+        return new RegistryAdapter(registry, classLoader);
     }
 
-    RegistryAdapter(ReflectionRegistry registry, ImageClassLoader classLoader) {
+    RegistryAdapter(JVMCIRegistrationSupport registry, ImageClassLoader classLoader) {
         this.registry = registry;
         this.classLoader = classLoader;
     }
 
     @Override
-    public void registerType(AccessCondition condition, Class<?> type) {
-        registry.register(condition, type);
+    public void registerType(AccessCondition condition, ResolvedJavaType type) {
+        registry.register(condition, false, type);
     }
 
     @Override
-    public TypeResult<Class<?>> resolveType(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
+    public TypeResult<ResolvedJavaType> resolveType(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
         return TypeResult.toSingleElement(resolveTypes(condition, typeDescriptor, allowPrimitives, jniAccessible));
     }
 
     @Override
-    public TypeResult<List<Class<?>>> resolveTypes(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
-        TypeResult<List<Class<?>>> result = resolveTypesInternal(typeDescriptor, allowPrimitives);
+    public TypeResult<List<ResolvedJavaType>> resolveTypes(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
+        TypeResult<List<ResolvedJavaType>> result = resolveTypesInternal(typeDescriptor, allowPrimitives);
         if (typeDescriptor.getDescriptorType() == ConfigurationTypeDescriptor.Kind.NAMED && !result.isPresent()) {
             if (throwMissingRegistrationErrors() && result.getException() instanceof ClassNotFoundException) {
                 registry.registerClassLookup(condition, false, result.getName());
@@ -97,7 +95,7 @@ public class RegistryAdapter implements ReflectionConfigurationParserDelegate<Ac
         return result;
     }
 
-    private TypeResult<Class<?>> resolveTypeInternal(ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives) {
+    private TypeResult<ResolvedJavaType> resolveTypeInternal(ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives) {
         switch (typeDescriptor.getDescriptorType()) {
             case NAMED -> {
                 return resolveNamedType((NamedConfigurationTypeDescriptor) typeDescriptor, allowPrimitives);
@@ -111,75 +109,65 @@ public class RegistryAdapter implements ReflectionConfigurationParserDelegate<Ac
         }
     }
 
-    private TypeResult<List<Class<?>>> resolveTypesInternal(ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives) {
+    private TypeResult<List<ResolvedJavaType>> resolveTypesInternal(ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives) {
         if (Objects.requireNonNull(typeDescriptor.getDescriptorType()) == ConfigurationTypeDescriptor.Kind.LAMBDA) {
             return resolveLambdaType((LambdaConfigurationTypeDescriptor) typeDescriptor);
         }
         return TypeResult.toList(resolveTypeInternal(typeDescriptor, allowPrimitives));
     }
 
-    private TypeResult<Class<?>> resolveNamedType(NamedConfigurationTypeDescriptor namedDescriptor, boolean allowPrimitives) {
+    private TypeResult<ResolvedJavaType> resolveNamedType(NamedConfigurationTypeDescriptor namedDescriptor, boolean allowPrimitives) {
         String reflectionName = ClassNameSupport.typeNameToReflectionName(namedDescriptor.name());
-        TypeResult<Class<?>> result = classLoader.findClass(reflectionName, allowPrimitives);
-        if (!result.isPresent() && result.getException() instanceof NoClassDefFoundError) {
-            /*
-             * In certain cases when the class name is identical to an existing class name except
-             * for lettercase, `ClassLoader.findClass` throws a `NoClassDefFoundError` but
-             * `Class.forName` throws a `ClassNotFoundException`.
-             */
-            try {
-                Class.forName(reflectionName);
-            } catch (ClassNotFoundException notFoundException) {
-                result = TypeResult.forException(reflectionName, notFoundException);
-            } catch (Throwable t) {
-                // ignore
+        if (allowPrimitives && reflectionName.indexOf('.') == -1) {
+            ResolvedJavaType primitive = classLoader.guestTypes.typeForPrimitive(reflectionName);
+            if (primitive != null) {
+                return TypeResult.forType(reflectionName, primitive);
             }
         }
-        return result;
+        return GuestClassQueries.typeForName(reflectionName);
     }
 
-    private TypeResult<Class<?>> resolveProxyType(ProxyConfigurationTypeDescriptor typeDescriptor) {
+    private TypeResult<ResolvedJavaType> resolveProxyType(ProxyConfigurationTypeDescriptor typeDescriptor) {
         String typeName = typeDescriptor.toString();
-        List<TypeResult<Class<?>>> interfaceResults = typeDescriptor.interfaceNames().stream()
+        List<TypeResult<ResolvedJavaType>> interfaceResults = typeDescriptor.interfaceNames().stream()
                         .map(interfaceTypeName -> resolveNamedType(NamedConfigurationTypeDescriptor.fromTypeName(interfaceTypeName), false)).toList();
-        List<Class<?>> interfaces = new ArrayList<>();
-        for (TypeResult<Class<?>> intf : interfaceResults) {
+        List<ResolvedJavaType> interfaces = new ArrayList<>();
+        for (TypeResult<ResolvedJavaType> intf : interfaceResults) {
             if (!intf.isPresent()) {
                 return TypeResult.forException(typeName, intf.getException());
             }
             interfaces.add(intf.get());
         }
         try {
-            DynamicProxyRegistry proxyRegistry = ImageSingletons.lookup(DynamicProxyRegistry.class);
-            Class<?> proxyClass = proxyRegistry.getProxyClassHosted(interfaces.toArray(Class<?>[]::new));
+            ResolvedJavaType proxyClass = ProxyRegistry.getProxyType(interfaces.toArray(ResolvedJavaType[]::new));
             return TypeResult.forType(typeName, proxyClass);
         } catch (Throwable t) {
             return TypeResult.forException(typeName, t);
         }
     }
 
-    private TypeResult<List<Class<?>>> resolveLambdaType(LambdaConfigurationTypeDescriptor typeDescriptor) {
-        TypeResult<Class<?>> declaringClass = resolveTypeInternal(typeDescriptor.declaringClass(), false);
+    private TypeResult<List<ResolvedJavaType>> resolveLambdaType(LambdaConfigurationTypeDescriptor typeDescriptor) {
+        TypeResult<ResolvedJavaType> declaringClass = resolveTypeInternal(typeDescriptor.declaringClass(), false);
         if (!declaringClass.isPresent()) {
             return TypeResult.forException(typeDescriptor.toString(), declaringClass.getException());
         }
-        TypeResult<Method> declaringMethod = null;
+        TypeResult<ResolvedJavaMethod> declaringMethod = null;
         if (typeDescriptor.declaringMethod() != null) {
             declaringMethod = resolveMethod(declaringClass.get(), typeDescriptor.declaringMethod());
             if (!declaringMethod.isPresent()) {
                 return TypeResult.forException(typeDescriptor.toString(), declaringMethod.getException());
             }
         }
-        List<Class<?>> implementedInterfaces = new ArrayList<>();
+        List<ResolvedJavaType> implementedInterfaces = new ArrayList<>();
         for (NamedConfigurationTypeDescriptor interfaceDescriptor : typeDescriptor.interfaces()) {
-            TypeResult<Class<?>> intf = resolveNamedType(interfaceDescriptor, false);
+            TypeResult<ResolvedJavaType> intf = resolveNamedType(interfaceDescriptor, false);
             if (!intf.isPresent()) {
                 return TypeResult.forException(typeDescriptor.toString(), intf.getException());
             }
             implementedInterfaces.add(intf.get());
         }
 
-        List<Class<?>> lambdaClasses;
+        List<ResolvedJavaType> lambdaClasses;
         try {
             if (declaringMethod == null) {
                 lambdaClasses = LambdaParser.getLambdaClassesInClass(declaringClass.get(), implementedInterfaces);
@@ -193,8 +181,9 @@ public class RegistryAdapter implements ReflectionConfigurationParserDelegate<Ac
         }
     }
 
-    private static TypeResult<List<Class<?>>> exceptionResult(ConfigurationTypeDescriptor typeDescriptor, TypeResult<Class<?>> declaringClass, TypeResult<Method> declaringMethod,
-                    List<Class<?>> implementedInterfaces, Throwable cause) {
+    private static TypeResult<List<ResolvedJavaType>> exceptionResult(ConfigurationTypeDescriptor typeDescriptor, TypeResult<ResolvedJavaType> declaringClass,
+                    TypeResult<ResolvedJavaMethod> declaringMethod,
+                    List<ResolvedJavaType> implementedInterfaces, Throwable cause) {
         NoClassDefFoundError error = new NoClassDefFoundError(
                         "No lambda class found in " + (declaringMethod != null ? declaringMethod.get() : declaringClass.get()) + " implementing " + implementedInterfaces);
         if (cause != null) {
@@ -203,123 +192,138 @@ public class RegistryAdapter implements ReflectionConfigurationParserDelegate<Ac
         return TypeResult.forException(typeDescriptor.toString(), error);
     }
 
-    private TypeResult<Method> resolveMethod(Class<?> declaringClass, ConfigurationParser.ConfigurationMethodDescriptor methodDescriptor) {
+    private TypeResult<ResolvedJavaMethod> resolveMethod(ResolvedJavaType declaringClass, ConfigurationParser.ConfigurationMethodDescriptor methodDescriptor) {
         String name = methodDescriptor.name();
-        List<Class<?>> parameterTypes = new ArrayList<>();
+        List<ResolvedJavaType> parameterTypes = new ArrayList<>();
         for (NamedConfigurationTypeDescriptor parameterType : methodDescriptor.parameterTypes()) {
-            TypeResult<Class<?>> resolvedParameterType = resolveNamedType(parameterType, true);
+            TypeResult<ResolvedJavaType> resolvedParameterType = resolveNamedType(parameterType, true);
             if (!resolvedParameterType.isPresent()) {
                 return TypeResult.forException(resolvedParameterType.getName(), resolvedParameterType.getException());
             }
             parameterTypes.add(resolvedParameterType.get());
         }
-        try {
-            return TypeResult.forType(methodDescriptor.toString(), declaringClass.getDeclaredMethod(name, parameterTypes.toArray(Class<?>[]::new)));
-        } catch (NoSuchMethodException e) {
-            return TypeResult.forException(methodDescriptor.toString(), e);
+        ResolvedJavaMethod method = GuestClassQueries.declaredMethod(declaringClass, name, parameterTypes.toArray(ResolvedJavaType[]::new));
+        return method == null ? TypeResult.forException(methodDescriptor.toString(), new NoSuchMethodException(name)) : TypeResult.forType(methodDescriptor.toString(), method);
+    }
+
+    @Override
+    public void registerPublicClasses(AccessCondition condition, ResolvedJavaType type) {
+    }
+
+    @Override
+    public void registerDeclaredClasses(AccessCondition condition, ResolvedJavaType type) {
+    }
+
+    @Override
+    public void registerRecordComponents(AccessCondition condition, ResolvedJavaType type) {
+    }
+
+    @Override
+    public void registerPermittedSubclasses(AccessCondition condition, ResolvedJavaType type) {
+    }
+
+    @Override
+    public void registerNestMembers(AccessCondition condition, ResolvedJavaType type) {
+    }
+
+    @Override
+    public void registerSigners(AccessCondition condition, ResolvedJavaType type) {
+    }
+
+    /**
+     * A combined reflection entry can opt into JNI access. Resolve each member only once and
+     * register the same element with both registries. Legacy JNI files use just the JNI registry.
+     */
+    private void forEachRegistry(boolean jniAccessible, Consumer<JVMCIRegistrationSupport> action) {
+        VMError.guarantee(!(registry instanceof JVMCIRegistrationSupport.JNI) || jniAccessible, "Expected a JNI query");
+        action.accept(registry);
+        if (jniAccessible && registry instanceof JVMCIRegistrationSupport.Reflection) {
+            action.accept(JVMCIRegistrationSupport.forJNI());
         }
     }
 
-    @Override
-    public void registerPublicClasses(AccessCondition condition, Class<?> type) {
-    }
-
-    @Override
-    public void registerDeclaredClasses(AccessCondition condition, Class<?> type) {
-    }
-
-    @Override
-    public void registerRecordComponents(AccessCondition condition, Class<?> type) {
-    }
-
-    @Override
-    public void registerPermittedSubclasses(AccessCondition condition, Class<?> type) {
-    }
-
-    @Override
-    public void registerNestMembers(AccessCondition condition, Class<?> type) {
-    }
-
-    @Override
-    public void registerSigners(AccessCondition condition, Class<?> type) {
-    }
-
-    @Override
-    public void registerPublicFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            registry.register(condition, false, false, type.getFields());
-        }
-    }
-
-    @Override
-    public void registerDeclaredFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            registry.register(condition, false, false, type.getDeclaredFields());
-        }
-    }
-
-    @Override
-    public void registerPublicMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            registry.register(condition, false, type.getMethods());
-        }
-    }
-
-    @Override
-    public void registerDeclaredMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            registry.register(condition, false, type.getDeclaredMethods());
-        }
-    }
-
-    @Override
-    public void registerPublicConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            registry.register(condition, false, type.getConstructors());
-        }
-    }
-
-    @Override
-    public void registerDeclaredConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            registry.register(condition, false, type.getDeclaredConstructors());
-        }
-    }
-
-    @Override
-    @SuppressWarnings("unused")
-    public final void registerField(AccessCondition condition, Class<?> type, String fieldName, boolean allowWrite, boolean jniAccessible) throws NoSuchFieldException {
-        try {
-            registerField(condition, allowWrite, jniAccessible, type.getDeclaredField(fieldName));
-        } catch (NoSuchFieldException e) {
-            if (throwMissingRegistrationErrors()) {
-                registerFieldNegativeQuery(condition, jniAccessible, type, fieldName);
-            } else {
-                throw e;
+    private void registerFields(AccessCondition condition, boolean allowWrite, boolean jniAccessible, ResolvedJavaField... fields) {
+        forEachRegistry(jniAccessible, target -> {
+            for (ResolvedJavaField field : fields) {
+                target.register(condition, allowWrite, false, field);
             }
-        }
+        });
     }
 
-    @SuppressWarnings("unused")
-    protected void registerField(AccessCondition condition, boolean allowWrite, boolean jniAccessible, Field field) {
-        registry.register(condition, allowWrite, false, field);
-    }
-
-    @SuppressWarnings("unused")
-    protected void registerFieldNegativeQuery(AccessCondition condition, boolean jniAccessible, Class<?> type, String fieldName) {
-        /*
-         * Field negative queries are not required as types will include all their fields by default
-         */
+    private void registerExecutables(AccessCondition condition, boolean jniAccessible, ResolvedJavaMethod... methods) {
+        forEachRegistry(jniAccessible, target -> {
+            for (ResolvedJavaMethod method : methods) {
+                target.register(condition, false, method);
+            }
+        });
     }
 
     @Override
-    public boolean registerAllMethodsWithName(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type, String methodName) {
+    public void registerPublicFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        if (!queriedOnly) {
+            registerFields(condition, false, jniAccessible, GuestClassQueries.fields(type, false));
+        }
+    }
+
+    @Override
+    public void registerDeclaredFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        if (!queriedOnly) {
+            registerFields(condition, false, jniAccessible, GuestClassQueries.fields(type, true));
+        }
+    }
+
+    @Override
+    public void registerPublicMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        if (!queriedOnly) {
+            registerExecutables(condition, jniAccessible, GuestClassQueries.methods(type, false));
+        }
+    }
+
+    @Override
+    public void registerDeclaredMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        if (!queriedOnly) {
+            registerExecutables(condition, jniAccessible, GuestClassQueries.methods(type, true));
+        }
+    }
+
+    @Override
+    public void registerPublicConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        if (!queriedOnly) {
+            registerExecutables(condition, jniAccessible, GuestClassQueries.constructors(type, false));
+        }
+    }
+
+    @Override
+    public void registerDeclaredConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        if (!queriedOnly) {
+            registerExecutables(condition, jniAccessible, GuestClassQueries.constructors(type, true));
+        }
+    }
+
+    @Override
+    public final void registerField(AccessCondition condition, ResolvedJavaType type, String fieldName, boolean allowWrite, boolean jniAccessible) throws NoSuchFieldException {
+        ResolvedJavaField field = GuestClassQueries.declaredField(type, fieldName);
+        if (field != null) {
+            registerFields(condition, allowWrite, jniAccessible, field);
+        } else if (throwMissingRegistrationErrors()) {
+            /* Core reflection includes negative queries with the declaring type. */
+            forEachRegistry(jniAccessible, target -> {
+                if (target instanceof JVMCIRegistrationSupport.JNI jni) {
+                    jni.registerNegativeFieldLookup(type, fieldName);
+                }
+            });
+        } else {
+            throw new NoSuchFieldException(fieldName);
+        }
+    }
+
+    @Override
+    public boolean registerAllMethodsWithName(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type, String methodName) {
         boolean found = false;
-        Executable[] methods = type.getDeclaredMethods();
-        for (Executable method : methods) {
+        for (ResolvedJavaMethod method : GuestClassQueries.methods(type, true)) {
             if (method.getName().equals(methodName)) {
                 if (!queriedOnly) {
-                    registerExecutable(condition, jniAccessible, method);
+                    registerExecutables(condition, jniAccessible, method);
                 }
                 found = true;
             }
@@ -328,120 +332,88 @@ public class RegistryAdapter implements ReflectionConfigurationParserDelegate<Ac
     }
 
     @Override
-    public boolean registerAllConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        Executable[] methods = type.getDeclaredConstructors();
+    public boolean registerAllConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, ResolvedJavaType type) {
+        ResolvedJavaMethod[] constructors = GuestClassQueries.constructors(type, true);
         if (!queriedOnly) {
-            registerExecutable(condition, jniAccessible, methods);
+            registerExecutables(condition, jniAccessible, constructors);
         }
-        return methods.length > 0;
+        return constructors.length > 0;
     }
 
     @Override
-    public void registerUnsafeAllocated(AccessCondition condition, Class<?> clazz) {
-        if (!clazz.isArray() && !clazz.isInterface() && !Modifier.isAbstract(clazz.getModifiers())) {
-            ImageSingletons.lookup(RuntimeReflectionSupport.class).registerUnsafeAllocation(condition, false, clazz);
+    public void registerUnsafeAllocated(AccessCondition condition, ResolvedJavaType type) {
+        JVMCIRegistrationSupport.forReflection().registerUnsafeAllocation(condition, false, type);
+    }
+
+    @Override
+    public final void registerMethod(AccessCondition condition, boolean queriedOnly, ResolvedJavaType type, String methodName, List<ResolvedJavaType> methodParameterTypes, boolean jniAccessible)
+                    throws NoSuchMethodException {
+        if (queriedOnly) {
+            return;
+        }
+        ResolvedJavaType[] parameters = methodParameterTypes.toArray(ResolvedJavaType[]::new);
+        ResolvedJavaMethod method;
+        try {
+            method = GuestClassQueries.declaredMethod(type, methodName, parameters);
+        } catch (LinkageError e) {
             /*
-             * Ignore otherwise as the implementation of allocateInstance will anyhow throw an
-             * exception.
+             * A signature on an unrelated non-public method may refer to a missing type.
+             * The public query can still succeed, for example for a predefined class.
              */
-        }
-    }
-
-    @Override
-    public final void registerMethod(AccessCondition condition, boolean queriedOnly, Class<?> type, String methodName, List<Class<?>> methodParameterTypes, boolean jniAccessible)
-                    throws NoSuchMethodException {
-        if (queriedOnly) {
-            return;
-        }
-        try {
-            Class<?>[] parameterTypesArray = getParameterTypes(methodParameterTypes);
-            Method method;
+            if (!(e instanceof NoClassDefFoundError || e instanceof GuestLinkageError error && GuestAccess.get().lookupType(NoClassDefFoundError.class).isInstance(error.getException()))) {
+                throw e;
+            }
             try {
-                method = type.getDeclaredMethod(methodName, parameterTypesArray);
-            } catch (NoClassDefFoundError e) {
-                /*
-                 * getDeclaredMethod() builds a set of all the declared methods, which can fail when
-                 * a symbolic reference from another method to a type (via parameters, return value)
-                 * cannot be resolved. getMethod() builds a different set of methods and can still
-                 * succeed. This case must be handled for predefined classes when, during the run
-                 * observed by the agent, a referenced class was not loaded and is not available now
-                 * precisely because the application used getMethod() instead of
-                 * getDeclaredMethod().
-                 */
-                try {
-                    method = type.getMethod(methodName, parameterTypesArray);
-                } catch (Throwable ignored) {
-                    throw e;
-                }
+                method = GuestClassQueries.lookupMethod(type, false, methodName, parameters);
+            } catch (LinkageError ignored) {
+                throw e;
             }
-            registerExecutable(condition, jniAccessible, method);
-        } catch (NoSuchMethodException e) {
-            if (throwMissingRegistrationErrors()) {
-                registerMethodNegativeQuery(condition, jniAccessible, type, methodName, methodParameterTypes);
-            } else {
+            if (method == null) {
                 throw e;
             }
         }
+        registerExecutableOrNegativeLookup(condition, type, methodName, parameters, method, jniAccessible);
     }
 
     @Override
-    public final void registerConstructor(AccessCondition condition, boolean queriedOnly, Class<?> type, List<Class<?>> methodParameterTypes, boolean jniAccessible)
+    public final void registerConstructor(AccessCondition condition, boolean queriedOnly, ResolvedJavaType type, List<ResolvedJavaType> methodParameterTypes, boolean jniAccessible)
                     throws NoSuchMethodException {
-        if (queriedOnly) {
-            return;
-        }
-        Class<?>[] parameterTypesArray = getParameterTypes(methodParameterTypes);
-        try {
-            registerExecutable(condition, jniAccessible, type.getDeclaredConstructor(parameterTypesArray));
-        } catch (NoSuchMethodException e) {
-            if (throwMissingRegistrationErrors()) {
-                registerConstructorNegativeQuery(condition, jniAccessible, type, methodParameterTypes);
-            } else {
-                throw e;
-            }
+        if (!queriedOnly) {
+            ResolvedJavaType[] parameters = methodParameterTypes.toArray(ResolvedJavaType[]::new);
+            registerExecutableOrNegativeLookup(condition, type, "<init>", parameters, GuestClassQueries.declaredConstructor(type, parameters), jniAccessible);
         }
     }
 
-    static Class<?>[] getParameterTypes(List<Class<?>> methodParameterTypes) {
-        return methodParameterTypes.toArray(Class<?>[]::new);
-    }
-
-    @SuppressWarnings("unused")
-    protected void registerExecutable(AccessCondition condition, boolean jniAccessible, Executable... executable) {
-        registry.register(condition, false, executable);
-    }
-
-    @SuppressWarnings("unused")
-    protected void registerMethodNegativeQuery(AccessCondition condition, boolean jniAccessible, Class<?> type, String methodName, List<Class<?>> methodParameterTypes) {
-        /*
-         * Method negative queries are not required as types will include all their methods by
-         * default
-         */
-    }
-
-    @SuppressWarnings("unused")
-    protected void registerConstructorNegativeQuery(AccessCondition condition, boolean jniAccessible, Class<?> type, List<Class<?>> constructorParameterTypes) {
-        /*
-         * Constructor negative queries are not required as types will include all their
-         * constructors by default
-         */
+    private void registerExecutableOrNegativeLookup(AccessCondition condition, ResolvedJavaType type, String name, ResolvedJavaType[] parameters, ResolvedJavaMethod method, boolean jniAccessible)
+                    throws NoSuchMethodException {
+        if (method != null) {
+            registerExecutables(condition, jniAccessible, method);
+        } else if (throwMissingRegistrationErrors()) {
+            forEachRegistry(jniAccessible, target -> {
+                if (target instanceof JVMCIRegistrationSupport.JNI jni) {
+                    jni.registerNegativeMethodLookup(type, name, parameters);
+                }
+            });
+        } else {
+            throw new NoSuchMethodException(type.toClassName() + "." + name);
+        }
     }
 
     @Override
-    public void registerAsSerializable(AccessCondition condition, Class<?> clazz) {
+    public void registerAsSerializable(AccessCondition condition, ResolvedJavaType type) {
     }
 
     @Override
-    public void registerAsJniAccessed(AccessCondition condition, Class<?> clazz) {
+    public void registerAsJniAccessed(AccessCondition condition, ResolvedJavaType type) {
     }
 
     @Override
-    public String getTypeName(Class<?> type) {
-        return type.getTypeName();
+    public String getTypeName(ResolvedJavaType type) {
+        return JVMCIReflectionUtil.getTypeName(type);
     }
 
     @Override
-    public String getSimpleName(Class<?> type) {
-        return ClassUtil.getUnqualifiedName(type);
+    public String getSimpleName(ResolvedJavaType type) {
+        return type.toJavaName(false);
     }
 }

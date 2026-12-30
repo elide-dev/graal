@@ -45,9 +45,8 @@ import com.oracle.svm.core.jdk.Target_jdk_internal_misc_VM;
 import com.oracle.svm.core.jni.JNIThreadLocalPendingException;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.stack.StackFrameVisitor;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalLong;
+import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
+import com.oracle.svm.guest.staging.core.thread.MonitorThreadAccess;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.AlwaysInline;
@@ -58,12 +57,9 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
-import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
-import jdk.graal.compiler.replacements.ReplacementsUtil;
 
 /**
  * Implements operations on {@linkplain Target_java_lang_Thread Java threads}, which are on a higher
@@ -84,17 +80,6 @@ import jdk.graal.compiler.replacements.ReplacementsUtil;
  * and choose the appropriate action.
  */
 public final class JavaThreads {
-    /**
-     * The {@linkplain JavaThreads#getThreadId thread id} of the {@link Thread#currentThread()},
-     * which can be a {@linkplain Target_java_lang_Thread#vthread virtual thread} or a
-     * {@linkplain PlatformThreads#currentThread platform thread}.
-     *
-     * As the value of the thread local can change over the thread lifetime (see carrier threads),
-     * it should only be accessed by the owning thread (via {@link FastThreadLocalLong#get()} and
-     * {@link FastThreadLocalLong#set(long)}).
-     */
-    static final FastThreadLocalLong currentVThreadId = FastThreadLocalFactory.createLong("JavaThreads.currentVThreadId").setMaxOffset(FastThreadLocal.BYTE_OFFSET);
-
     @AutomaticallyRegisteredImageSingleton(onlyWith = LastImageBuildPredicate.class)
     @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
     public static class JavaThreadNumberSingleton {
@@ -150,11 +135,7 @@ public final class JavaThreads {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static long getThreadId(Thread thread) {
-        if (SubstrateUtil.HOSTED) {
-            return ReflectionUtil.readField(Thread.class, "tid", thread);
-        } else {
-            return toTarget(thread).tid;
-        }
+        return MonitorThreadAccess.getThreadId(thread);
     }
 
     /**
@@ -180,7 +161,7 @@ public final class JavaThreads {
      * in VM-internal contexts.
      */
     public static boolean isInterrupted(Thread thread) {
-        return toTarget(thread).interrupted;
+        return MonitorThreadAccess.readInterruptedFlag(thread);
     }
 
     /// Restore the current thread's interrupt status without invoking a user-defined Thread
@@ -200,13 +181,12 @@ public final class JavaThreads {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static boolean isVirtual(Thread thread) {
-        return Target_java_lang_VirtualThread.class.isInstance(thread);
+        return MonitorThreadAccess.isVirtual(thread);
     }
 
     /** @see #isVirtual */
     public static boolean isCurrentThreadVirtual() {
-        Thread thread = PlatformThreads.currentThread.get();
-        return thread != null && toTarget(thread).vthread != null;
+        return CarrierThreadAccess.hasMountedVirtualThread(PlatformThreads.currentThread.get());
     }
 
     @InternalVMMethod
@@ -239,10 +219,8 @@ public final class JavaThreads {
      * Indicates whether the current thread is <em>truly</em> virtual (see {@link #isVirtual}) and
      * currently pinned to its carrier thread.
      */
-    @NeverInline("Prevent a reference to the current carrier thread from leaking into the caller frame.")
     public static boolean isCurrentThreadVirtualAndPinned() {
-        Target_java_lang_Thread carrier = JavaThreads.toTarget(Target_java_lang_Thread.currentCarrierThread());
-        return carrier != null && carrier.vthread != null && Target_jdk_internal_vm_Continuation.isPinned(carrier.cont.getScope());
+        return MonitorThreadAccess.isCurrentThreadVirtualAndPinned();
     }
 
     /**
@@ -422,17 +400,7 @@ public final class JavaThreads {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static long getCurrentThreadId() {
-        long id = currentVThreadId.get();
-        if (GraalDirectives.inIntrinsic()) {
-            // The condition may throw so we must manually wrap the assert in this if, otherwise the
-            // compiler is not allowed to remove the evaluation
-            if (ReplacementsUtil.REPLACEMENTS_ASSERTIONS_ENABLED) {
-                ReplacementsUtil.dynamicAssert(id != 0 && id == getThreadId(Thread.currentThread()), "ids must match");
-            }
-        } else {
-            assert id != 0 && id == getThreadId(Thread.currentThread());
-        }
-        return id;
+        return MonitorThreadAccess.getCurrentThreadId();
     }
 
     /**
@@ -443,7 +411,7 @@ public final class JavaThreads {
     @Uninterruptible(reason = "Switch the current thread and its cached id together.")
     public static Thread switchToCarrierThread() {
         Thread carrier = PlatformThreads.currentThread.get();
-        Thread virtualThread = carrier == null ? null : toTarget(carrier).vthread;
+        Thread virtualThread = carrier == null ? null : CarrierThreadAccess.getMountedVirtualThread(carrier);
         if (virtualThread != null) {
             setCurrentThread(carrier, carrier);
         }
@@ -461,18 +429,12 @@ public final class JavaThreads {
     static void setCurrentThread(Thread carrier, Thread thread) {
         assert carrier == PlatformThreads.currentThread.get();
         assert thread == carrier || isVirtual(thread);
-        toTarget(carrier).vthread = (thread != carrier) ? thread : null;
-        currentVThreadId.set(getThreadId(thread));
+        CarrierThreadAccess.setMountedVirtualThread(carrier, thread != carrier ? thread : null);
+        MonitorThreadAccess.currentVThreadId.set(getThreadId(thread));
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static Thread getCurrentThreadOrNull() {
-        Thread thread = PlatformThreads.currentThread.get();
-        if (thread == null) {
-            return null;
-        }
-
-        Target_java_lang_Thread tjlt = SubstrateUtil.cast(thread, Target_java_lang_Thread.class);
-        return (tjlt.vthread != null) ? tjlt.vthread : thread;
+        return CarrierThreadAccess.getCurrentThreadOrNull();
     }
 }

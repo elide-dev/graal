@@ -31,16 +31,16 @@ import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.util.GuestAccess;
 
 @AutomaticallyRegisteredImageSingleton
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
@@ -60,7 +60,18 @@ public class IsolateListenerSupport {
         listeners[oldLength] = listener;
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    /** Mirror a registered singleton listener using its existing guest identity. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void registerSingleton(Class<? extends IsolateListener> key, IsolateListener listener) {
+        singleton().register(listener);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var register = guest.lookupMethod(guest.lookupType(IsolateListenerSupport.class), "register", IsolateListener.class);
+            guest.invoke(register, GuestImageSingletonSupport.lookup(IsolateListenerSupport.class), GuestImageSingletonSupport.lookup(key));
+        }
+    }
+
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static IsolateListenerSupport singleton() {
         return ImageSingletons.lookup(IsolateListenerSupport.class);
     }

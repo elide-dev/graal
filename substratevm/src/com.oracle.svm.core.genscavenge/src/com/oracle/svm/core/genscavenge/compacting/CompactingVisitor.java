@@ -29,6 +29,7 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
@@ -39,19 +40,19 @@ public final class CompactingVisitor implements ObjectMoveInfo.Visitor {
 
     @SuppressWarnings("static-method")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public void init(AlignedHeapChunk.AlignedHeader chunk) {
+    public void init(AlignedHeader chunk) {
         HeapChunk.setTopPointer(chunk, AlignedHeapChunk.getObjectsStart(chunk));
     }
 
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public boolean visit(AlignedHeapChunk.AlignedHeader chunk, Pointer objSeq, UnsignedWord size, Pointer destAddress, Pointer nextObjSeq) {
+    public boolean visit(AlignedHeader chunk, Pointer objSeq, UnsignedWord size, Pointer destAddress, Pointer nextObjSeq) {
         if (size.equal(0)) { // gap right at the chunk's start
             assert objSeq.equal(AlignedHeapChunk.getObjectsStart(chunk));
             return true;
         }
 
-        AlignedHeapChunk.AlignedHeader destChunk;
+        AlignedHeader destChunk;
         if (destAddress.equal(objSeq)) {
             destChunk = chunk;
         } else {

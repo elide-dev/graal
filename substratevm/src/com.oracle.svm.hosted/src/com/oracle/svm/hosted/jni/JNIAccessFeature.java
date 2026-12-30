@@ -30,7 +30,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,14 +42,12 @@ import java.util.stream.Stream;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.Pair;
-import org.graalvm.collections.UnmodifiableMapCursor;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.RuntimeJNIAccessSupport;
 
 import com.oracle.graal.pointsto.BigBang;
-import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaType;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -59,27 +56,19 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.configure.ClassNameSupport;
 import com.oracle.svm.configure.ConfigurationFile;
-import com.oracle.svm.configure.ReflectionConfigurationParser;
 import com.oracle.svm.configure.config.conditional.AccessConditionResolver;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.configure.ConfigurationFiles;
-import com.oracle.svm.core.hub.PredefinedClassesSupport;
-import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.jni.CallVariant;
-import com.oracle.svm.core.jni.JNIJavaCallTrampolineHolder;
-import com.oracle.svm.core.jni.access.JNIAccessibleClass;
-import com.oracle.svm.core.jni.access.JNIAccessibleField;
-import com.oracle.svm.core.jni.access.JNIAccessibleMethod;
-import com.oracle.svm.core.jni.access.JNIAccessibleMethodDescriptor;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
-import com.oracle.svm.core.jni.access.JNIReflectionDictionary;
-import com.oracle.svm.core.jni.functions.JNIFunctions;
 import com.oracle.svm.core.meta.MethodRefUtils;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.core.util.HostedStringDeduplication;
+import com.oracle.svm.guest.staging.core.jni.JNIJavaCallTrampolineHolder;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethodDescriptor;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.hosted.ClassLoaderFeature;
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
 import com.oracle.svm.hosted.FeatureImpl.AfterRegistrationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
@@ -91,6 +80,7 @@ import com.oracle.svm.hosted.code.CEntryPointData;
 import com.oracle.svm.hosted.code.FactoryMethodSupport;
 import com.oracle.svm.hosted.config.ConfigurationParserUtils;
 import com.oracle.svm.hosted.config.DynamicHubLayout;
+import com.oracle.svm.hosted.jni.JNIHostedDictionary.RegisteredClass;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
@@ -111,10 +101,13 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalMethodProvider;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.word.WordTypes;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -147,14 +140,14 @@ public class JNIAccessFeature implements Feature {
 
     static final class JNICallableJavaMethod {
         final JNIAccessibleMethodDescriptor descriptor;
-        final JNIAccessibleMethod jniMethod;
+        final JavaConstant jniMethod;
         final ResolvedJavaMethod targetMethod;
         final JNIJavaCallWrapperMethod callWrapper;
         final ResolvedJavaMethod newObjectMethod;
         final JNIJavaCallVariantWrapperGroup variantWrappers;
         final JNIJavaCallVariantWrapperGroup nonvirtualVariantWrappers;
 
-        JNICallableJavaMethod(JNIAccessibleMethodDescriptor descriptor, JNIAccessibleMethod jniMethod, ResolvedJavaMethod targetMethod, JNIJavaCallWrapperMethod callWrapper,
+        JNICallableJavaMethod(JNIAccessibleMethodDescriptor descriptor, JavaConstant jniMethod, ResolvedJavaMethod targetMethod, JNIJavaCallWrapperMethod callWrapper,
                         ResolvedJavaMethod newObjectMethod, JNIJavaCallVariantWrapperGroup variantWrappers, JNIJavaCallVariantWrapperGroup nonvirtualVariantWrappers) {
             this.descriptor = descriptor;
             assert (targetMethod.isStatic() || targetMethod.isAbstract()) == (nonvirtualVariantWrappers == null);
@@ -175,6 +168,11 @@ public class JNIAccessFeature implements Feature {
     private final Map<ResolvedSignature<ResolvedJavaType>, JNIJavaCallVariantWrapperGroup> nonvirtualCallVariantWrappers = new ConcurrentHashMap<>();
     private final List<JNICallableJavaMethod> calledJavaMethods = new ArrayList<>();
 
+    private record RegisteredField(AnalysisField field, JavaConstant entry) {
+    }
+
+    private final List<RegisteredField> registeredFields = new ArrayList<>();
+    private JNIHostedDictionary dictionary;
     private SubstitutionReflectivityFilter reflectivityFilter;
 
     /*
@@ -187,12 +185,12 @@ public class JNIAccessFeature implements Feature {
     private record RegistrationWithPreserved<T>(T element, boolean preserved) {
     }
 
-    private final Set<RegistrationWithPreserved<Class<?>>> newClasses = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<RegistrationWithPreserved<ResolvedJavaType>> newClasses = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Set<String> newNegativeClassLookups = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final Set<RegistrationWithPreserved<Executable>> newMethods = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final Map<Class<?>, Set<Pair<String, Class<?>[]>>> newNegativeMethodLookups = new ConcurrentHashMap<>();
-    private final Map<RegistrationWithPreserved<Field>, Boolean> newFields = new ConcurrentHashMap<>();
-    private final Map<Class<?>, Set<String>> newNegativeFieldLookups = new ConcurrentHashMap<>();
+    private final Set<RegistrationWithPreserved<ResolvedJavaMethod>> newMethods = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Map<ResolvedJavaType, Set<JNIAccessibleMethodDescriptor>> newNegativeMethodLookups = new ConcurrentHashMap<>();
+    private final Map<RegistrationWithPreserved<ResolvedJavaField>, Boolean> newFields = new ConcurrentHashMap<>();
+    private final Map<ResolvedJavaType, Set<String>> newNegativeFieldLookups = new ConcurrentHashMap<>();
 
     // Needs Pair to de-duplicate linkage objects for lack of key-to-key lookups.
     private final Map<JNINativeLinkage, Pair<JNINativeLinkage, ResolvedJavaType>> nativeLinkages = new ConcurrentHashMap<>();
@@ -219,18 +217,15 @@ public class JNIAccessFeature implements Feature {
     public void afterRegistration(AfterRegistrationAccess arg) {
         AfterRegistrationAccessImpl access = (AfterRegistrationAccessImpl) arg;
 
-        JNIReflectionDictionary.create();
+        dictionary = new JNIHostedDictionary();
 
         ImageSingletons.add(RuntimeJNIAccessSupport.class, runtimeSupport);
 
         AccessConditionResolver<AccessCondition> conditionResolver = new NativeImageConditionResolver(access.getImageClassLoader(),
                         ClassInitializationSupport.singleton());
-        ReflectionConfigurationParser<AccessCondition, Class<?>> parser = ConfigurationParserUtils.create(ConfigurationFile.JNI, true, conditionResolver, runtimeSupport, null, null, null,
-                        access.getImageClassLoader());
+        var parser = ConfigurationParserUtils.create(ConfigurationFile.JNI, true, conditionResolver, runtimeSupport, access.getImageClassLoader());
         ConfigurationParserUtils.parseAndRegisterConfigurationsFromCombinedFile(parser, access.getImageClassLoader(), "JNI");
-        ReflectionConfigurationParser<AccessCondition, Class<?>> legacyParser = ConfigurationParserUtils.create(ConfigurationFile.JNI, false, conditionResolver, runtimeSupport, null, null,
-                        null,
-                        access.getImageClassLoader());
+        var legacyParser = ConfigurationParserUtils.create(ConfigurationFile.JNI, false, conditionResolver, runtimeSupport, access.getImageClassLoader());
         ConfigurationParserUtils.parseAndRegisterConfigurations(legacyParser, access.getImageClassLoader(), "JNI",
                         ConfigurationFiles.Options.JNIConfigurationFiles, ConfigurationFiles.Options.JNIConfigurationResources, ConfigurationFile.JNI.getFileName());
 
@@ -239,43 +234,57 @@ public class JNIAccessFeature implements Feature {
 
     @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
     private final class JNIRuntimeAccessibilitySupportImpl extends ConditionalConfigurationRegistry
-                    implements RuntimeJNIAccessSupport {
+                    implements RuntimeJNIAccessSupport, JVMCIRegistrationSupport.JNI {
 
         @Override
         public void register(AccessCondition condition, boolean preserved, Class<?> clazz) {
             Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "JNI access"));
+            register(condition, preserved, GuestAccess.get().lookupType(clazz));
+        }
+
+        @Override
+        public void register(AccessCondition condition, boolean preserved, ResolvedJavaType type) {
             abortIfSealed();
-            registerConditionalConfiguration(condition, _ -> newClasses.add(new RegistrationWithPreserved<>(clazz, preserved)));
+            Objects.requireNonNull(type);
+            registerConditionalConfiguration(condition, _ -> newClasses.add(new RegistrationWithPreserved<>(type, preserved)));
         }
 
         @Override
         public void register(AccessCondition condition, boolean preserved, Executable executable) {
             Objects.requireNonNull(executable, () -> nullErrorMessage("executable", "JNI access"));
+            register(condition, preserved, GuestAccess.get().lookupMethod(executable));
+        }
+
+        @Override
+        public void register(AccessCondition condition, boolean preserved, ResolvedJavaMethod method) {
             abortIfSealed();
-            registerConditionalConfiguration(condition, _ -> {
-                newMethods.add(new RegistrationWithPreserved<>(executable, preserved));
-            });
+            Objects.requireNonNull(method);
+            registerConditionalConfiguration(condition, _ -> newMethods.add(new RegistrationWithPreserved<>(method, preserved)));
         }
 
         @Override
         public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, Field field) {
             Objects.requireNonNull(field, () -> nullErrorMessage("field", "JNI access"));
-            abortIfSealed();
-            registerConditionalConfiguration(condition, _ -> registerField(finalIsWritable, preserved, field));
+            register(condition, finalIsWritable, preserved, GuestAccess.get().lookupField(field));
         }
 
-        private void registerField(boolean finalIsWritable, boolean preserved, Field field) {
-            boolean writable = finalIsWritable || !Modifier.isFinal(field.getModifiers());
-            newFields.put(new RegistrationWithPreserved<>(field, preserved), writable);
+        @Override
+        public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, ResolvedJavaField field) {
+            abortIfSealed();
+            Objects.requireNonNull(field);
+            registerConditionalConfiguration(condition, _ -> {
+                boolean writable = finalIsWritable || !Modifier.isFinal(field.getModifiers());
+                newFields.put(new RegistrationWithPreserved<>(field, preserved), writable);
+            });
         }
 
         @Override
         public void registerClassLookup(AccessCondition condition, boolean preserved, String reflectionName) {
-            try {
-                register(condition, preserved, Class.forName(reflectionName));
-            } catch (ClassNotFoundException e) {
-                String jniName = ClassNameSupport.reflectionNameToJNIName(reflectionName);
-                newNegativeClassLookups.add(jniName);
+            ResolvedJavaType type = GuestAccess.get().lookupAppClassLoaderType(reflectionName);
+            if (type != null) {
+                register(condition, preserved, type);
+            } else {
+                newNegativeClassLookups.add(ClassNameSupport.reflectionNameToJNIName(reflectionName));
             }
         }
 
@@ -284,7 +293,7 @@ public class JNIAccessFeature implements Feature {
             try {
                 register(condition, false, preserved, declaringClass.getDeclaredField(fieldName));
             } catch (NoSuchFieldException e) {
-                newNegativeFieldLookups.computeIfAbsent(declaringClass, _ -> new HashSet<>()).add(fieldName); // noEconomicSet
+                registerNegativeFieldLookup(GuestAccess.get().lookupType(declaringClass), fieldName);
             }
         }
 
@@ -293,7 +302,8 @@ public class JNIAccessFeature implements Feature {
             try {
                 register(condition, preserved, declaringClass.getDeclaredMethod(methodName, parameterTypes));
             } catch (NoSuchMethodException e) {
-                newNegativeMethodLookups.computeIfAbsent(declaringClass, _ -> new HashSet<>()).add(Pair.create(methodName, parameterTypes)); // noEconomicSet
+                newNegativeMethodLookups.computeIfAbsent(GuestAccess.get().lookupType(declaringClass), _ -> ConcurrentHashMap.newKeySet()).add(hostedDescriptor(methodName,
+                                JNIAccessibleMethodDescriptor.createSignature(parameterTypes, null)));
             }
         }
 
@@ -302,8 +312,24 @@ public class JNIAccessFeature implements Feature {
             try {
                 register(condition, preserved, declaringClass.getDeclaredConstructor(parameterTypes));
             } catch (NoSuchMethodException e) {
-                newNegativeMethodLookups.computeIfAbsent(declaringClass, _ -> new HashSet<>()).add(Pair.create("<init>", parameterTypes)); // noEconomicSet
+                newNegativeMethodLookups.computeIfAbsent(GuestAccess.get().lookupType(declaringClass), _ -> ConcurrentHashMap.newKeySet()).add(hostedDescriptor("<init>", JNIAccessibleMethodDescriptor
+                                .createSignature(parameterTypes, null)));
             }
+        }
+
+        @Override
+        public void registerNegativeFieldLookup(ResolvedJavaType type, String fieldName) {
+            newNegativeFieldLookups.computeIfAbsent(type, _ -> ConcurrentHashMap.newKeySet()).add(fieldName);
+        }
+
+        @Override
+        public void registerNegativeMethodLookup(ResolvedJavaType type, String name, ResolvedJavaType[] parameterTypes) {
+            StringBuilder signature = new StringBuilder("(");
+            for (ResolvedJavaType parameter : parameterTypes) {
+                // A JNI signature uses a JVM descriptor, including the L prefix and trailing semicolon for references.
+                signature.append(parameter.getName());
+            }
+            newNegativeMethodLookups.computeIfAbsent(type, _ -> ConcurrentHashMap.newKeySet()).add(hostedDescriptor(name, signature.append(')').toString()));
         }
     }
 
@@ -321,21 +347,15 @@ public class JNIAccessFeature implements Feature {
 
         singleton().runtimeSupport.setAnalysisAccess(access);
 
-        ResolvedJavaType jniAccessibleClass = GuestAccess.get().lookupType(JNIAccessibleClass.class);
-        ResolvedJavaField methodsField = JVMCIReflectionUtil.getUniqueDeclaredField(jniAccessibleClass, "methods");
-        ResolvedJavaField fieldsField = JVMCIReflectionUtil.getUniqueDeclaredField(jniAccessibleClass, "fields");
-        /*
-         * The JNIAccessibleClass instances may only be used as values of classesByTypeID, which is
-         * populated after analysis. Therefore, analysis does not see the runtime access path from
-         * those values to their methods and fields maps and does not mark the corresponding fields
-         * as read. Mark them as read up front so that rescanning them when their maps are first
-         * assigned is not ignored.
-         */
-        access.registerAsRead(access.getUniverse().lookup(methodsField), "stores JNI-accessible methods");
-        access.registerAsRead(access.getUniverse().lookup(fieldsField), "stores JNI-accessible fields");
-        JNIReflectionDictionary.currentLayer().setObjectRescanners(object -> access.rescanObject(object, OtherReason.UNKNOWN),
-                        receiver -> access.rescanField(receiver, methodsField, OtherReason.UNKNOWN),
-                        receiver -> access.rescanField(receiver, fieldsField, OtherReason.UNKNOWN));
+        dictionary.beforeAnalysis(access);
+    }
+
+    public boolean containsClassInPackage(String prefix) {
+        return dictionary.containsClassInPackage(prefix);
+    }
+
+    JavaConstant linkageConstant(JNINativeLinkage linkage) {
+        return dictionary.linkage(linkage);
     }
 
     public void registerNativeCallWrapperReachabilityHandler(AbstractJNINativeCallWrapperMethod wrapper) {
@@ -364,23 +384,39 @@ public class JNIAccessFeature implements Feature {
         if (!linkage.isBuiltInFunction()) {
             ResolvedJavaType declaringClass = nativeLinkages.get(linkage).getRight();
             AnalysisType declaringClassType = access.getUniverse().lookup(declaringClass);
-            DynamicHub declaringHub = access.getHostVM().dynamicHub(declaringClassType);
-            linkage.setDeclaringClass(declaringHub);
-            JNIReflectionDictionary.currentLayer().addLinkage(linkage);
+            dictionary.registerLinkage(linkage, access.getHostVM().dynamicHubConstant(declaringClassType));
         }
+    }
+
+    private static ResolvedJavaField getCallVariantWrapperField(MetaAccessProvider metaAccess, CallVariant variant, boolean nonVirtual) {
+        StringBuilder name = new StringBuilder(32);
+        if (variant == CallVariant.VARARGS) {
+            name.append("varargs");
+        } else if (variant == CallVariant.ARRAY) {
+            name.append("array");
+        } else if (variant == CallVariant.VA_LIST) {
+            name.append("valist");
+        } else {
+            throw VMError.shouldNotReachHereUnexpectedInput(variant); // ExcludeFromJacocoGeneratedReport
+        }
+        if (nonVirtual) {
+            name.append("Nonvirtual");
+        }
+        name.append("Wrapper");
+        return JVMCIReflectionUtil.getUniqueDeclaredField(metaAccess.lookupJavaType(JNIAccessibleMethod.class), name.toString());
     }
 
     private static void registerJavaCallTrampoline(BeforeAnalysisAccessImpl access, CallVariant variant, boolean nonVirtual) {
         MetaAccessProvider originalMetaAccess = access.getMetaAccess().getWrapped();
-        ResolvedJavaField field = JNIAccessibleMethod.getCallVariantWrapperField(originalMetaAccess, variant, nonVirtual);
+        ResolvedJavaField field = getCallVariantWrapperField(originalMetaAccess, variant, nonVirtual);
         access.registerAsAccessed(access.getUniverse().lookup(field), "it is registered for JNI accessed");
-        String name = JNIJavaCallTrampolineHolder.getTrampolineName(variant, nonVirtual);
+        String name = variant.getTrampolineName(nonVirtual);
         Method method = ReflectionUtil.lookupMethod(JNIJavaCallTrampolineHolder.class, name);
         access.registerAsRoot(method, true, "Registered in " + JNIAccessFeature.class);
     }
 
     public JNICallTrampolineMethod getCallTrampolineMethod(CallVariant variant, boolean nonVirtual) {
-        String name = JNIJavaCallTrampolineHolder.getTrampolineName(variant, nonVirtual);
+        String name = variant.getTrampolineName(nonVirtual);
         return getCallTrampolineMethod(name);
     }
 
@@ -393,8 +429,8 @@ public class JNIAccessFeature implements Feature {
     public JNICallTrampolineMethod getOrCreateCallTrampolineMethod(MetaAccessProvider metaAccess, String trampolineName) {
         return trampolineMethods.computeIfAbsent(trampolineName, name -> {
             Method reflectionMethod = ReflectionUtil.lookupMethod(JNIJavaCallTrampolineHolder.class, name);
-            boolean nonVirtual = JNIJavaCallTrampolineHolder.isNonVirtual(name);
-            ResolvedJavaField field = JNIAccessibleMethod.getCallVariantWrapperField(metaAccess, JNIJavaCallTrampolineHolder.getVariant(name), nonVirtual);
+            boolean nonVirtual = CallVariant.isNonVirtual(name);
+            ResolvedJavaField field = getCallVariantWrapperField(metaAccess, CallVariant.fromTrampolineName(name), nonVirtual);
             ResolvedJavaMethod method = metaAccess.lookupJavaMethod(reflectionMethod);
             return new JNICallTrampolineMethod(method, field, nonVirtual);
         });
@@ -432,7 +468,7 @@ public class JNIAccessFeature implements Feature {
         newClasses.clear();
 
         for (String className : newNegativeClassLookups) {
-            addNegativeClassLookup(className);
+            dictionary.registerNegativeClassLookup(className);
         }
         newNegativeClassLookups.clear();
 
@@ -442,8 +478,11 @@ public class JNIAccessFeature implements Feature {
         newMethods.clear();
 
         newNegativeMethodLookups.forEach((clazz, signatures) -> {
-            for (Pair<String, Class<?>[]> signature : signatures) {
-                addNegativeMethodLookup(clazz, signature.getLeft(), signature.getRight(), access);
+            RegisteredClass entry = addClass(clazz, false, access);
+            if (entry != null) {
+                for (var descriptor : signatures) {
+                    entry.registerMethod(descriptor, 0, false, true, access);
+                }
             }
         });
         newNegativeMethodLookups.clear();
@@ -454,8 +493,14 @@ public class JNIAccessFeature implements Feature {
         newFields.clear();
 
         newNegativeFieldLookups.forEach((clazz, fieldNames) -> {
-            for (String fieldName : fieldNames) {
-                addNegativeFieldLookup(clazz, fieldName, access);
+            RegisteredClass entry = addClass(clazz, false, access);
+            if (entry != null) {
+                for (String fieldName : fieldNames) {
+                    JavaConstant field = entry.registerField(fieldName, 0, false, true, access);
+                    if (!field.isNull()) {
+                        registeredFields.add(new RegisteredField(null, field));
+                    }
+                }
             }
         });
         newNegativeFieldLookups.clear();
@@ -463,82 +508,66 @@ public class JNIAccessFeature implements Feature {
         access.requireAnalysisIteration();
     }
 
-    private JNIAccessibleClass addClass(Class<?> classObj, boolean preserved, DuringAnalysisAccessImpl access) {
-        if (classObj.isPrimitive()) {
-            return null; // primitives cannot be looked up by name and have no methods or fields
-        }
-        if (reflectivityFilter.shouldExclude(classObj)) {
+    private RegisteredClass addClass(ResolvedJavaType type, boolean preserved, DuringAnalysisAccessImpl access) {
+        AnalysisType analysisType = reflectivityFilter.getFilteredAnalysisType(type);
+        if (analysisType == null || analysisType.isPrimitive()) {
             return null;
         }
-        AnalysisType analysisClass = access.getMetaAccess().lookupJavaType(classObj);
-        return JNIReflectionDictionary.currentLayer().addOrUpdateClass(classObj, access.getHostVM().dynamicHub(analysisClass), preserved, _ -> {
-            analysisClass.registerAsReachable("is accessed via JNI");
-            registerTypeForRuntimeAccess(classObj, analysisClass, access);
-            return new JNIAccessibleClass(classObj, preserved);
-        });
+        return dictionary.registerClass(analysisType, preserved, access);
     }
 
-    private static void registerTypeForRuntimeAccess(Class<?> classObj, AnalysisType analysisClass, DuringAnalysisAccessImpl access) {
-        access.getHostVM().dynamicHub(analysisClass).setJNIAccessible();
-        if (PredefinedClassesSupport.isPredefined(classObj) || !JNIFunctions.Support.useClassRegistriesInFindClass()) {
+    public void addMethod(ResolvedJavaMethod method, boolean preserved, DuringAnalysisAccessImpl access) {
+        AnalysisMethod aTargetMethod = reflectivityFilter.getFilteredAnalysisMethod(method);
+        if (aTargetMethod == null) {
             return;
         }
-        ClassRegistries.addAOTClass(ClassLoaderFeature.getRuntimeClassLoader(classObj.getClassLoader()), classObj);
-    }
-
-    private static void addNegativeClassLookup(String className) {
-        JNIReflectionDictionary.currentLayer().addNegativeClassLookupIfAbsent(className);
-    }
-
-    public void addMethod(Executable method, boolean preserved, DuringAnalysisAccessImpl access) {
-        if (reflectivityFilter.shouldExclude(method)) {
+        ResolvedJavaMethod targetMethod = OriginalMethodProvider.getOriginalMethod(aTargetMethod);
+        RegisteredClass jniClass = addClass(targetMethod.getDeclaringClass(), preserved, access);
+        if (jniClass == null) {
             return;
         }
-        JNIAccessibleClass jniClass = addClass(method.getDeclaringClass(), preserved, access);
-        JNIAccessibleMethodDescriptor descriptor = JNIAccessibleMethodDescriptor.ofHosted(method);
-        jniClass.addOrUpdateMethod(descriptor, preserved, _ -> {
-            AnalysisUniverse universe = access.getUniverse();
-            MetaAccessProvider originalMetaAccess = universe.getOriginalMetaAccess();
-            ResolvedJavaMethod targetMethod = originalMetaAccess.lookupJavaMethod(method);
+        JNIAccessibleMethodDescriptor descriptor = hostedDescriptor(targetMethod.getName(), targetMethod.getSignature().toMethodDescriptor());
+        JavaConstant jniMethod = jniClass.registerMethod(descriptor, targetMethod.getModifiers(), preserved, false, access);
+        if (jniMethod.isNull()) {
+            return;
+        }
+        AnalysisUniverse universe = access.getUniverse();
+        MetaAccessProvider originalMetaAccess = universe.getOriginalMetaAccess();
 
-            AnalysisMethod aTargetMethod = universe.lookup(targetMethod);
-            access.registerAsRoot(aTargetMethod, targetMethod.isConstructor(), "JNI method, registered in " + JNIAccessFeature.class);
+        access.registerAsRoot(aTargetMethod, targetMethod.isConstructor(), "JNI method, registered in " + JNIAccessFeature.class);
 
-            ResolvedJavaMethod newObjectMethod = null;
-            if (targetMethod.isConstructor() && !targetMethod.getDeclaringClass().isAbstract()) {
-                var aFactoryMethod = FactoryMethodSupport.singleton().lookup(access.getMetaAccess(), aTargetMethod, false);
-                access.registerAsRoot(aFactoryMethod, true, "JNI constructor, registered in " + JNIAccessFeature.class);
-                /*
-                 * Constructors can be invoked on objects allocated separately via AllocObject,
-                 * which we implement via Unsafe.
-                 */
-                access.registerAsUnsafeAllocated(aTargetMethod.getDeclaringClass(), preserved);
-                newObjectMethod = aFactoryMethod.getWrapped();
-            }
+        ResolvedJavaMethod newObjectMethod = null;
+        if (targetMethod.isConstructor() && !targetMethod.getDeclaringClass().isAbstract()) {
+            var aFactoryMethod = FactoryMethodSupport.singleton().lookup(access.getMetaAccess(), aTargetMethod, false);
+            access.registerAsRoot(aFactoryMethod, true, "JNI constructor, registered in " + JNIAccessFeature.class);
+            /*
+             * Constructors can be invoked on objects allocated separately via AllocObject,
+             * which we implement via Unsafe.
+             */
+            access.registerAsUnsafeAllocated(aTargetMethod.getDeclaringClass(), preserved);
+            newObjectMethod = aFactoryMethod.getWrapped();
+        }
 
-            var compatibleSignature = JNIJavaCallWrapperMethod.getGeneralizedSignatureForTarget(targetMethod, originalMetaAccess);
-            JNIJavaCallWrapperMethod callWrapperMethod = javaCallWrapperMethods.computeIfAbsent(compatibleSignature,
-                            signature -> new JNIJavaCallWrapperMethod(signature, originalMetaAccess, access.getBigBang().getWordTypes()));
-            access.registerAsRoot(universe.lookup(callWrapperMethod), true, "JNI call wrapper, registered in " + JNIAccessFeature.class);
+        var compatibleSignature = JNIJavaCallWrapperMethod.getGeneralizedSignatureForTarget(targetMethod, originalMetaAccess);
+        JNIJavaCallWrapperMethod callWrapperMethod = javaCallWrapperMethods.computeIfAbsent(compatibleSignature,
+                        signature -> new JNIJavaCallWrapperMethod(signature, originalMetaAccess, access.getBigBang().getWordTypes()));
+        access.registerAsRoot(universe.lookup(callWrapperMethod), true, "JNI call wrapper, registered in " + JNIAccessFeature.class);
 
-            JNIJavaCallVariantWrapperGroup variantWrappers = createJavaCallVariantWrappers(access, callWrapperMethod.getSignature(), false, method);
-            JNIJavaCallVariantWrapperGroup nonvirtualVariantWrappers = null;
-            if (!Modifier.isStatic(method.getModifiers()) && !Modifier.isAbstract(method.getModifiers())) {
-                nonvirtualVariantWrappers = createJavaCallVariantWrappers(access, callWrapperMethod.getSignature(), true, method);
-            }
-            JNIAccessibleMethod jniMethod = new JNIAccessibleMethod(jniClass, method.getModifiers(), targetMethod.isConstructor(), preserved);
-            calledJavaMethods.add(new JNICallableJavaMethod(descriptor, jniMethod, targetMethod, callWrapperMethod, newObjectMethod, variantWrappers, nonvirtualVariantWrappers));
-            return jniMethod;
-        });
+        JNIJavaCallVariantWrapperGroup variantWrappers = createJavaCallVariantWrappers(access, callWrapperMethod.getSignature(), false, targetMethod);
+        JNIJavaCallVariantWrapperGroup nonvirtualVariantWrappers = null;
+        if (!Modifier.isStatic(targetMethod.getModifiers()) && !Modifier.isAbstract(targetMethod.getModifiers())) {
+            nonvirtualVariantWrappers = createJavaCallVariantWrappers(access, callWrapperMethod.getSignature(), true, targetMethod);
+        }
+        calledJavaMethods.add(new JNICallableJavaMethod(descriptor, jniMethod, targetMethod, callWrapperMethod, newObjectMethod, variantWrappers, nonvirtualVariantWrappers));
     }
 
-    private void addNegativeMethodLookup(Class<?> declaringClass, String methodName, Class<?>[] parameterTypes, DuringAnalysisAccessImpl access) {
-        JNIAccessibleClass jniClass = addClass(declaringClass, false, access);
-        JNIAccessibleMethodDescriptor descriptor = JNIAccessibleMethodDescriptor.ofHosted(methodName, parameterTypes);
-        jniClass.addOrUpdateMethod(descriptor, false, _ -> JNIAccessibleMethod.negativeMethodQuery(jniClass));
+    private static JNIAccessibleMethodDescriptor hostedDescriptor(String name, String signature) {
+        HostedStringDeduplication strings = HostedStringDeduplication.singleton();
+        return JNIAccessibleMethodDescriptor.ofHosted(strings.deduplicate(name, true), strings.deduplicate(signature, true));
     }
 
-    private JNIJavaCallVariantWrapperGroup createJavaCallVariantWrappers(DuringAnalysisAccessImpl access, ResolvedSignature<ResolvedJavaType> wrapperSignature, boolean nonVirtual, Executable method) {
+    private JNIJavaCallVariantWrapperGroup createJavaCallVariantWrappers(DuringAnalysisAccessImpl access, ResolvedSignature<ResolvedJavaType> wrapperSignature, boolean nonVirtual,
+                    ResolvedJavaMethod method) {
         var map = nonVirtual ? nonvirtualCallVariantWrappers : callVariantWrappers;
         return map.computeIfAbsent(wrapperSignature, signature -> {
             MetaAccessProvider originalMetaAccess = access.getUniverse().getOriginalMetaAccess();
@@ -558,13 +587,19 @@ public class JNIAccessFeature implements Feature {
         });
     }
 
-    private void addField(Field reflField, boolean preserved, boolean writable, DuringAnalysisAccessImpl access) {
-        if (reflectivityFilter.shouldExclude(reflField)) {
+    private void addField(ResolvedJavaField original, boolean preserved, boolean writable, DuringAnalysisAccessImpl access) {
+        AnalysisField field = reflectivityFilter.getFilteredAnalysisField(original);
+        if (field == null) {
             return;
         }
-        JNIAccessibleClass jniClass = addClass(reflField.getDeclaringClass(), preserved, access);
-        AnalysisField field = access.getMetaAccess().lookupJavaField(reflField);
-        jniClass.addOrUpdateField(field.getName(), preserved, _ -> new JNIAccessibleField(jniClass, field.getJavaKind(), field.getModifiers(), preserved));
+        RegisteredClass jniClass = addClass(original.getDeclaringClass(), preserved, access);
+        if (jniClass == null) {
+            return;
+        }
+        JavaConstant entry = jniClass.registerField(field.getName(), field.getModifiers(), preserved, false, access);
+        if (!entry.isNull()) {
+            registeredFields.add(new RegisteredField(field, entry));
+        }
         field.registerAsRead("it is registered as JNI accessed");
         if (writable) {
             field.registerAsWritten("it is registered as JNI writable");
@@ -584,11 +619,6 @@ public class JNIAccessFeature implements Feature {
         bb.registerAsJNIAccessed(field, writable);
     }
 
-    private void addNegativeFieldLookup(Class<?> declaringClass, String fieldName, DuringAnalysisAccessImpl access) {
-        JNIAccessibleClass jniClass = addClass(declaringClass, false, access);
-        jniClass.addOrUpdateField(fieldName, false, _ -> JNIAccessibleField.negativeFieldQuery(jniClass));
-    }
-
     @Override
     @SuppressWarnings("unused")
     public void afterAnalysis(AfterAnalysisAccess access) {
@@ -597,38 +627,17 @@ public class JNIAccessFeature implements Feature {
             runtimeSupport.abortIfSealed();
         }
 
-        int numClasses = 0;
-        int numFields = 0;
-        int numMethods = 0;
-        for (JNIAccessibleClass clazz : JNIReflectionDictionary.currentLayer().getClasses()) {
-            numClasses++;
-            var fieldsCursor = clazz.getFields();
-            while (fieldsCursor.advance()) {
-                if (!fieldsCursor.getValue().isNegativeHosted()) {
-                    numFields++;
-                }
-            }
-            var methodsCursor = clazz.getMethods();
-            while (methodsCursor.advance()) {
-                if (!methodsCursor.getValue().isNegative()) {
-                    numMethods++;
-                }
-            }
-        }
-        ProgressReporter.singleton().setJNIInfo(numClasses, numFields, numMethods);
+        int numFields = (int) registeredFields.stream().filter(entry -> entry.field() != null).count();
+        ProgressReporter.singleton().setJNIInfo(dictionary.classCount(), numFields, calledJavaMethods.size());
     }
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
         CompilationAccessImpl access = (CompilationAccessImpl) a;
         DynamicHubLayout dynamicHubLayout = DynamicHubLayout.singleton();
-        JNIReflectionDictionary.currentLayer().seal();
-        for (JNIAccessibleClass clazz : JNIReflectionDictionary.currentLayer().getClasses()) {
-            UnmodifiableMapCursor<CharSequence, JNIAccessibleField> cursor = clazz.getFields();
-            while (cursor.advance()) {
-                String name = (String) cursor.getKey();
-                finishFieldBeforeCompilation(name, cursor.getValue(), access, dynamicHubLayout);
-            }
+        dictionary.seal();
+        for (RegisteredField entry : registeredFields) {
+            finishFieldBeforeCompilation(entry, access, dynamicHubLayout);
         }
         for (JNICallableJavaMethod method : calledJavaMethods) {
             finishMethodBeforeCompilation(method, access);
@@ -649,7 +658,7 @@ public class JNIAccessFeature implements Feature {
         return false;
     }
 
-    private static void finishMethodBeforeCompilation(JNICallableJavaMethod method, CompilationAccessImpl access) {
+    private void finishMethodBeforeCompilation(JNICallableJavaMethod method, CompilationAccessImpl access) {
         HostedUniverse hUniverse = access.getUniverse();
         AnalysisUniverse aUniverse = access.getUniverse().getBigBang().getUniverse();
         HostedMethod hTarget = hUniverse.lookup(aUniverse.lookup(method.targetMethod));
@@ -686,15 +695,15 @@ public class JNIAccessFeature implements Feature {
             arrayNonvirtual = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.array)));
             valistNonvirtual = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.valist)));
         }
-        EconomicSet<Class<?>> hidingSubclasses = findHidingSubclasses(hTarget.getDeclaringClass(), sub -> anyMethodMatchesIgnoreReturnType(sub, method.descriptor));
-        method.jniMethod.finishBeforeCompilation(hidingSubclasses, vtableIndex, interfaceTypeID, nonvirtualTarget, newObjectTarget, callWrapper,
+        JavaConstant hidingSubclasses = findHidingSubclasses(hTarget.getDeclaringClass(), sub -> anyMethodMatchesIgnoreReturnType(sub, method.descriptor));
+        dictionary.finishMethod(method.jniMethod, hidingSubclasses, vtableIndex, interfaceTypeID, nonvirtualTarget, newObjectTarget, callWrapper,
                         varargs, array, valist, varargsNonvirtual, arrayNonvirtual, valistNonvirtual);
     }
 
     private static boolean anyMethodMatchesIgnoreReturnType(ResolvedJavaType sub, JNIAccessibleMethodDescriptor descriptor) {
         try {
             for (ResolvedJavaMethod method : sub.getDeclaredMethods(false)) {
-                if (descriptor.matchesIgnoreReturnType(method)) {
+                if (descriptor.getName().equals(method.getName()) && method.getSignature().toMethodDescriptor().startsWith(descriptor.getSignatureWithoutReturnType())) {
                     return true;
                 }
             }
@@ -716,12 +725,22 @@ public class JNIAccessFeature implements Feature {
      * Determines which subclasses of a member's declaring class contain a declaration that cause
      * this member to be hidden in that subclass and all of its subclasses.
      */
-    private static EconomicSet<Class<?>> findHidingSubclasses(HostedType type, Predicate<ResolvedJavaType> predicate) {
-        return findHidingSubclasses0(type, predicate, null, Collections.newSetFromMap(new IdentityHashMap<>()));
+    private static JavaConstant findHidingSubclasses(HostedType type, Predicate<ResolvedJavaType> predicate) {
+        var types = findHidingSubclasses0(type, predicate, null, Collections.newSetFromMap(new IdentityHashMap<>()));
+        if (types == null) {
+            return JavaConstant.NULL_POINTER;
+        }
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant[] mirrors = new JavaConstant[types.size()];
+        int index = 0;
+        for (ResolvedJavaType subclass : types) {
+            mirrors[index++] = JVMCIReflectionUtil.asReflectionConstant(guest, subclass);
+        }
+        return guest.asArrayConstant(guest.elements.java_lang_Class, mirrors);
     }
 
-    private static EconomicSet<Class<?>> findHidingSubclasses0(HostedType type, Predicate<ResolvedJavaType> predicate, EconomicSet<Class<?>> existing, Set<HostedType> visitedTypes) {
-        EconomicSet<Class<?>> map = existing;
+    private static EconomicSet<ResolvedJavaType> findHidingSubclasses0(HostedType type, Predicate<ResolvedJavaType> predicate, EconomicSet<ResolvedJavaType> existing, Set<HostedType> visitedTypes) {
+        EconomicSet<ResolvedJavaType> map = existing;
         /*
          * HostedType.getSubTypes() only gives us subtypes that are part of our analyzed closed
          * world, but this is fine because JNI lookups can only be done on those.
@@ -745,7 +764,7 @@ public class JNIAccessFeature implements Feature {
                     if (map == null) {
                         map = EconomicSet.create(Equivalence.IDENTITY);
                     }
-                    map.add(subType.getJavaClass());
+                    map.add(originalType);
                     // no need to explore further subclasses
                 } else {
                     map = findHidingSubclasses0(subType, predicate, map, visitedTypes);
@@ -757,32 +776,23 @@ public class JNIAccessFeature implements Feature {
         return map;
     }
 
-    private static void finishFieldBeforeCompilation(String name, JNIAccessibleField field, CompilationAccessImpl access, DynamicHubLayout dynamicHubLayout) {
-        try {
-            int offset = -1;
-            int layerNumber = MultiLayeredImageSingleton.UNUSED_LAYER_NUMBER;
-            EconomicSet<Class<?>> hidingSubclasses = null;
-            if (!field.isNegativeHosted()) {
-                Class<?> declaringClass = field.getDeclaringClass().getClassObject();
-                Field reflField = declaringClass.getDeclaredField(name);
-                HostedField hField = access.getMetaAccess().lookupJavaField(reflField);
-                if (dynamicHubLayout.isInlinedField(hField)) {
-                    throw VMError.shouldNotReachHere("DynamicHub inlined fields are not accessible %s", hField);
-                } else {
-                    assert hField.hasLocation() : hField;
-                    offset = hField.getLocation();
-                    if (hField.isStatic()) {
-                        layerNumber = hField.getInstalledLayerNum();
-                    }
-                }
-                hidingSubclasses = findHidingSubclasses(hField.getDeclaringClass(), sub -> anyFieldMatches(sub, name));
+    private void finishFieldBeforeCompilation(RegisteredField entry, CompilationAccessImpl access, DynamicHubLayout dynamicHubLayout) {
+        int offset = -1;
+        int layerNumber = MultiLayeredImageSingleton.UNUSED_LAYER_NUMBER;
+        JavaConstant hidingSubclasses = JavaConstant.NULL_POINTER;
+        if (entry.field() != null) {
+            HostedField hField = access.getUniverse().lookup(entry.field());
+            if (dynamicHubLayout.isInlinedField(hField)) {
+                throw VMError.shouldNotReachHere("DynamicHub inlined fields are not accessible %s", hField);
             }
-
-            field.finishBeforeCompilation(offset, layerNumber, hidingSubclasses);
-
-        } catch (NoSuchFieldException e) {
-            throw new RuntimeException(e);
+            assert hField.hasLocation() : hField;
+            offset = hField.getLocation();
+            if (hField.isStatic()) {
+                layerNumber = hField.getInstalledLayerNum();
+            }
+            hidingSubclasses = findHidingSubclasses(hField.getDeclaringClass(), sub -> anyFieldMatches(sub, hField.getName()));
         }
+        dictionary.finishField(entry.entry(), offset, layerNumber, hidingSubclasses);
     }
 
     private static boolean anyFieldMatches(ResolvedJavaType sub, String name) {

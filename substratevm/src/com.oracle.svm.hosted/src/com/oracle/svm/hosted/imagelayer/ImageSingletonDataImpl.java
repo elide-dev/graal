@@ -28,8 +28,8 @@ import static com.oracle.svm.hosted.imagelayer.AccessImageSingletonFeature.getCr
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;

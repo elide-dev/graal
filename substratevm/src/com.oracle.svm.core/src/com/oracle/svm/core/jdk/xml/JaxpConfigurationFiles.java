@@ -40,6 +40,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 /**
  * The JAXP configuration files {@code jaxp.properties} and {@code stax.properties} from the
@@ -92,7 +93,7 @@ final class JaxpConfigurationFiles {
 final class JaxpConfigurationFilesFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return ImageLayerBuildingSupport.lastImageBuild() && new JavaXmlModulePresent().getAsBoolean() && new XmlInitializedAtRunTime().getAsBoolean();
+        return ImageLayerBuildingSupport.lastImageBuild() && JVMCIReflectionUtil.bootModuleLayer().findModule("java.xml").isPresent() && new XmlInitializedAtRunTime().getAsBoolean();
     }
 
     @Override

@@ -39,6 +39,14 @@ public final class SnippetCounter implements Comparable<SnippetCounter> {
     public static final SnippetCounter DISABLED_COUNTER = new SnippetCounter(null, "Disabled", "Disabled");
 
     /**
+     * Marks a set of counters passed as a constant snippet parameter. This lets a compiler that
+     * builds an image in a separate VM fold the holder's final fields without transferring the
+     * compiler's profiling state into the image.
+     */
+    public interface Holder {
+    }
+
+    /**
      * A group of related counters.
      */
     public static class Group {

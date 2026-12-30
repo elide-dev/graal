@@ -26,6 +26,7 @@ package com.oracle.svm.core.auximage;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.genscavenge.AuxiliaryImageHeap;
@@ -47,14 +48,18 @@ class AuxiliaryImageFeature implements InternalFeature {
         if (!isSupported()) {
             if (ImageLayerBuildingSupport.firstImageBuild()) {
                 ImageSingletons.add(AuxiliaryImageProvider.class, new UnsupportedAuxiliaryImageProvider());
+                GuestImageSingletonSupport.installRuntimeInstance(UnsupportedAuxiliaryImageProvider.class, AuxiliaryImageProvider.class);
             }
             return;
         }
 
         ImageSingletons.add(AuxiliaryImageHeap.class, new AuxiliaryImageHeapImpl());
+        GuestImageSingletonSupport.installRuntimeInstance(AuxiliaryImageHeapImpl.class, AuxiliaryImageHeap.class);
         ImageSingletons.add(ContinuationSupport.class, new PersistedContinuationSupport());
+        GuestImageSingletonSupport.installRuntimeInstance(PersistedContinuationSupport.class, ContinuationSupport.class);
 
         ImageSingletons.add(AuxiliaryImageProvider.class, new PosixLikeAuxiliaryImageProvider());
+        GuestImageSingletonSupport.installRuntimeInstance(PosixLikeAuxiliaryImageProvider.class, AuxiliaryImageProvider.class);
     }
 
     @Override

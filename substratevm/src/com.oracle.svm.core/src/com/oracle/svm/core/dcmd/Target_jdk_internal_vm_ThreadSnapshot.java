@@ -29,6 +29,8 @@ package com.oracle.svm.core.dcmd;
 import java.lang.Thread.State;
 import java.util.concurrent.locks.LockSupport;
 
+import com.oracle.svm.guest.staging.core.monitor.JavaMonitor;
+import com.oracle.svm.guest.staging.core.monitor.JavaMonitorQueuedSynchronizer;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Delete;
@@ -36,8 +38,6 @@ import com.oracle.svm.core.annotate.Inject;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.heap.VMOperationInfos;
-import com.oracle.svm.core.monitor.JavaMonitor;
-import com.oracle.svm.core.monitor.JavaMonitorQueuedSynchronizer;
 import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.JavaVMOperation;
 import com.oracle.svm.core.thread.Target_java_lang_VirtualThread;

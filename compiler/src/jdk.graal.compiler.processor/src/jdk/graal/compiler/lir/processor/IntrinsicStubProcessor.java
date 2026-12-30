@@ -436,7 +436,7 @@ public class IntrinsicStubProcessor extends AbstractProcessor {
                     }
                 }
                 if (targetVM == TargetVM.substrate) {
-                    emitStaticFeatureGuarantees(out, classes, imports);
+                    emitFeatureOrderVerifier(out, classes, imports);
                 }
                 out.printf("}\n");
             }
@@ -810,7 +810,7 @@ public class IntrinsicStubProcessor extends AbstractProcessor {
                         targetMethod.getReturnType().getKind() == VOID ? "\nreturn;" : "");
     }
 
-    private void emitStaticFeatureGuarantees(PrintWriter out, List<GenerateStubClass> classes, Set<String> imports) {
+    private void emitFeatureOrderVerifier(PrintWriter out, List<GenerateStubClass> classes, Set<String> imports) {
         Set<List<String>> getterLists = new LinkedHashSet<>();
         for (Arch arch : Arch.values()) {
             for (GenerateStubClass genClass : classes) {
@@ -846,22 +846,24 @@ public class IntrinsicStubProcessor extends AbstractProcessor {
                             }
                             """.indent(4));
             out.println();
-            out.print("static {".indent(4));
-            for (List<String> getters : getterLists) {
-                out.print("guaranteeCPUFeatureOrder(List.of(".indent(8));
-                for (int i = 0; i < getters.size(); i++) {
-                    String suffix = i + 1 < getters.size() ? "," : "),";
-                    out.print((getters.get(i) + suffix).indent(24));
-                }
-                for (int i = 0; i < getters.size(); i++) {
-                    String getterName = getters.get(i);
-                    String suffix = i + 1 < getters.size() ? "," : ");";
-                    out.print(("\"" + getterName.substring(0, getterName.length() - 2) + "\"" + suffix).indent(24));
-                }
-            }
-            out.print("}".indent(4));
-            out.println();
         }
+        // The guest initializes the stub holder when analysis reaches a native call target.
+        // Only the builder can load compiler nodes and evaluate their CPU feature metadata.
+        out.print("public static void verifyCPUFeatureOrder() {".indent(4));
+        for (List<String> getters : getterLists) {
+            out.print("guaranteeCPUFeatureOrder(List.of(".indent(8));
+            for (int i = 0; i < getters.size(); i++) {
+                String suffix = i + 1 < getters.size() ? "," : "),";
+                out.print((getters.get(i) + suffix).indent(24));
+            }
+            for (int i = 0; i < getters.size(); i++) {
+                String getterName = getters.get(i);
+                String suffix = i + 1 < getters.size() ? "," : ");";
+                out.print(("\"" + getterName.substring(0, getterName.length() - 2) + "\"" + suffix).indent(24));
+            }
+        }
+        out.print("}".indent(4));
+        out.println();
     }
 
     private static String simpleTypeName(TypeMirror type, Set<String> imports) {

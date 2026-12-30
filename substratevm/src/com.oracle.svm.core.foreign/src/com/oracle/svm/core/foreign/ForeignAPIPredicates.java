@@ -26,11 +26,15 @@ package com.oracle.svm.core.foreign;
 
 import java.util.function.BooleanSupplier;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
 /**
@@ -48,6 +52,18 @@ public final class ForeignAPIPredicates {
         }
     }
 
+    /**
+     * The builder checks the target platform and the Vector API module through VMAccess. The
+     * predicates run in the application VM, which cannot perform that VMAccess query itself.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
+    public record SharedArenaConfiguration(boolean enabled) {
+        static SharedArenaConfiguration singleton() {
+            return ImageSingletons.lookup(SharedArenaConfiguration.class);
+        }
+    }
+
     public static final class SharedArenasEnabled implements BooleanSupplier {
         @Platforms(Platform.HOSTED_ONLY.class)
         SharedArenasEnabled() {
@@ -55,7 +71,7 @@ public final class ForeignAPIPredicates {
 
         @Override
         public boolean getAsBoolean() {
-            return SubstrateOptions.isSharedArenaSupportEnabled();
+            return SharedArenaConfiguration.singleton().enabled();
         }
     }
 
@@ -68,7 +84,7 @@ public final class ForeignAPIPredicates {
 
         @Override
         public boolean getAsBoolean() {
-            return !SubstrateOptions.isSharedArenaSupportEnabled();
+            return !SharedArenaConfiguration.singleton().enabled();
         }
 
         public static RuntimeException fail() {

@@ -60,6 +60,6 @@ public class CalendarFeature implements InternalFeature {
         ResolvedJavaType calendarSystem = access.findTypeByName("sun.util.calendar.CalendarSystem");
         var forName = JVMCIReflectionUtil.getUniqueDeclaredMethod(access.getMetaAccess(), calendarSystem, "forName", String.class);
         GuestAccess guestAccess = GuestAccess.get();
-        guestAccess.invoke(OriginalMethodProvider.getOriginalMethod(forName), null, guestAccess.getSnippetReflection().forObject("julian"));
+        guestAccess.invoke(OriginalMethodProvider.getOriginalMethod(forName), null, guestAccess.asGuestString("julian"));
     }
 }

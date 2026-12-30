@@ -27,13 +27,14 @@ package com.oracle.svm.core.c.locale;
 import java.util.Collections;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.CContext;
 
-import com.oracle.svm.core.c.ProjectHeaderFile;
+import com.oracle.svm.guest.staging.core.c.ProjectHeaderResolver;
 
 class LocaleDirectives implements CContext.Directives {
     @Override
     public List<String> getHeaderFiles() {
-        return Collections.singletonList(ProjectHeaderFile.resolve("com.oracle.svm.native.libchelper", "include/svm_locale.h"));
+        return Collections.singletonList(ImageSingletons.lookup(ProjectHeaderResolver.class).resolve("com.oracle.svm.native.libchelper", "include/svm_locale.h"));
     }
 }

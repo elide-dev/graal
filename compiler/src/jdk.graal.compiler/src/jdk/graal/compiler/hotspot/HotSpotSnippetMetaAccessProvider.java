@@ -31,6 +31,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.RecordComponent;
 
 import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.vm.ci.meta.DeoptimizationAction;
 import jdk.vm.ci.meta.DeoptimizationReason;
 import jdk.vm.ci.meta.JavaConstant;

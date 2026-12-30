@@ -28,7 +28,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.oracle.graal.pointsto.infrastructure.SubstitutionProcessor;
-import com.oracle.svm.core.jni.JNIJavaCallTrampolineHolder;
+import com.oracle.svm.guest.staging.core.jni.JNIJavaCallTrampolineHolder;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 
 import jdk.vm.ci.meta.MetaAccessProvider;

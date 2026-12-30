@@ -31,6 +31,8 @@ import java.nio.file.Paths;
 
 import org.graalvm.collections.EconomicMap;
 
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -47,12 +49,11 @@ public class SourceManager {
      * the source.
      *
      * @param resolvedType the Java type whose source file should be located and cached
-     * @param clazz the Java class associated with the resolved type
      * @param debugContext context for logging details of any lookup failure
      * @return a path identifying the location of a successfully cached file for inclusion in the
      *         generated debug info or null if a source file cannot be found or cached.
      */
-    public Path findAndCacheSource(ResolvedJavaType resolvedType, Class<?> clazz, DebugContext debugContext) {
+    public Path findAndCacheSource(ResolvedJavaType resolvedType, DebugContext debugContext) {
         /* short circuit if we have already seen this type */
         Path path;
         synchronized (verifiedPaths) {
@@ -72,7 +73,7 @@ public class SourceManager {
              */
             if (resolvedType.isInstanceClass() || resolvedType.isInterface()) {
                 String packageName = computePackageName(resolvedType);
-                path = locateSource(fileName, packageName, clazz);
+                path = locateSource(fileName, packageName, JVMCIReflectionUtil.getModule(resolvedType).getName());
                 if (path == null) {
                     // as a last ditch effort derive path from the Java class name
                     if (debugContext.isLogEnabled()) {
@@ -173,10 +174,10 @@ public class SourceManager {
      */
     private static final Path INVALID_PATH = Paths.get("invalid");
 
-    private Path locateSource(String fileName, String packagename, Class<?> clazz) {
+    private Path locateSource(String fileName, String packagename, String moduleName) {
         Path prototypeName = computePrototypeName(fileName, packagename);
         if (prototypeName != null) {
-            return cache.resolve(prototypeName, clazz);
+            return cache.resolve(prototypeName, moduleName);
         } else {
             return null;
         }

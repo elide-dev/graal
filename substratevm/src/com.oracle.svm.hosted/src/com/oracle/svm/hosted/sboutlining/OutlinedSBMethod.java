@@ -33,7 +33,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.graal.pointsto.infrastructure.GraphProvider;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.core.sboutlining.OutlinedSBMethodHolder;
+import com.oracle.svm.guest.staging.core.code.OutlinedSBMethodHolder;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.hosted.sboutlining.concat.SubstrateSBConcatFactory;
 import com.oracle.svm.hosted.sboutlining.concat.SubstrateStringConcatFactory;

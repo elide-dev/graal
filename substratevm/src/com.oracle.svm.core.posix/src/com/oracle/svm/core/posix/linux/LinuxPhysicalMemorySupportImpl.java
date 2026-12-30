@@ -35,6 +35,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.container.Container;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.heap.PhysicalMemory;
@@ -132,6 +133,7 @@ class LinuxPhysicalMemorySupportFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(PlatformPhysicalMemorySupport.class)) {
             ImageSingletons.add(PlatformPhysicalMemorySupport.class, new LinuxPhysicalMemorySupportImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(LinuxPhysicalMemorySupportImpl.class, PlatformPhysicalMemorySupport.class);
         }
     }
 }

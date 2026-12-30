@@ -36,7 +36,9 @@ import org.graalvm.nativeimage.hosted.Feature;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.jni.functions.JNIFunctionTables;
@@ -62,8 +64,11 @@ import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.CEntryPointData;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -111,7 +116,8 @@ public class JNIFunctionTablesFeature implements Feature {
         BeforeAnalysisAccessImpl access = (BeforeAnalysisAccessImpl) arg;
         AnalysisMetaAccess metaAccess = access.getMetaAccess();
 
-        JNIFunctionTables.create();
+        var tables = GuestAccess.get().lookupType(JNIFunctionTables.class);
+        GuestImageSingletonSupport.add(tables, JVMCIReflectionUtil.newInstance(tables));
 
         NativeLibraries nativeLibraries = access.getNativeLibraries();
         AnalysisType invokeInterface = metaAccess.lookupJavaType(JNIInvokeInterface.class);
@@ -141,17 +147,30 @@ public class JNIFunctionTablesFeature implements Feature {
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
         BeforeCompilationAccessImpl access = (BeforeCompilationAccessImpl) a;
-        fillJNIInvocationInterfaceTable(access);
-        fillJNIFunctionsTable(access);
+        GuestAccess guest = GuestAccess.get();
+        var type = guest.lookupType(JNIFunctionTables.class);
+        var pointerType = guest.lookupType(CFunctionPointer.class);
+        JavaConstant tables = GuestImageSingletonSupport.lookup(type);
+        var install = guest.lookupMethod(type, "install", CFunctionPointer[].class, CFunctionPointer[].class);
+        guest.invoke(install, tables, guest.asArrayConstant(pointerType, createInvocationTable(access)), guest.asArrayConstant(pointerType, createFunctionTable(access)));
+        /* Both image arrays contain relocations and must remain immutable at run time. */
+        access.registerAsImmutable(JVMCIReflectionUtil.readInstanceField(tables, type, "invokeInterfaceDataPrototype"));
+        access.registerAsImmutable(JVMCIReflectionUtil.readInstanceField(tables, type, "functionTableData"));
     }
 
-    private static CFunctionPointer prepareCallTrampoline(CompilationAccessImpl access, CallVariant variant, boolean nonVirtual) {
+    private static int wordIndex(int byteOffset) {
+        int wordSize = SubstrateTarget.getWordSize();
+        VMError.guarantee(byteOffset % wordSize == 0, "Unaligned JNI table offset %s", byteOffset);
+        return byteOffset / wordSize;
+    }
+
+    private static JavaConstant prepareCallTrampoline(CompilationAccessImpl access, CallVariant variant, boolean nonVirtual) {
         JNICallTrampolineMethod trampolineMethod = JNIAccessFeature.singleton().getCallTrampolineMethod(variant, nonVirtual);
         AnalysisMethod analysisTrampoline = access.getUniverse().getBigBang().getUniverse().lookup(trampolineMethod);
         HostedMethod hostedTrampoline = access.getUniverse().lookup(analysisTrampoline);
         hostedTrampoline.compilationInfo.setCustomParseFunction(trampolineMethod.createCustomParseFunction());
         hostedTrampoline.compilationInfo.setCustomCompileFunction(trampolineMethod.createCustomCompileFunction());
-        return MethodRefSupport.createMethodPointer(hostedTrampoline);
+        return MethodRefSupport.asGuestReference(MethodRefSupport.createMethodPointer(hostedTrampoline));
     }
 
     private static ResolvedJavaMethod getSingleMethod(MetaAccessProvider metaAccess, Class<?> holder) {
@@ -160,53 +179,56 @@ public class JNIFunctionTablesFeature implements Feature {
         return methods[0];
     }
 
-    private static CFunctionPointer getStubFunctionPointer(CompilationAccessImpl access, HostedMethod method) {
+    private static JavaConstant getStubFunctionPointer(CompilationAccessImpl access, HostedMethod method) {
         AnalysisMethod stub = CEntryPointCallStubSupport.singleton().getStubForMethod(method.getWrapped());
-        return MethodRefSupport.createMethodPointer(access.getUniverse().lookup(stub));
+        return MethodRefSupport.asGuestReference(MethodRefSupport.createMethodPointer(access.getUniverse().lookup(stub)));
     }
 
-    private void fillJNIInvocationInterfaceTable(CompilationAccessImpl access) {
-        CFunctionPointer unimplementedWithJavaVMArgument = getStubFunctionPointer(access, (HostedMethod) getSingleMethod(access.getMetaAccess(), UnimplementedWithJavaVMArgument.class));
-        JNIFunctionTables.singleton().initInvokeInterfaceTable(unimplementedWithJavaVMArgument, access);
+    private JavaConstant[] createInvocationTable(CompilationAccessImpl access) {
+        JavaConstant unimplementedWithJavaVMArgument = getStubFunctionPointer(access, (HostedMethod) getSingleMethod(access.getMetaAccess(), UnimplementedWithJavaVMArgument.class));
+        JavaConstant[] table = new JavaConstant[wordIndex(invokeInterfaceMetadata.getSizeInfo().getProperty())];
+        Arrays.fill(table, unimplementedWithJavaVMArgument);
 
         HostedType invokes = access.getMetaAccess().lookupJavaType(JNIInvocationInterface.class);
         for (HostedMethod method : invokes.getDeclaredMethods(false)) {
             StructFieldInfo field = findFieldFor(invokeInterfaceMetadata, method.getName());
             int offset = field.getOffsetInfo().getProperty();
-            JNIFunctionTables.singleton().initInvokeInterfaceEntry(offset, getStubFunctionPointer(access, method));
+            table[wordIndex(offset)] = getStubFunctionPointer(access, method);
         }
+        return table;
     }
 
-    private void fillJNIFunctionsTable(CompilationAccessImpl access) {
-        JNIFunctionTables tables = JNIFunctionTables.singleton();
-        CFunctionPointer unimplementedWithJNIEnvArgument = getStubFunctionPointer(access, (HostedMethod) getSingleMethod(access.getMetaAccess(), UnimplementedWithJNIEnvArgument.class));
-        tables.initFunctionTable(unimplementedWithJNIEnvArgument, access);
+    private JavaConstant[] createFunctionTable(CompilationAccessImpl access) {
+        JavaConstant unimplementedWithJNIEnvArgument = getStubFunctionPointer(access, (HostedMethod) getSingleMethod(access.getMetaAccess(), UnimplementedWithJNIEnvArgument.class));
+        JavaConstant[] table = new JavaConstant[wordIndex(functionTableMetadata.getSizeInfo().getProperty())];
+        Arrays.fill(table, unimplementedWithJNIEnvArgument);
 
         HostedType functions = access.getMetaAccess().lookupJavaType(JNIFunctions.class);
         for (HostedMethod method : functions.getDeclaredMethods(false)) {
             StructFieldInfo field = findFieldFor(functionTableMetadata, method.getName());
             int offset = field.getOffsetInfo().getProperty();
-            tables.initFunctionEntry(offset, getStubFunctionPointer(access, method));
+            table[wordIndex(offset)] = getStubFunctionPointer(access, method);
         }
         for (CallVariant variant : CallVariant.values()) {
-            CFunctionPointer trampoline = prepareCallTrampoline(access, variant, false);
+            JavaConstant trampoline = prepareCallTrampoline(access, variant, false);
             String suffix = (variant == CallVariant.ARRAY) ? "A" : ((variant == CallVariant.VA_LIST) ? "V" : "");
-            CFunctionPointer nonvirtualTrampoline = prepareCallTrampoline(access, variant, true);
+            JavaConstant nonvirtualTrampoline = prepareCallTrampoline(access, variant, true);
             for (JavaKind kind : jniKinds) {
                 String[] prefixes = {"Call", "CallStatic"};
                 for (String prefix : prefixes) {
                     StructFieldInfo field = findFieldFor(functionTableMetadata, prefix + kind.name() + "Method" + suffix);
                     int offset = field.getOffsetInfo().getProperty();
-                    tables.initFunctionEntry(offset, trampoline);
+                    table[wordIndex(offset)] = trampoline;
                 }
                 StructFieldInfo field = findFieldFor(functionTableMetadata, "CallNonvirtual" + kind.name() + "Method" + suffix);
                 int offset = field.getOffsetInfo().getProperty();
-                tables.initFunctionEntry(offset, nonvirtualTrampoline);
+                table[wordIndex(offset)] = nonvirtualTrampoline;
             }
             StructFieldInfo field = findFieldFor(functionTableMetadata, "NewObject" + suffix);
             int offset = field.getOffsetInfo().getProperty();
-            tables.initFunctionEntry(offset, trampoline);
+            table[wordIndex(offset)] = trampoline;
         }
+        return table;
     }
 
     /**

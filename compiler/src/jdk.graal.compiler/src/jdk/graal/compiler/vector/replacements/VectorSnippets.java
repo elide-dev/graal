@@ -935,7 +935,7 @@ public class VectorSnippets implements Snippets {
         }
     }
 
-    static class Counters {
+    static class Counters implements SnippetCounter.Holder {
         final SnippetIntegerHistogram scalarVectorElements;
         final SnippetIntegerHistogram vectorConsumerLoopElements;
         final SnippetIntegerHistogram vectorConsumerOnlyMainLoopElements;

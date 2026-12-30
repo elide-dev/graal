@@ -24,6 +24,10 @@
  */
 package com.oracle.svm.core.graal.thread;
 
+import org.graalvm.word.LocationIdentity;
+
+import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
+
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.memory.MemoryOrderMode;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -45,11 +49,8 @@ import jdk.graal.compiler.nodes.memory.address.AddressNode;
 import jdk.graal.compiler.nodes.memory.address.OffsetAddressNode;
 import jdk.graal.compiler.nodes.spi.Lowerable;
 import jdk.graal.compiler.nodes.spi.LoweringTool;
-import org.graalvm.word.LocationIdentity;
-
-import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
-
 import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @NodeInfo(cycles = NodeCycles.CYCLES_2, size = NodeSize.SIZE_1)
 public class LoadVMThreadLocalNode extends FixedWithNextNode implements VMThreadLocalAccess, Lowerable, SingleMemoryKill, OrderedMemoryAccess, MemoryAccess, FloatableThreadLocalAccess {
@@ -62,8 +63,12 @@ public class LoadVMThreadLocalNode extends FixedWithNextNode implements VMThread
 
     public LoadVMThreadLocalNode(MetaAccessProvider metaAccess, VMThreadLocalInfo threadLocalInfo, ValueNode holder, BarrierType barrierType,
                     MemoryOrderMode memoryOrder) {
-        super(TYPE, threadLocalInfo.isObject ? StampFactory.object(TypeReference.createTrustedWithoutAssumptions(metaAccess.lookupJavaType(threadLocalInfo.valueClass)))
-                        : StampFactory.forKind(threadLocalInfo.storageKind));
+        this(threadLocalInfo.isObject ? metaAccess.lookupJavaType(threadLocalInfo.valueClass) : null, threadLocalInfo, holder, barrierType, memoryOrder);
+    }
+
+    public LoadVMThreadLocalNode(ResolvedJavaType valueType, VMThreadLocalInfo threadLocalInfo, ValueNode holder, BarrierType barrierType,
+                    MemoryOrderMode memoryOrder) {
+        super(TYPE, threadLocalInfo.isObject ? StampFactory.object(TypeReference.createTrustedWithoutAssumptions(valueType)) : StampFactory.forKind(threadLocalInfo.storageKind));
         this.threadLocalInfo = threadLocalInfo;
         this.barrierType = barrierType;
         this.holder = holder;

@@ -31,13 +31,14 @@ import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 final class EspressoExternalObjectConstant implements JavaConstant {
-    private final EspressoExternalVMAccess access;
-    private final org.graalvm.polyglot.Value value;
+    private final EspressoResolvedObjectType type;
+    private final Value value;
 
-    EspressoExternalObjectConstant(EspressoExternalVMAccess access, org.graalvm.polyglot.Value value) {
+    EspressoExternalObjectConstant(EspressoExternalVMAccess access, Value value) {
         JVMCIError.guarantee(!value.isNull(), "Value must not be null");
-        JVMCIError.guarantee(value.getMetaObject() != null, "Value must have a meta object");
-        this.access = access;
+        Value mirror = value.getMetaObject();
+        JVMCIError.guarantee(mirror != null, "Value must have a meta object");
+        this.type = access.objectType(mirror);
         this.value = value;
     }
 
@@ -92,8 +93,7 @@ final class EspressoExternalObjectConstant implements JavaConstant {
     }
 
     public EspressoResolvedObjectType getType() {
-        Value cls = value.getMetaObject();
-        return (EspressoResolvedObjectType) EspressoExternalConstantReflectionProvider.classAsType(cls, access);
+        return type;
     }
 
     @Override
@@ -117,7 +117,7 @@ final class EspressoExternalObjectConstant implements JavaConstant {
         return value.hashCode();
     }
 
-    org.graalvm.polyglot.Value getValue() {
+    Value getValue() {
         return value;
     }
 }

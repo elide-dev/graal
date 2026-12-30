@@ -27,15 +27,13 @@ package com.oracle.svm.core.genscavenge;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
 
-import org.graalvm.nativeimage.c.struct.RawField;
-import org.graalvm.nativeimage.c.struct.RawFieldAddress;
-import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.genscavenge.compacting.CompactingAlignedChunkAccess;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.core.util.PointerUtils;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
@@ -71,43 +69,6 @@ import jdk.graal.compiler.api.replacements.Fold;
  */
 public final class AlignedHeapChunk {
     private AlignedHeapChunk() { // all static
-    }
-
-    /**
-     * Additional fields beyond what is in {@link HeapChunk.Header}.
-     *
-     * This does <em>not</em> include the card table, or the first object table, and certainly does
-     * not include the objects. Those fields are accessed via Pointers that are computed below.
-     */
-    @RawStructure
-    public interface AlignedHeader extends HeapChunk.Header<AlignedHeader> {
-        /**
-         * The number of explicit pinnings of objects in this chunk. This is at least the number of
-         * pinned objects, but higher when an object is pinned more than once.
-         *
-         * This value is not maintained for {@linkplain #getAllPinned() all-pinned} chunks.
-         */
-        @RawField
-        int getObjectPinCount();
-
-        @RawField
-        void setObjectPinCount(int value);
-
-        @RawFieldAddress
-        Pointer addressOfObjectPinCount();
-
-        /**
-         * Whether all objects in this chunk are pinned. This does not automatically make them
-         * reachable, but a collection must never move them, and instead sweep this chunk.
-         *
-         * This value never changes for a chunk once it is used for allocation, until it is freed or
-         * recycled.
-         */
-        @RawField
-        boolean getAllPinned();
-
-        @RawField
-        void setAllPinned(boolean value);
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)

@@ -27,11 +27,10 @@ package com.oracle.svm.core.meta;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CodePointer;
-import org.graalvm.word.Pointer;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.guest.staging.meta.MethodRefAccess;
 import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -46,12 +45,7 @@ public final class MethodRefUtils {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    @SuppressWarnings("unchecked")
     public static <T extends CodePointer> T asCodePointer(MethodRef ref) {
-        Pointer pointer = (Pointer) ref;
-        if (SubstrateOptions.useRelativeCodePointers() && pointer.notEqual(0)) {
-            pointer = pointer.add(KnownIntrinsics.codeBase());
-        }
-        return (T) pointer;
+        return MethodRefAccess.asCodePointer(ref);
     }
 }

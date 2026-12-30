@@ -31,6 +31,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
@@ -175,7 +176,7 @@ public final class ObjectMoveInfo {
      * @see AlignedHeapChunk#walkObjects
      */
     @Uninterruptible(reason = CORE_GC_CODE)
-    public static void walkObjectsForFixup(AlignedHeapChunk.AlignedHeader chunk, Space space, ObjectFixupVisitor visitor) {
+    public static void walkObjectsForFixup(AlignedHeader chunk, Space space, ObjectFixupVisitor visitor) {
         FirstObjectTable.initializeTable(AlignedChunkRememberedSet.getFirstObjectTableStart(chunk), AlignedChunkRememberedSet.getFirstObjectTableSize());
 
         Pointer p = AlignedHeapChunk.getObjectsStart(chunk);
@@ -183,7 +184,7 @@ public final class ObjectMoveInfo {
             Pointer objSeq = p;
             Pointer nextObjSeq = getNextObjectSeqAddress(objSeq);
             Pointer objSeqNewAddress = getNewAddress(objSeq);
-            AlignedHeapChunk.AlignedHeader objSeqNewChunk = AlignedHeapChunk.getEnclosingChunkFromObjectPointer(objSeqNewAddress);
+            AlignedHeader objSeqNewChunk = AlignedHeapChunk.getEnclosingChunkFromObjectPointer(objSeqNewAddress);
             Pointer objSeqEnd = objSeq.add(getObjectSeqSize(objSeq));
             assert objSeqEnd.belowOrEqual(HeapChunk.getTopPointer(chunk));
             while (p.notEqual(objSeqEnd)) {
@@ -221,7 +222,7 @@ public final class ObjectMoveInfo {
     static Pointer getNewObjectAddress(Pointer objPointer) {
         assert ObjectHeaderImpl.isAlignedObject(objPointer.toObject());
 
-        AlignedHeapChunk.AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunkFromObjectPointer(objPointer);
+        AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunkFromObjectPointer(objPointer);
         if (objPointer.aboveOrEqual(HeapChunk.getTopPointer(chunk))) {
             return Word.nullPointer(); // object did not survive, is in gap at chunk end
         }
@@ -252,7 +253,7 @@ public final class ObjectMoveInfo {
 
     @AlwaysInline("GC performance: enables non-virtual visitor call")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void visit(AlignedHeapChunk.AlignedHeader chunk, Visitor visitor) {
+    public static void visit(AlignedHeader chunk, Visitor visitor) {
         Pointer p = AlignedHeapChunk.getObjectsStart(chunk);
         UnsignedWord size = getObjectSeqSize(p);
         Pointer newAddress = getNewAddress(p);
@@ -283,7 +284,7 @@ public final class ObjectMoveInfo {
          * @return {@code true} if visiting should continue, {@code false} if visiting should stop.
          */
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        boolean visit(AlignedHeapChunk.AlignedHeader chunk, Pointer objSeq, UnsignedWord size, Pointer newAddress, Pointer nextObjSeq);
+        boolean visit(AlignedHeader chunk, Pointer objSeq, UnsignedWord size, Pointer newAddress, Pointer nextObjSeq);
     }
 
     private ObjectMoveInfo() {

@@ -36,10 +36,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import com.oracle.svm.util.GuestAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.nativeimage.impl.APIDeprecationSupport;
+
 import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.svm.core.ClassLoaderSupport;
 import com.oracle.svm.core.FutureDefaultsOptions;
@@ -49,10 +48,10 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.util.UserError.UserException;
+import com.oracle.svm.guest.staging.feature.FeatureHandlerBase;
 import com.oracle.svm.hosted.FeatureImpl.IsInConfigurationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.OnRegistrationAccessImpl;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.guest.staging.feature.FeatureHandlerBase;
 import com.oracle.svm.shared.option.APIOption;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -62,6 +61,8 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.VMError.HostedError;
+import com.oracle.svm.util.GuestAccess;
+
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.vmaccess.guest.HostProxyException;
@@ -85,18 +86,7 @@ public class FeatureHandler extends FeatureHandlerBase {
     }
 
     public void forEachFeature(Consumer<Feature> consumer) {
-        for (Feature feature : featureInstances) {
-            try {
-                // This deprecation attribution covers builder features only; guest iteration must attribute user features independently.
-                if (!ImageSingletons.lookup(APIDeprecationSupport.class).isUserEnabledFeaturesStarted() && Options.userEnabledFeatures().contains(feature.getClass().getName())) {
-                    ImageSingletons.lookup(APIDeprecationSupport.class).setUserEnabledFeaturesStarted(true);
-                }
-                consumer.accept(feature);
-            } catch (Throwable t) {
-                throw handleFeatureError(feature, t);
-            }
-        }
-        ImageSingletons.lookup(APIDeprecationSupport.class).setUserEnabledFeaturesStarted(false);
+        forEachFeature(consumer, feature -> Options.userEnabledFeatures().contains(feature.getClass().getName()));
     }
 
     public void forEachGraalFeature(Consumer<InternalFeature> consumer) {

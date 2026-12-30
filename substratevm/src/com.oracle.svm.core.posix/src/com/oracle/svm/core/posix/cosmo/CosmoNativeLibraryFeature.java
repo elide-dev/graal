@@ -25,8 +25,6 @@
  */
 package com.oracle.svm.core.posix.cosmo;
 
-import java.nio.channels.spi.SelectorProvider;
-
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -35,8 +33,10 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.jdk.JNIPlatformNativeLibrarySupport;
 import com.oracle.svm.core.jdk.Jvm;
 import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
@@ -50,7 +50,10 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 @AutomaticallyRegisteredFeature
 class CosmoNativeLibraryFeature implements InternalFeature {
@@ -65,18 +68,19 @@ class CosmoNativeLibraryFeature implements InternalFeature {
     }
 
     @Override
-    public void duringSetup(DuringSetupAccess access) {
+    public void duringSetup(JVMCIFeatureAccess.DuringSetupAccess access) {
         /*
-         * Native Image captures the builder's selector provider in the image heap. Cosmopolitan's
+         * Native Image captures the guest's selector provider in the image heap. Cosmopolitan's
          * libnio implements poll, but its epoll entry points return ENOSYS. Replace only the JDK
          * default singleton so a provider chosen by property or service keeps its identity, even
-         * when the user explicitly selects the same class as the host default.
+         * when the user explicitly selects the same class as the JDK default.
          */
-        Class<?> defaults = ReflectionUtil.lookupClass("sun.nio.ch.DefaultSelectorProvider");
-        SelectorProvider hostDefault = ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(defaults, "get"), null);
-        if (hostDefault.getClass().getName().equals("sun.nio.ch.EPollSelectorProvider")) {
-            SelectorProvider portable = (SelectorProvider) ReflectionUtil.newInstance(ReflectionUtil.lookupClass("sun.nio.ch.PollSelectorProvider"));
-            access.registerObjectReplacer(object -> object == hostDefault ? portable : object);
+        GuestAccess guest = GuestAccess.get();
+        var defaults = guest.lookupType("sun.nio.ch.DefaultSelectorProvider");
+        JavaConstant defaultProvider = guest.invokeStatic(guest.lookupMethod(defaults, "get"));
+        if (guest.getProviders().getMetaAccess().lookupJavaType(defaultProvider).toJavaName().equals("sun.nio.ch.EPollSelectorProvider")) {
+            JavaConstant portable = JVMCIReflectionUtil.newInstance(guest.lookupType("sun.nio.ch.PollSelectorProvider"));
+            access.registerJVMCIObjectReplacer(object -> defaultProvider.equals(object) ? portable : object);
         }
     }
 }
@@ -90,6 +94,7 @@ final class CosmoNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
 
     static void initialize() {
         ImageSingletons.add(PlatformNativeLibrarySupport.class, new CosmoNativeLibrarySupport());
+        GuestImageSingletonSupport.installRuntimeInstance(CosmoNativeLibrarySupport.class, PlatformNativeLibrarySupport.class);
     }
 
     @Override

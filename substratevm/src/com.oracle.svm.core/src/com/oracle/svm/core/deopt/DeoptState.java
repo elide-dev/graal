@@ -45,7 +45,6 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.core.graal.nodes.NewPodInstanceNode;
 import com.oracle.svm.guest.staging.core.heap.Pod;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
@@ -259,7 +258,7 @@ public class DeoptState {
     private Object materializePod(DynamicHub hub, FrameInfoQueryResult.ValueInfo[] encodings, int virtualObjectId, FrameInfoQueryResult sourceFrame) {
         Pod<?> pod = (Pod<?>) SubstrateObjectConstant.asObject(readValue(encodings[1], sourceFrame));
         /* Allocates a zeroed instance with the pod's reference map, so a GC can scan it. */
-        Object obj = NewPodInstanceNode.newPodInstance(null, DynamicHub.toClass(hub), pod.getArrayLength(), pod.getReferenceMap());
+        Object obj = KnownIntrinsics.unvalidatedNewPodInstance(DynamicHub.toClass(hub), pod.getArrayLength(), pod.getReferenceMap());
 
         /* Store the reference before filling the object. This breaks cycles in the object graph. */
         materializedObjects[virtualObjectId] = obj;

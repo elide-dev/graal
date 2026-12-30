@@ -27,15 +27,12 @@ package com.oracle.svm.core.graal.copying;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.HAS_SIDE_EFFECT;
 
 import org.graalvm.word.LocationIdentity;
-import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.guest.staging.core.graal.copying.RawMemCopyRuntimeCalls;
 
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
-import jdk.vm.ci.meta.JavaKind;
 
 public final class RawMemCopyForeignCalls {
     private static final SubstrateForeignCallDescriptor COPY_PRIMITIVE_DISJOINT = findDescriptor("copyPrimitiveDisjoint");
@@ -47,7 +44,7 @@ public final class RawMemCopyForeignCalls {
                     COPY_REFERENCES_CONJOINT};
 
     private static SubstrateForeignCallDescriptor findDescriptor(String name) {
-        return SnippetRuntime.findForeignCall(RawMemCopyForeignCalls.class, name, HAS_SIDE_EFFECT, LocationIdentity.any());
+        return SnippetRuntime.findForeignCall(RawMemCopyRuntimeCalls.class, name, HAS_SIDE_EFFECT, LocationIdentity.any());
     }
 
     static ForeignCallDescriptor lookupPrimitiveRawMemCopyDescriptor(boolean disjoint) {
@@ -56,29 +53,5 @@ public final class RawMemCopyForeignCalls {
 
     static ForeignCallDescriptor lookupRawObjectMemCopyDescriptor(boolean disjoint) {
         return disjoint ? COPY_REFERENCES_DISJOINT : COPY_REFERENCES_CONJOINT;
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    private static void copyPrimitiveDisjoint(Word sourceAddress, Word destinationAddress, Word size) {
-        RawMemCopyNode.copyRawMemory(JavaKind.Byte, true, sourceAddress, destinationAddress, size);
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    private static void copyPrimitiveConjoint(Word sourceAddress, Word destinationAddress, Word size) {
-        RawMemCopyNode.copyRawMemory(JavaKind.Byte, false, sourceAddress, destinationAddress, size);
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    private static void copyReferencesDisjoint(Object fromArray, long fromOffset, Object toArray, long toOffset, long size) {
-        RawObjectMemCopyNode.copyRawObjects(true, fromArray, fromOffset, toArray, toOffset, size);
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    private static void copyReferencesConjoint(Object fromArray, long fromOffset, Object toArray, long toOffset, long size) {
-        RawObjectMemCopyNode.copyRawObjects(false, fromArray, fromOffset, toArray, toOffset, size);
     }
 }

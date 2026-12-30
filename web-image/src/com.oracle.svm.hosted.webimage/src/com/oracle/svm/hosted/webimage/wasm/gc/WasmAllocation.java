@@ -38,7 +38,7 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.JavaMemoryUtil;
+import com.oracle.svm.guest.staging.core.JavaMemoryUtil;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;

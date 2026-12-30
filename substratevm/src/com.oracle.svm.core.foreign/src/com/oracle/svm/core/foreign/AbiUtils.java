@@ -61,6 +61,7 @@ import com.oracle.svm.core.graal.code.PreparedSignature.ArgumentAdaptation;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterAnalysis;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -71,7 +72,6 @@ import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.aarch64.AArch64Address;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
@@ -502,7 +502,7 @@ public abstract class AbiUtils {
         };
     }
 
-    @Fold
+    @GuestFold
     public static AbiUtils singleton() {
         return ImageSingletons.lookup(AbiUtils.class);
     }
@@ -772,8 +772,13 @@ public abstract class AbiUtils {
         }
     }
 
+    /** The builder supplies the same assembly and patch locations to either image heap. */
     @Platforms(Platform.HOSTED_ONLY.class)
-    abstract void generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend, TrampolineTemplate template);
+    public record TrampolineCode(byte[] assembly, int isolateOffset, int methodHandleOffset, int stubOffset) {
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public abstract TrampolineCode generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend);
 }
 
 class ABIs {
@@ -841,8 +846,8 @@ class ABIs {
         }
 
         @Override
-        public void generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend, TrampolineTemplate template) {
-            fail();
+        public TrampolineCode generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend) {
+            return fail();
         }
 
         @Override
@@ -861,8 +866,10 @@ class ABIs {
     @BasedOnJDKClass(jdk.internal.foreign.abi.UpcallLinker.class)
     abstract static class ARM64 extends AbiUtils {
 
-        @Platforms(Platform.HOSTED_ONLY.class) //
-        private static final Method IS_IN_MEMORY_RETURN = ReflectionUtil.lookupMethod(jdk.internal.foreign.abi.aarch64.CallArranger.class, "isInMemoryReturn", Optional.class);
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private static final class Hosted {
+            static final Method IS_IN_MEMORY_RETURN = ReflectionUtil.lookupMethod(jdk.internal.foreign.abi.aarch64.CallArranger.class, "isInMemoryReturn", Optional.class);
+        }
 
         @Override
         public Registers upcallSpecialArgumentsRegisters() {
@@ -943,7 +950,7 @@ class ABIs {
 
         @Platforms(Platform.HOSTED_ONLY.class)
         @Override
-        public void generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend, TrampolineTemplate template) {
+        public TrampolineCode generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend) {
             AArch64MacroAssembler masm = (AArch64MacroAssembler) backend.createAssembler(HostedOptionValues.singleton().get());
 
             Register mhRegister = upcallSpecialArgumentsRegisters().methodHandleOrReceiver();
@@ -986,7 +993,7 @@ class ABIs {
             byte[] assembly = masm.closeAligned(true, trampolineSize());
             assert assembly.length == trampolineSize();
 
-            template.setTemplate(assembly, posIsolate, posMHArray, posCallTarget);
+            return new TrampolineCode(assembly, posIsolate, posMHArray, posCallTarget);
         }
 
         @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+13/src/java.base/share/classes/jdk/internal/foreign/abi/aarch64/CallArranger.java#L195")
@@ -997,7 +1004,7 @@ class ABIs {
 
         @Override
         public boolean isInMemoryReturn(Optional<MemoryLayout> returnLayout) {
-            return ReflectionUtil.invokeMethod(IS_IN_MEMORY_RETURN, null, returnLayout);
+            return ReflectionUtil.invokeMethod(Hosted.IS_IN_MEMORY_RETURN, null, returnLayout);
         }
     }
 
@@ -1163,7 +1170,7 @@ class ABIs {
 
         @Platforms(Platform.HOSTED_ONLY.class)
         @Override
-        public void generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend, TrampolineTemplate template) {
+        public TrampolineCode generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend) {
             // Generate the trampoline
             AMD64MacroAssembler asm = (AMD64MacroAssembler) backend.createAssembler(HostedOptionValues.singleton().get());
             var odas = new ArrayList<AMD64BaseAssembler.OperandDataAnnotation>(3);
@@ -1201,7 +1208,7 @@ class ABIs {
             assert odas.size() == 3;
             assert odas.stream().allMatch(oda -> oda.operandSize == 8);
 
-            template.setTemplate(assembly, odas.get(0).operandPosition, odas.get(1).operandPosition, odas.get(2).operandPosition);
+            return new TrampolineCode(assembly, odas.get(0).operandPosition, odas.get(1).operandPosition, odas.get(2).operandPosition);
         }
     }
 
@@ -1210,8 +1217,10 @@ class ABIs {
     @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
     static final class SysV extends X86_64 {
 
-        @Platforms(Platform.HOSTED_ONLY.class) //
-        private static final Method IS_IN_MEMORY_RETURN = ReflectionUtil.lookupMethod(jdk.internal.foreign.abi.x64.sysv.CallArranger.class, "isInMemoryReturn", Optional.class);
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private static final class Hosted {
+            static final Method IS_IN_MEMORY_RETURN = ReflectionUtil.lookupMethod(jdk.internal.foreign.abi.x64.sysv.CallArranger.class, "isInMemoryReturn", Optional.class);
+        }
 
         @Override
         protected CallingSequence makeCallingSequence(MethodType type, FunctionDescriptor desc, boolean forUpcall, LinkerOptions options) {
@@ -1276,7 +1285,7 @@ class ABIs {
 
         @Override
         public boolean isInMemoryReturn(Optional<MemoryLayout> returnLayout) {
-            return ReflectionUtil.invokeMethod(IS_IN_MEMORY_RETURN, null, returnLayout);
+            return ReflectionUtil.invokeMethod(Hosted.IS_IN_MEMORY_RETURN, null, returnLayout);
         }
     }
 
@@ -1285,8 +1294,10 @@ class ABIs {
     @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
     static final class Win64 extends X86_64 {
 
-        @Platforms(Platform.HOSTED_ONLY.class) //
-        private static final Method IS_IN_MEMORY_RETURN = ReflectionUtil.lookupMethod(jdk.internal.foreign.abi.x64.windows.CallArranger.class, "isInMemoryReturn", Optional.class);
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private static final class Hosted {
+            static final Method IS_IN_MEMORY_RETURN = ReflectionUtil.lookupMethod(jdk.internal.foreign.abi.x64.windows.CallArranger.class, "isInMemoryReturn", Optional.class);
+        }
 
         @Override
         protected CallingSequence makeCallingSequence(MethodType type, FunctionDescriptor desc, boolean forUpcall, LinkerOptions options) {
@@ -1363,7 +1374,7 @@ class ABIs {
 
         @Override
         public boolean isInMemoryReturn(Optional<MemoryLayout> returnLayout) {
-            return ReflectionUtil.invokeMethod(IS_IN_MEMORY_RETURN, null, returnLayout);
+            return ReflectionUtil.invokeMethod(Hosted.IS_IN_MEMORY_RETURN, null, returnLayout);
         }
     }
 

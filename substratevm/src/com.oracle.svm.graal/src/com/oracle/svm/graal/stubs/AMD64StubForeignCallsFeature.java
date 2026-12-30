@@ -162,5 +162,6 @@ public class AMD64StubForeignCallsFeature extends StubForeignCallsFeatureBase {
                         new StubDescriptor(VectorizedHashCodeNode.STUBS),
                         new StubDescriptor(VectorizedMismatchNode.STUB),
         });
+        SVMIntrinsicStubsGen.verifyCPUFeatureOrder();
     }
 }

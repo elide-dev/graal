@@ -63,14 +63,17 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.internal.module.Modules;
+import jdk.vm.ci.meta.JavaConstant;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class ClassLoaderSupportImpl extends ClassLoaderSupport {
 
     private final NativeImageClassLoaderSupport classLoaderSupport;
 
+    private final ImageClassLoader loader;
     private final ClassLoader imageClassLoader;
 
     private final Map<String, EconomicSet<Module>> packageToModules;
@@ -78,11 +81,21 @@ public class ClassLoaderSupportImpl extends ClassLoaderSupport {
     private record ConditionalResource(AccessCondition condition, String resourceName, Object origin, boolean preserved) {
     }
 
-    public ClassLoaderSupportImpl(NativeImageClassLoaderSupport classLoaderSupport) {
-        this.classLoaderSupport = classLoaderSupport;
+    public ClassLoaderSupportImpl(ImageClassLoader loader) {
+        this.loader = loader;
+        this.classLoaderSupport = loader.classLoaderSupport;
         imageClassLoader = classLoaderSupport.getClassLoader();
         packageToModules = new HashMap<>();
         buildPackageToModulesMap(classLoaderSupport);
+    }
+
+    @Override
+    public boolean isNativeImageGuestClassLoader(JavaConstant loader) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            return ImageClassLoader.isSameOrParentGuestClassLoader(classLoaderSupport.getGuestClassLoader(), loader);
+        }
+        return isNativeImageClassLoader(guest.asHostObject(ClassLoader.class, loader));
     }
 
     @Override
@@ -96,14 +109,14 @@ public class ClassLoaderSupportImpl extends ClassLoaderSupport {
         return false;
     }
 
-    private record ResourceLookupInfo(ResolvedModule resolvedModule, Module module) {
+    private record ResourceLookupInfo(ModuleReference reference, Module module) {
     }
 
     private static Stream<ResourceLookupInfo> extractModuleLookupData(ModuleLayer layer) {
         List<ResourceLookupInfo> data = new ArrayList<>(layer.configuration().modules().size());
         for (ResolvedModule m : layer.configuration().modules()) {
             Module module = layer.findModule(m.name()).orElse(null);
-            ResourceLookupInfo info = new ResourceLookupInfo(m, module);
+            ResourceLookupInfo info = new ResourceLookupInfo(m.reference(), module);
             data.add(info);
         }
         return data.stream();
@@ -112,10 +125,15 @@ public class ClassLoaderSupportImpl extends ClassLoaderSupport {
     @Override
     public void collectResources(ResourceCollector resourceCollector) {
         /* Collect resources from modules */
-        NativeImageClassLoaderSupport.allLayers(classLoaderSupport.moduleLayerForImageBuild).stream()
-                        .flatMap(ClassLoaderSupportImpl::extractModuleLookupData)
-                        .parallel()
-                        .forEach(lookup -> collectResourceFromModule(resourceCollector, lookup));
+        Stream<ResourceLookupInfo> modules = NativeImageClassLoaderSupport.allLayers(classLoaderSupport.moduleLayerForImageBuild).stream()
+                        .flatMap(ClassLoaderSupportImpl::extractModuleLookupData);
+        if (GuestAccess.get().isFullyIsolated()) {
+            // A guest-only module has a resource reader and a runtime module, but no builder layer.
+            Stream<ResourceLookupInfo> application = loader.guestModules.findAll().stream()
+                            .flatMap(ref -> loader.findResourceModule(ref.descriptor().name()).stream().map(module -> new ResourceLookupInfo(ref, module)));
+            modules = Stream.concat(modules, application);
+        }
+        modules.parallel().forEach(lookup -> collectResourceFromModule(resourceCollector, lookup));
 
         /* Collect remaining resources from classpath */
         classLoaderSupport.classpath().stream().parallel().forEach(classpathFile -> {
@@ -134,10 +152,10 @@ public class ClassLoaderSupportImpl extends ClassLoaderSupport {
     }
 
     private void collectResourceFromModule(ResourceCollector resourceCollector, ResourceLookupInfo info) {
-        ModuleReference moduleReference = info.resolvedModule.reference();
+        ModuleReference moduleReference = info.reference();
         try (ModuleReader moduleReader = moduleReference.open()) {
-            boolean preserveCurrent = classLoaderSupport.getJavaModuleNamesToPreserve().contains(info.resolvedModule().name());
-            boolean includeCurrent = classLoaderSupport.getJavaModuleNamesToInclude().contains(info.resolvedModule().name()) || preserveCurrent;
+            boolean preserveCurrent = classLoaderSupport.getJavaModuleNamesToPreserve().contains(moduleReference.descriptor().name());
+            boolean includeCurrent = classLoaderSupport.getJavaModuleNamesToInclude().contains(moduleReference.descriptor().name()) || preserveCurrent;
             List<ConditionalResource> resourcesFound = new ArrayList<>();
             moduleReader.list().forEach(resourceName -> {
                 var conditionsWithOrigins = shouldIncludeEntry(info.module, resourceCollector, resourceName, moduleReference.location().orElse(null), includeCurrent, preserveCurrent);

@@ -28,7 +28,6 @@ import static com.oracle.svm.core.SubstrateControlFlowIntegrity.Options.CFI;
 import static com.oracle.svm.core.SubstrateOptions.OptimizationLevel.O2;
 import static com.oracle.svm.core.SubstrateOptions.OptimizationLevel.O3;
 import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.Immutable;
-import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RegisterForIsolateArgumentParser;
 import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RelevantForCompilationIsolates;
 import static com.oracle.svm.guest.staging.option.RuntimeOptionValidators.NON_NEGATIVE;
 import static com.oracle.svm.guest.staging.option.RuntimeOptionValidators.NOT_ENABLED_ON_WINDOWS;
@@ -95,7 +94,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
-import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.shared.util.VMError;
 
@@ -254,6 +252,7 @@ public class SubstrateOptions {
 
     public static final String IMAGE_CLASSPATH_PREFIX = "-imagecp";
     public static final String IMAGE_MODULEPATH_PREFIX = "-imagemp";
+    public static final String IMAGE_PROPERTY_PREFIX = "-imageproperty:";
     public static final String KEEP_ALIVE_PREFIX = "-keepalive";
     private static ValueUpdateHandler<OptimizationLevel> optimizeValueUpdateHandler;
     public static OptionEnabledHandler<Boolean> imageLayerCreateEnabledHandler;
@@ -1614,12 +1613,10 @@ public class SubstrateOptions {
         public static final HostedOptionKey<Boolean> UseDedicatedVMOperationThread = new HostedOptionKey<>(false);
 
         /** Use {@link ReferenceHandler#isExecutedManually()} instead. */
-        @Option(help = "Determines if the reference handling is executed automatically or manually.", type = OptionType.Expert) //
-        public static final RuntimeOptionKey<Boolean> AutomaticReferenceHandling = new RuntimeOptionKey<>(true, RegisterForIsolateArgumentParser);
+        public static final RuntimeOptionKey<Boolean> AutomaticReferenceHandling = SubstrateGuestOptions.ConcealedOptions.AutomaticReferenceHandling;
 
         /** Use {@link com.oracle.svm.core.jvmstat.PerfManager#usePerfData()} instead. */
-        @Option(help = "Flag to disable jvmstat instrumentation for performance testing.")//
-        public static final RuntimeOptionKey<Boolean> UsePerfData = new RuntimeOptionKey<>(true, RegisterForIsolateArgumentParser);
+        public static final RuntimeOptionKey<Boolean> UsePerfData = SubstrateGuestOptions.ConcealedOptions.UsePerfData;
 
         @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error) //
         @Option(help = "Enable FramePointerPhase for methods that modify the stack pointer. Enabled by default for Windows on AMD64.")//
@@ -1638,8 +1635,7 @@ public class SubstrateOptions {
         @Option(help = "The largest page size of machines that can run the image. The default of 0 automatically selects a typically suitable value.")//
         protected static final HostedOptionKey<Integer> PageSize = new HostedOptionKey<>(0, SubstrateOptions::validatePageSize);
 
-        @Option(help = "Physical memory size (in bytes). By default, the value is queried from the OS/container during VM startup.", type = OptionType.Expert)//
-        public static final RuntimeOptionKey<Long> MaxRAM = new RuntimeOptionKey<>(0L, RegisterForIsolateArgumentParser);
+        public static final RuntimeOptionKey<Long> MaxRAM = SubstrateGuestOptions.ConcealedOptions.MaxRAM;
 
         /** Use {@link SubstrateOptions#getAllocatePrefetchStyle()} instead. */
         @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
@@ -1696,23 +1692,7 @@ public class SubstrateOptions {
         });
 
         /** Use {@link SubstrateOptions#isSignalHandlingAllowed()} instead. */
-        @Option(help = "Enables signal handling", stability = OptionStability.EXPERIMENTAL, type = Expert)//
-        public static final RuntimeOptionKey<Boolean> EnableSignalHandling = new RuntimeOptionKey<>(null, RegisterForIsolateArgumentParser) {
-            @Override
-            protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
-                if (!SubstrateUtil.HOSTED && !SubstrateGuestOptions.installSignalHandlersEarly()) {
-                    /*
-                     * If signal handlers are not installed during early VM startup, then it is fine
-                     * if this option value changes after early startup. We need to copy the new
-                     * value to the isolate argument parser though to ensure that the values there
-                     * are up-to-date as well.
-                     */
-                    int optionIndex = IsolateArgumentParser.getOptionIndex(EnableSignalHandling);
-                    IsolateArgumentParser.singleton().setBooleanOptionValue(optionIndex, newValue);
-                }
-                super.onValueUpdate(values, oldValue, newValue);
-            }
-        };
+        public static final RuntimeOptionKey<Boolean> EnableSignalHandling = SubstrateGuestOptions.ConcealedOptions.EnableSignalHandling;
 
         /** Use {@link SubstrateOptions#useRistretto()} instead. */
         @Option(help = "Prepare native image to compile bytecodes at runtime.")//
@@ -1756,8 +1736,7 @@ public class SubstrateOptions {
         public static final HostedOptionKey<Boolean> SpecializeForeignDowncalls = new HostedOptionKey<>(true);
     }
 
-    @Option(help = "Overwrites the available number of processors provided by the OS. Any value <= 0 means using the processor count from the OS.")//
-    public static final RuntimeOptionKey<Integer> ActiveProcessorCount = new RuntimeOptionKey<>(-1, RegisterForIsolateArgumentParser, RelevantForCompilationIsolates);
+    public static final RuntimeOptionKey<Integer> ActiveProcessorCount = SubstrateGuestOptions.ActiveProcessorCount;
 
     @Option(help = "Include WhiteBox API to be used at run-time with the `-XX:+WhiteBoxAPI` option.", type = OptionType.Debug)//
     public static final HostedOptionKey<Boolean> IncludeWhiteBoxAPI = new HostedOptionKey<>(false);
@@ -1852,17 +1831,6 @@ public class SubstrateOptions {
             throw UserError.invalidOptionValue(ConcealedOptions.PageSize, value, "page size must be greater or equal to 4KB and a power of 2");
         }
     }
-
-    @Option(help = "Specifies how many details are printed for certain diagnostic thunks, e.g.: 'DumpThreads:1,DumpRegisters:2'. " +
-                    "A value of 1 will result in the maximum amount of information, higher values will print less information. " +
-                    "By default, the most detailed output is enabled for all diagnostic thunks. Wildcards (*) are supported in the name of the diagnostic thunk.", type = Expert)//
-    public static final RuntimeOptionKey<String> DiagnosticDetails = new RuntimeOptionKey<>("", RelevantForCompilationIsolates) {
-        @Override
-        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
-            super.onValueUpdate(values, oldValue, newValue);
-            SubstrateDiagnostics.updateInitialInvocationCounts(newValue);
-        }
-    };
 
     @Option(help = "Only print diagnostic output that is async signal safe.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> AsyncSignalSafeDiagnostics = new HostedOptionKey<>(false);

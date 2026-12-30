@@ -25,45 +25,20 @@
 package com.oracle.svm.core.jdk;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.shared.BuildPhaseProvider.AfterHostedUniverse;
-import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.core.imagelayer.LastImageBuildPredicate;
+import com.oracle.svm.guest.staging.core.jdk.RuntimeBootLayer;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
-/**
- * Runtime module support singleton, containing the runtime boot module layer. The boot module layer
- * is synthesized by a feature during native image generation, after analysis (as module layer
- * synthesizing requires analysis information). For convenience, this singleton also contains
- * hosted-only hosted-to-runtime module mappers used by other parts of the module system during the
- * image build. These are important, as every hosted module has its own synthesized runtime
- * counterpart. The lookup function is implemented inside the module layer synthesis feature. See
- * {@code ModuleLayerFeature} for more information.
- */
-@AutomaticallyRegisteredImageSingleton(onlyWith = LastImageBuildPredicate.class)
+/** Registers the runtime boot layer in builds that share the builder's VM. */
+@AutomaticallyRegisteredImageSingleton(value = {RuntimeModuleSupport.class, RuntimeBootLayer.class}, onlyWith = LastImageBuildPredicate.class)
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
-public final class RuntimeModuleSupport {
+public final class RuntimeModuleSupport extends RuntimeBootLayer {
     public static RuntimeModuleSupport singleton() {
         return ImageSingletons.lookup(RuntimeModuleSupport.class);
-    }
-
-    @UnknownObjectField(availability = AfterHostedUniverse.class) //
-    private ModuleLayer bootLayer;
-
-    @Platforms(Platform.HOSTED_ONLY.class) //
-    public void setBootLayer(ModuleLayer bootLayer) {
-        this.bootLayer = bootLayer;
-    }
-
-    /// The only caller should be the substitution for [ModuleLayer#boot]. All other callers
-    /// should call [ModuleLayer#boot()] directly.
-    ModuleLayer getBootLayer() {
-        return bootLayer;
     }
 }

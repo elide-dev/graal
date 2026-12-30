@@ -28,12 +28,62 @@ import static jdk.graal.compiler.util.Digest.DigestBuilder;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.lang.module.Configuration;
+import java.lang.module.ModuleDescriptor;
+import java.lang.module.ModuleReader;
+import java.lang.module.ModuleReference;
+import java.net.URI;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.Assert;
 import org.junit.Test;
 
+import jdk.graal.compiler.test.AddExports;
+
+@AddExports({"java.base/jdk.internal.loader", "java.base/jdk.internal.module"})
 public class NativeImageClassLoaderSupportTest {
+
+    @Test
+    public void guestConfigurationRespectsModuleEncapsulation() throws IOException {
+        String metadata = "META-INF/native-image/test/reachability-metadata.json";
+        String lock = "config/.lock";
+        String closed = "internal/closed.json";
+        URI root = URI.create("file:///guest%20application/");
+        ModuleDescriptor descriptor = ModuleDescriptor.newModule("application").opens("config").packages(Set.of("internal")).build();
+        ModuleReference application = new ModuleReference(descriptor, root) {
+            @Override
+            public ModuleReader open() {
+                return new ModuleReader() {
+                    @Override
+                    public Optional<URI> find(String name) {
+                        return list().filter(name::equals).findFirst().map(root::resolve);
+                    }
+
+                    @Override
+                    public Stream<String> list() {
+                        return Stream.of(metadata, lock, closed);
+                    }
+
+                    @Override
+                    public void close() {
+                    }
+                };
+            }
+        };
+        NativeImageClassLoader loader = new NativeImageClassLoader(List.of(), Configuration.empty(), ClassLoader.getPlatformClassLoader());
+        List<ModuleReference> guest = List.of(application);
+        Assert.assertEquals(List.of(root.resolve(metadata).toURL()), Collections.list(loader.getResources(metadata, guest)));
+        Assert.assertEquals(List.of(root.resolve(lock).toURL()), Collections.list(loader.getResources(lock, guest)));
+        Assert.assertFalse(loader.getResources(closed, guest).hasMoreElements());
+        // The extra search is local to configuration parsing, even after opening the module reader.
+        Assert.assertFalse(loader.getResources(metadata).hasMoreElements());
+        Assert.assertNull(loader.getResource(lock));
+    }
 
     @Test
     public void pathDigestForSmallInputMatchesSingleArrayDigest() throws IOException {

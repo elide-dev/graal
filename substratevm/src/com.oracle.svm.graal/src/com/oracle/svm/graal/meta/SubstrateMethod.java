@@ -42,12 +42,12 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccessExtensionProvider;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
+import com.oracle.svm.core.graal.code.StubCallingConventionUtil;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.jvmci.shared.meta.DeoptStub;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
 import com.oracle.svm.core.graal.phases.SubstrateSafepointInsertionPhase;
@@ -165,7 +165,7 @@ public class SubstrateMethod implements SharedRuntimeMethod {
                         makeFlag(GuestAnnotationAccess.isAnnotationPresent(original, Snippet.class), FLAG_BIT_SNIPPET) |
                         makeFlag(GuestAnnotationAccess.isAnnotationPresent(original, SubstrateForeignCallTarget.class), FLAG_BIT_FOREIGN_CALL_TARGET) |
                         makeFlag(callingConventionKind.ordinal(), FLAG_BIT_CALLING_CONVENTION_KIND, NUM_BITS_CALLING_CONVENTION_KIND) |
-                        makeFlag(StubCallingConvention.Utils.hasStubCallingConvention(original), FLAG_BIT_CALLEE_SAVED_REGISTERS) |
+                        makeFlag(StubCallingConventionUtil.hasStubCallingConvention(original), FLAG_BIT_CALLEE_SAVED_REGISTERS) |
                         makeFlag(isLambdaFormCompiled, FLAG_BIT_LAMBDA_FORM_COMPILED);
     }
 

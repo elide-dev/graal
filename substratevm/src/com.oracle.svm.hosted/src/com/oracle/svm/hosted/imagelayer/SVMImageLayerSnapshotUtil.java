@@ -66,18 +66,18 @@ import com.oracle.graal.pointsto.meta.PointsToAnalysisType;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.c.struct.CInterfaceLocationIdentity;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
 import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.VMFeature;
@@ -155,7 +155,7 @@ public class SVMImageLayerSnapshotUtil {
     protected static final Set<ResolvedJavaField> DYNAMIC_HUB_COMPANION_RELINKED_FIELDS = Set.of(CLASS_INITIALIZATION_INFO, SUPER_HUB, ARRAY_HUB);
 
     private static final Class<?> SOURCE_ROOTS = ReflectionUtil.lookupClass("com.oracle.svm.hosted.image.sources.SourceCache$SourceRoots");
-    private static final Class<?> COMPLETABLE_FUTURE = ReflectionUtil.lookupClass("com.oracle.svm.core.jdk.CompletableFutureFieldHolder");
+    private static final Class<?> COMPLETABLE_FUTURE = ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.jdk.CompletableFutureFieldHolder");
 
     /**
      * This map stores the field indexes that should be relinked using the hosted value of a
@@ -421,18 +421,18 @@ public class SVMImageLayerSnapshotUtil {
     }
 
     /*
-     * The GeneratedSerializationConstructorAccessor names created in SerializationSupport are not
+     * The GeneratedSerializationConstructorAccessor names created in SerializationRegistry are not
      * stable in a multi threading context. To ensure the correct one is matched in the extension
-     * image, the constructor accessors table from SerializationSupport is accessed.
+     * image, the constructor accessors table from SerializationRegistry is accessed.
      */
     private static String getGeneratedSerializationName(ResolvedJavaType type) {
         Class<?> constructorAccessor = OriginalClassProvider.getJavaClass(type);
-        SerializationSupport serializationRegistry = SerializationSupport.currentLayer();
-        SerializationSupport.SerializationLookupKey serializationLookupKey = serializationRegistry.getKeyFromConstructorAccessorClass(constructorAccessor);
+        SerializationRegistry serializationRegistry = SerializationRegistry.currentLayer();
+        SerializationRegistry.SerializationLookupKey serializationLookupKey = serializationRegistry.getKeyFromConstructorAccessorClass(constructorAccessor);
         return generatedSerializationClassName(serializationLookupKey);
     }
 
-    private static String generatedSerializationClassName(SerializationSupport.SerializationLookupKey serializationLookupKey) {
+    private static String generatedSerializationClassName(SerializationRegistry.SerializationLookupKey serializationLookupKey) {
         return GENERATED_SERIALIZATION + ":" + serializationLookupKey.declaringClassId() + "," + serializationLookupKey.targetConstructorClassId();
     }
 

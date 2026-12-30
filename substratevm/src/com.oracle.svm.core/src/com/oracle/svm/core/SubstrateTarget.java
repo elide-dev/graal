@@ -68,6 +68,11 @@ public class SubstrateTarget extends TargetDescription {
     }
 
     @Fold
+    public static int getStackAlignment() {
+        return singleton().stackAlignment;
+    }
+
+    @Fold
     public static Architecture getArchitecture() {
         return singleton().arch;
     }

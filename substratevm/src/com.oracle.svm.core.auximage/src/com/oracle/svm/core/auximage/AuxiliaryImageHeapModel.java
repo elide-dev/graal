@@ -170,8 +170,8 @@ final class AuxiliaryImageHeapObject implements ImageHeapObject {
     }
 
     @Override
-    public Class<?> getObjectClass() {
-        return obj.getClass();
+    public boolean isDynamicHub() {
+        return obj.getClass() == Class.class;
     }
 
     @Override

@@ -51,6 +51,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -289,8 +290,10 @@ public final class AssertionsSupport {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     public boolean desiredAssertionStatus(ResolvedJavaType type) {
-        // GR-73390: Remove this temporary conversion once VMAccess provides assertion status.
-        return desiredAssertionStatus(OriginalClassProvider.getJavaClass(type));
+        ResolvedJavaType originalType = OriginalClassProvider.getOriginalType(type);
+        boolean applicationLoader = ImageSingletons.lookup(ClassLoaderSupport.class).isNativeImageGuestClassLoader(JVMCIReflectionUtil.getClassLoader(originalType));
+        return lookupAssertionStatus(buildTimePackageAssertionStatus, buildTimeClassAssertionStatus, originalType.toClassName(),
+                        applicationLoader ? buildTimeDefaultAssertionStatus : buildTimeSystemAssertionStatus);
     }
 
     /**

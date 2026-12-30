@@ -71,6 +71,7 @@ import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
@@ -164,7 +165,7 @@ public class AddressRangeCommittedMemoryProvider extends ChunkBasedCommittedMemo
     public AddressRangeCommittedMemoryProvider() {
     }
 
-    @Fold
+    @GuestFold
     public static AddressRangeCommittedMemoryProvider singleton() {
         return (AddressRangeCommittedMemoryProvider) ImageSingletons.lookup(CommittedMemoryProvider.class);
     }

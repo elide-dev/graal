@@ -71,18 +71,21 @@ import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.heap.ReferenceHandlerThread;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
-import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.core.jdk.StackTraceUtils;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.core.jfr.HasJfrSupport;
+import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
+import com.oracle.svm.guest.staging.core.thread.InitialThreadData;
+import com.oracle.svm.guest.staging.core.thread.MonitorThreadAccess;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.monitor.MonitorSupport;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
 import com.oracle.svm.core.stack.StackFrameVisitor;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
@@ -93,8 +96,6 @@ import com.oracle.svm.guest.staging.c.function.CEntryPointSetup;
 import com.oracle.svm.guest.staging.core.thread.OSThreadHandle;
 import com.oracle.svm.guest.staging.core.thread.ThreadCpuTimeSupport;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.shared.Uninterruptible;
@@ -104,7 +105,6 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.internal.misc.Unsafe;
 
@@ -116,15 +116,19 @@ import jdk.internal.misc.Unsafe;
  */
 @InternalVMMethod
 public abstract class PlatformThreads {
-    @Fold
+    @GuestFold
     public static PlatformThreads singleton() {
         return ImageSingletons.lookup(PlatformThreads.class);
     }
 
     protected static final CEntryPointLiteral<CFunctionPointer> threadStartEntryPoint = CEntryPointLiteral.create(PlatformThreads.class, "threadStartEntryPoint", IsolateThread.class);
 
-    /** The platform {@link java.lang.Thread} for the {@link IsolateThread}. */
-    static final FastThreadLocalObject<Thread> currentThread = FastThreadLocalFactory.createObject(Thread.class, "PlatformThreads.currentThread").setMaxOffset(FastThreadLocal.BYTE_OFFSET);
+    static final FastThreadLocalObject<Thread> currentThread = CarrierThreadAccess.currentThread;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static FastThreadLocalObject<Thread> currentThreadLocal() {
+        return currentThread;
+    }
 
     /** The number of running non-daemon threads. */
     private static final UninterruptibleUtils.AtomicInteger nonDaemonThreads = new UninterruptibleUtils.AtomicInteger(0);
@@ -162,28 +166,11 @@ public abstract class PlatformThreads {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     protected PlatformThreads() {
-        /*
-         * By using the current thread group as the SVM root group we are preserving runtime
-         * environment of a generated image, which is necessary as the current thread group is
-         * available to static initializers and we are allowing ThreadGroups and unstarted Threads
-         * in the image heap.
-         */
-        mainGroup = Thread.currentThread().getThreadGroup();
-        VMError.guarantee(mainGroup.getName().equals("main"), "Wrong ThreadGroup for main");
-        systemGroup = mainGroup.getParent();
-        VMError.guarantee(systemGroup.getParent() == null && systemGroup.getName().equals("system"), "Wrong ThreadGroup for system");
-
-        /*
-         * The mainThread's contextClassLoader is set to the current thread's contextClassLoader
-         * which is a NativeImageClassLoader. The ClassLoaderFeature object replacer will unwrap the
-         * original AppClassLoader from the NativeImageClassLoader.
-         */
-        mainThread = new Thread(mainGroup, "main");
-        mainThread.setDaemon(false);
-
-        /* The ThreadGroup uses 4 as the initial array length. */
-        mainGroupThreadsArray = new Thread[4];
-        mainGroupThreadsArray[0] = mainThread;
+        InitialThreadData initial = InitialThreadData.getOrCreate();
+        mainGroup = initial.mainGroup;
+        systemGroup = initial.systemGroup;
+        mainThread = initial.mainThread;
+        mainGroupThreadsArray = initial.mainGroupThreadsArray;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -559,7 +546,7 @@ public abstract class PlatformThreads {
         assert getThreadStatus(thread) != ThreadStatus.NEW : "published threads must be at least runnable so that isAlive() returns a correct value";
 
         VMError.guarantee(currentThread.get(isolateThread) == null, "overwriting existing java.lang.Thread");
-        JavaThreads.currentVThreadId.set(isolateThread, JavaThreads.getThreadId(thread));
+        MonitorThreadAccess.currentVThreadId.set(isolateThread, JavaThreads.getThreadId(thread));
         currentThread.set(isolateThread, thread);
 
         assert toTarget(thread).isolateThread.isNull();
@@ -599,7 +586,7 @@ public abstract class PlatformThreads {
         // GR-76396: this unpublishes a Thread object without terminating the thread, which can
         // have unexpected side effects.
         toTarget(mainThread).isolateThread = Word.nullPointer();
-        JavaThreads.currentVThreadId.set(0L);
+        MonitorThreadAccess.currentVThreadId.set(0L);
         currentThread.set(null);
     }
 
@@ -630,7 +617,7 @@ public abstract class PlatformThreads {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static Thread getMountedVirtualThreadUnsafe(Thread thread) {
         assert !isVirtual(thread);
-        return toTarget(thread).vthread;
+        return CarrierThreadAccess.getMountedVirtualThread(thread);
     }
 
     /**
@@ -866,7 +853,7 @@ public abstract class PlatformThreads {
     }
 
     public static boolean isVMInternalThread(IsolateThread thread) {
-        if (ShenandoahOptions.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted()) {
+        if (VMOperationControl.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted()) {
             // An attaching daemon may not have entered run() yet.
             return isDeferredServiceThread(fromVMThreadUnsafe(thread));
         }
@@ -1040,7 +1027,7 @@ public abstract class PlatformThreads {
     @SuppressFBWarnings(value = "Ru", justification = "We really want to call Thread.run and not Thread.start because we are in the low-level thread start routine")
     protected static void threadStartRoutine0(Thread thread) {
         try {
-            boolean serviceThread = ShenandoahOptions.deferServiceThreads() && isDeferredServiceThread(thread);
+            boolean serviceThread = VMOperationControl.deferServiceThreads() && isDeferredServiceThread(thread);
             if (serviceThread) {
                 // Naming the thread and notifying listeners may allocate before the VM thread runs.
                 // Only the attaching daemons can bypass the collector's startup threshold.

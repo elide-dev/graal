@@ -326,6 +326,11 @@ public final class JVMCIFeatureAccess {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     public interface AfterHeapLayoutAccess extends FeatureAccess {
+        /**
+         * Install fields whose values become known after layout. Object references must already
+         * be in the image heap, including references to simulated objects that have no guest mirror.
+         */
+        void initializeLayoutFields(JavaConstant receiver, Function<String, JavaConstant> valueForField);
     }
 
     /**

@@ -29,7 +29,6 @@ import static com.oracle.svm.common.meta.MethodVariant.ORIGINAL_METHOD;
 import java.io.PrintWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
@@ -39,9 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import com.oracle.svm.core.BuilderUtil;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import org.graalvm.collections.UnmodifiableEconomicSet;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.graal.pointsto.BigBang;
@@ -59,10 +56,14 @@ import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
 import com.oracle.graal.pointsto.reports.ReportUtils;
+import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.core.BuilderUtil;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.analysis.Inflation;
@@ -72,7 +73,6 @@ import com.oracle.svm.hosted.lambda.LambdaSubstitutionType;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.hosted.substitute.SubstitutionMethod;
 import com.oracle.svm.hosted.substitute.SubstitutionType;
-import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
@@ -322,6 +322,23 @@ import jdk.vm.ci.meta.Signature;
  */
 public class HostedUniverse implements Universe {
     protected final Inflation bb;
+    final GuestHubAccess hubs = new GuestHubAccess();
+    UnmodifiableEconomicSet<AnalysisType> immutableTypes;
+
+    /** Use exactly the types excluded from monitor field allocation by the layout pass. */
+    public boolean isKnownImmutableType(AnalysisType type) {
+        return immutableTypes.contains(type);
+    }
+
+    /* Static field lowering and the image writer must use the same snapshot of each array. */
+    ImageHeapConstant staticObjectFields;
+    ImageHeapConstant staticPrimitiveFields;
+
+    public ImageHeapConstant getStaticFieldsBase(boolean primitive) {
+        var base = primitive ? staticPrimitiveFields : staticObjectFields;
+        VMError.guarantee(base != null, "static field arrays are only available after static field layout");
+        return base;
+    }
 
     protected final Map<AnalysisType, HostedType> types = new HashMap<>();
     protected final Map<AnalysisField, HostedField> fields = new HashMap<>();
@@ -543,7 +560,7 @@ public class HostedUniverse implements Universe {
             // type.findLeafConcreteSubtype().toJavaName(false));
             // }
 
-            int le = type.getHub().getLayoutEncoding();
+            int le = type.getLayoutEncoding();
             if (LayoutEncoding.isPrimitive(le)) {
                 writer.print("primitive  ");
             } else if (LayoutEncoding.isInterface(le)) {
@@ -634,7 +651,7 @@ public class HostedUniverse implements Universe {
 
         private static Optional<HostedType[]> proxyType(HostedType type) {
             HostedType baseType = type.getBaseType();
-            boolean isProxy = Proxy.isProxyClass(baseType.getJavaClass());
+            boolean isProxy = baseType.proxyClass;
             assert !isProxy || (baseType.toJavaName(false).startsWith("$Proxy") && !(type.getWrapped().getWrapped() instanceof BaseLayerType));
             if (isProxy) {
                 return Optional.of(baseType.getInterfaces());
@@ -703,9 +720,7 @@ public class HostedUniverse implements Universe {
                 return result;
             }
 
-            ClassLoader l1 = Optional.ofNullable(o1.getJavaClass()).map(Class::getClassLoader).orElse(null);
-            ClassLoader l2 = Optional.ofNullable(o2.getJavaClass()).map(Class::getClassLoader).orElse(null);
-            result = BuilderUtil.runtimeClassLoaderNameAndId(l1).compareTo(BuilderUtil.runtimeClassLoaderNameAndId(l2));
+            result = BuilderUtil.runtimeClassLoaderNameAndId(o1.getNamingLoader()).compareTo(BuilderUtil.runtimeClassLoaderNameAndId(o2.getNamingLoader()));
             VMError.guarantee(result != 0, "HostedType objects not distinguishable by name and classloader: %s, %s", o1, o2);
             return result;
         }

@@ -105,7 +105,7 @@ public class WebImageCodeCache extends NativeImageCodeCache {
                     RuntimeMetadataEncoder runtimeMetadataEncoder, DeadlockWatchdog watchdog) {
         CodeInfoEncoder.Encoders encoders = codeInfoEncoder.getEncoders();
         JavaConstant[] constants = encoders.objectConstants.encodeAll(new JavaConstant[encoders.objectConstants.getLength()]);
-        Class<?>[] classes = encoders.classes.encodeAll(new Class<?>[encoders.classes.getLength()]);
+        Class<?>[] classes = encoders.encodeClasses();
         String[] memberNames = encoders.memberNames.encodeAll(new String[encoders.memberNames.getLength()]);
         String[] otherStrings = encoders.otherStrings.encodeAll(new String[encoders.otherStrings.getLength()]);
         var metadataAccessor = (WebImageMetadataAccessor) RuntimeMetadataDecoderSupport.metadataAccessor();

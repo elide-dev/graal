@@ -151,5 +151,6 @@ public class AArch64StubForeignCallsFeature extends StubForeignCallsFeatureBase 
                         new StubDescriptor(VectorizedHashCodeNode.STUBS),
                         new StubDescriptor(VectorizedMismatchNode.STUB),
         });
+        SVMIntrinsicStubsGen.verifyCPUFeatureOrder();
     }
 }

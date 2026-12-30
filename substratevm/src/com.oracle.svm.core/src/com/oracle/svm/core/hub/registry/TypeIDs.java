@@ -33,6 +33,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
@@ -44,6 +45,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * Keeps track of type ID information at run-time (see {@link DynamicHub#getTypeID()} and
@@ -109,10 +111,16 @@ class TypeIdsFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
         ImageSingletons.add(TypeIDs.class, new TypeIDs());
+        GuestImageSingletonSupport.installRuntimeInstance(TypeIDs.class, TypeIDs.class);
     }
 
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
         TypeIDs.singleton().initialize();
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var initialize = guest.lookupMethod(guest.lookupType(TypeIDs.class), "initialize");
+            guest.invoke(initialize, GuestImageSingletonSupport.lookup(TypeIDs.class));
+        }
     }
 }

@@ -29,10 +29,8 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import java.util.List;
 
-import com.oracle.svm.core.thread.JavaThreads;
 import org.graalvm.nativeimage.ProcessProperties;
 
-import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
@@ -41,9 +39,11 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.container.Container;
 import com.oracle.svm.core.container.OperatingSystem;
 import com.oracle.svm.core.jfr.traceid.JfrTraceId;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
+import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.guest.staging.core.util.PlatformTimeUtils;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.guest.staging.util.PreallocatedExceptions;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.jfr.internal.JVM;
 import jdk.jfr.internal.LogTag;
@@ -696,7 +696,7 @@ public final class Target_jdk_jfr_internal_JVM {
 
 class Target_jdk_jfr_internal_JVM_Util {
     private static final UnsupportedOperationException CACHED_EXCEPTION = PreallocatedExceptions.createUnsupportedOperationException(VMInspectionOptions.getJfrNotSupportedMessage() + ' ' +
-                    ImplicitExceptions.NO_STACK_MSG);
+                    ImplicitExceptionRuntimeCalls.NO_STACK_MSG);
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static UnsupportedOperationException jfrNotSupportedException() {

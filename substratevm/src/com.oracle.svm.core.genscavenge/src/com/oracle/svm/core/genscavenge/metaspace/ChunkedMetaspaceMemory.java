@@ -24,8 +24,8 @@
  */
 package com.oracle.svm.core.genscavenge.metaspace;
 
-import static com.oracle.svm.core.genscavenge.HeapChunk.CHUNK_HEADER_TOP_IDENTITY;
 import static com.oracle.svm.core.genscavenge.HeapChunk.asPointer;
+import static com.oracle.svm.core.genscavenge.HeapChunk.chunkHeaderTopIdentity;
 import static jdk.graal.compiler.nodes.extended.MembarNode.FenceKind.STORE_STORE;
 
 import org.graalvm.nativeimage.Platform;
@@ -36,11 +36,11 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.genscavenge.AddressRangeCommittedMemoryProvider;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
-import com.oracle.svm.core.genscavenge.HeapChunk.Header;
 import com.oracle.svm.core.genscavenge.HeapParameters;
 import com.oracle.svm.core.genscavenge.Space;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.JavaSpinLockUtils;
 import com.oracle.svm.core.thread.VMOperation;
@@ -115,14 +115,14 @@ class ChunkedMetaspaceMemory {
     private static Pointer tryAllocateAtomically(AlignedHeader chunk, UnsignedWord size) {
         assert chunk.isNonNull();
         do {
-            UnsignedWord top = chunk.getTopOffset(CHUNK_HEADER_TOP_IDENTITY);
+            UnsignedWord top = chunk.getTopOffset(chunkHeaderTopIdentity());
             UnsignedWord available = chunk.getEndOffset().subtract(top);
             if (available.belowThan(size)) {
                 return Word.nullPointer();
             }
 
             UnsignedWord newTop = top.add(size);
-            if (((Pointer) chunk).logicCompareAndSwapWord(Header.offsetOfTopOffset(), top, newTop, CHUNK_HEADER_TOP_IDENTITY)) {
+            if (((Pointer) chunk).logicCompareAndSwapWord(Header.offsetOfTopOffset(), top, newTop, chunkHeaderTopIdentity())) {
                 return asPointer(chunk).add(top);
             }
         } while (true);

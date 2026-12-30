@@ -25,14 +25,22 @@
 package com.oracle.svm.core.thread;
 
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.guest.staging.core.thread.InitialThreadData;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 public abstract class JavaThreadsFeature implements InternalFeature {
 
-    protected static long threadId(Thread thread) {
-        if (thread == PlatformThreads.singleton().mainThread) {
-            return ReflectionUtil.readStaticField(Thread.class, "PRIMORDIAL_TID");
-        }
-        return JavaThreads.getThreadId(thread);
+    protected static JavaConstant initialThreadField(String name) {
+        GuestAccess guest = GuestAccess.get();
+        var type = guest.lookupType(InitialThreadData.class);
+        JavaConstant initial = guest.invokeStatic(guest.lookupMethod(type, "getOrCreate"));
+        return JVMCIReflectionUtil.readInstanceField(initial, type, name);
+    }
+
+    protected static JavaConstant threadId(JavaConstant thread, JavaConstant mainThread, JavaConstant originalId) {
+        return thread.equals(mainThread) ? JVMCIReflectionUtil.readStaticField(GuestAccess.get().lookupType(Thread.class), "PRIMORDIAL_TID") : originalId;
     }
 }

@@ -31,16 +31,10 @@ import org.graalvm.nativeimage.c.CContext;
 public class NativeCodeInfo extends ElementInfo {
 
     private final CContext.Directives directives;
-    private final boolean isBuiltin;
 
-    public NativeCodeInfo(String name, CContext.Directives directives, boolean isBuiltin) {
+    public NativeCodeInfo(String name, CContext.Directives directives) {
         super(name);
         this.directives = directives;
-        this.isBuiltin = isBuiltin;
-    }
-
-    public boolean isBuiltin() {
-        return isBuiltin;
     }
 
     public CContext.Directives getDirectives() {

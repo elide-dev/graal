@@ -31,10 +31,13 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.util.ImageHeapCollectionSupport;
+import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
 
 @AutomaticallyRegisteredFeature
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
@@ -46,20 +49,17 @@ final class EconomicMapTrimFeature implements InternalFeature {
     }
 
     @Override
-    public void duringSetup(DuringSetupAccess access) {
-        access.registerObjectReplacer(EconomicMapTrimFeature::trimEconomicMap);
-    }
-
-    private static Object trimEconomicMap(Object object) {
-        /*
-         * Trim only backing storage; key/value mappings remain unchanged. This runs while objects
-         * are collected for the image heap, avoiding persisted hosted-only spare capacity.
-         */
-        if (object instanceof EconomicMap<?, ?> map) {
-            synchronized (map) {
-                map.trimToSize();
+    public void duringSetup(DuringSetupAccess a) {
+        DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
+        var hostVM = access.getHostVM();
+        GuestAccess guest = GuestAccess.get();
+        var mapType = guest.lookupType(EconomicMap.class);
+        var trim = guest.lookupMethod(guest.lookupType(ImageHeapCollectionSupport.class), "trimEconomicMap", EconomicMap.class);
+        access.registerJVMCIObjectReplacer(source -> {
+            if (!hostVM.isRelocatedPointer(source) && mapType.isInstance(source)) {
+                guest.invokeStatic(trim, source);
             }
-        }
-        return object;
+            return source;
+        });
     }
 }

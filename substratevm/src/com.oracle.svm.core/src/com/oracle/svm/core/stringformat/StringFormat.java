@@ -25,6 +25,7 @@
 package com.oracle.svm.core.stringformat;
 
 import java.math.BigInteger;
+import java.text.DecimalFormatSymbols;
 import java.util.Formattable;
 import java.util.FormattableFlags;
 import java.util.Formatter;
@@ -32,6 +33,8 @@ import java.util.IllegalFormatCodePointException;
 import java.util.IllegalFormatConversionException;
 import java.util.IllegalFormatException;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.Platform;
@@ -134,6 +137,20 @@ public final class StringFormat {
 
     /* Each singleton holds only its layer's entries; getZeroChar searches across singletons. */
     public final EconomicMap<Locale, Character> zeroChars = ImageHeapMap.createNonLayeredMap();
+
+    @Platforms(Platform.HOSTED_ONLY.class) private final Map<Locale, Character> seenLocales = new ConcurrentHashMap<>();
+
+    /** Compute the digit in the VM which owns the reachable locale and its provider data. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void collectZeroDigits(Locale locale) {
+        // DecimalFormatSymbols is not thread-safe. Compute each locale's digit once.
+        char zeroDigit = seenLocales.computeIfAbsent(locale, l -> DecimalFormatSymbols.getInstance(l).getZeroDigit());
+        if (zeroDigit != '0') {
+            synchronized (zeroChars) {
+                zeroChars.put(locale, Character.valueOf(zeroDigit));
+            }
+        }
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static StringFormat currentLayer() {

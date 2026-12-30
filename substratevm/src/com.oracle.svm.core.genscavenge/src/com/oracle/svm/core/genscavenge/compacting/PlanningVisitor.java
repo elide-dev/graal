@@ -24,11 +24,9 @@
  */
 package com.oracle.svm.core.genscavenge.compacting;
 
-import static com.oracle.svm.core.genscavenge.HeapChunk.CHUNK_HEADER_TOP_IDENTITY;
+import static com.oracle.svm.core.genscavenge.HeapChunk.chunkHeaderTopIdentity;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
@@ -41,9 +39,12 @@ import com.oracle.svm.core.genscavenge.HeapChunk;
 import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
 import com.oracle.svm.core.genscavenge.Space;
 import com.oracle.svm.core.genscavenge.remset.BrickTable;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.config.ObjectLayout;
 
 /**
  * Decides where live objects will be moved during compaction and stores this information in gaps
@@ -53,7 +54,7 @@ import com.oracle.svm.shared.Uninterruptible;
  */
 public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
     private final Space space;
-    private AlignedHeapChunk.AlignedHeader allocChunk;
+    private AlignedHeader allocChunk;
     private Pointer allocPointer;
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -69,7 +70,7 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
 
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public void visitChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    public void visitChunk(AlignedHeader chunk) {
         boolean sweeping = GCImpl.getGCImpl().mustSweep(chunk, space);
         Pointer initialTop = HeapChunk.getTopPointer(chunk); // top doesn't move until we are done
 
@@ -147,8 +148,8 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
         assert gapSize.equal(0) || objSeqSize.equal(0);
 
         if (gapSize.notEqual(0)) { // truncate gap at chunk end
-            UnsignedWord newTopOffset = chunk.getTopOffset(CHUNK_HEADER_TOP_IDENTITY).subtract(gapSize);
-            chunk.setTopOffset(newTopOffset, CHUNK_HEADER_TOP_IDENTITY);
+            UnsignedWord newTopOffset = chunk.getTopOffset(chunkHeaderTopIdentity()).subtract(gapSize);
+            chunk.setTopOffset(newTopOffset, chunkHeaderTopIdentity());
         } else if (objSeqSize.notEqual(0)) {
             Pointer newAddress = sweeping ? objSeq : allocate(objSeqSize, chunk);
             ObjectMoveInfo.setNewAddress(objSeq, newAddress);
@@ -168,7 +169,7 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private Pointer allocate(UnsignedWord size, AlignedHeapChunk.AlignedHeader currentChunk) {
+    private Pointer allocate(UnsignedWord size, AlignedHeader currentChunk) {
         assert size.belowOrEqual(AlignedHeapChunk.getUsableSizeForObjects());
         Pointer p;
         if (!allocChunk.getAllPinned()) { // using this chunk would pin arbitrary objects
@@ -196,7 +197,7 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private Pointer getSweptChunkAllocationPointer(AlignedHeapChunk.AlignedHeader chunk) {
+    private Pointer getSweptChunkAllocationPointer(AlignedHeader chunk) {
         assert GCImpl.getGCImpl().mustSweep(chunk, space);
         if (GCImpl.getGCImpl().isOutOfMemoryCollection() && !chunk.getAllPinned()) {
             return HeapChunk.getTopPointer(chunk);

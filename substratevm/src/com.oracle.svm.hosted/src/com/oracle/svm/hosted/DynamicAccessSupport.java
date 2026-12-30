@@ -24,9 +24,16 @@
  */
 package com.oracle.svm.hosted;
 
-import com.oracle.svm.core.util.UserError;
+import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
+
+import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
+
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public final class DynamicAccessSupport {
     private static boolean sealed = false;
@@ -35,12 +42,16 @@ public final class DynamicAccessSupport {
         sealed = true;
     }
 
+    public static EconomicSet<ResolvedJavaType> getTypesForEncoding(RuntimeDynamicAccessMetadata metadata) {
+        return metadata.getTypesForEncoding(GuestAccess.get()::lookupType, JVMCIAccessCondition::getType);
+    }
+
     public static void printErrorIfSealedOrInvalidCondition(AccessCondition condition, String registrationEntry) {
         if (condition == null) {
             UserError.abort(new NullPointerException(), "Condition value must not be null. Please ensure that all values you register are not null.");
         }
-        if (!(condition instanceof TypeReachabilityCondition)) {
-            UserError.abort(new IllegalStateException(), "Condition %s is not valid. Condition must be either alwaysTrue or typeReached. %s", condition);
+        if (!(condition instanceof TypeReachabilityCondition || condition instanceof JVMCIAccessCondition)) {
+            UserError.abort(new IllegalStateException(), "Condition %s is not valid. Condition must be either alwaysTrue or typeReached.", condition);
         }
         if (sealed) {
             UserError.abort(new IllegalStateException(), "Registration for runtime access after Feature#afterRegistration is not allowed. You tried to register %s", registrationEntry);

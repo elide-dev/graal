@@ -168,7 +168,12 @@ public final class HeapBlobProfile {
 
     /** The same source slice can have different method numbers and shared-frame offsets. */
     public static long appendFrame(long hash, Class<?> declaringClass, String method, int line) {
-        long result = appendString(hash, declaringClass == null ? null : declaringClass.getName());
+        return appendFrameByName(hash, declaringClass == null ? null : declaringClass.getName(), method, line);
+    }
+
+    /** Builder counterpart for a declaring type that belongs to a separate VM. */
+    public static long appendFrameByName(long hash, String declaringClassName, String method, int line) {
+        long result = appendString(hash, declaringClassName);
         result = appendString(result, method);
         return (result ^ line) * FNV_PRIME;
     }

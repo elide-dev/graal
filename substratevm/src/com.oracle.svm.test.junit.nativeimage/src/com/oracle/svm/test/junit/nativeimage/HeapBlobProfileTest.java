@@ -47,6 +47,7 @@ import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.hosted.compress.BlobCompressor;
 import com.oracle.svm.hosted.compress.HostedHeapBlobProfile;
 import com.oracle.svm.shared.util.ModuleSupport;
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 
 /**
  * Checks that blobs with chunks kept raw by a heap-blob profile read back correctly at run time:
@@ -54,6 +55,7 @@ import com.oracle.svm.shared.util.ModuleSupport;
  * original bytes. The profile is recorded with the run-time recorder's format and parsed by the
  * builder, so this also covers the round trip of the format.
  */
+@NativeImageBuildArgs({"--features=com.oracle.svm.test.junit.nativeimage.HeapBlobProfileTest$TestFeature"})
 public class HeapBlobProfileTest {
     static final String KIND = "test blob";
     static final int CHUNK_SIZE = 4096;
@@ -73,6 +75,10 @@ public class HeapBlobProfileTest {
         }
     }
 
+    /**
+     * This fixture calls the hosted compressor directly. Only request it for the compression tests
+     * so that unrelated tests can run in a guest without access to the builder's implementation.
+     */
     public static final class TestFeature implements Feature {
         public TestFeature() {
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "org.graalvm.nativeimage.builder",

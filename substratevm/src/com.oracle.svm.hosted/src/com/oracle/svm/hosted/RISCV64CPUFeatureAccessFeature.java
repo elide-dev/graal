@@ -32,7 +32,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.riscv64.RISCV64CPUFeatureAccess;
-import com.oracle.svm.core.riscv64.RISCV64LibCHelper;
+import com.oracle.svm.guest.staging.core.riscv64.RISCV64LibCHelper;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 
 import jdk.vm.ci.riscv64.RISCV64;

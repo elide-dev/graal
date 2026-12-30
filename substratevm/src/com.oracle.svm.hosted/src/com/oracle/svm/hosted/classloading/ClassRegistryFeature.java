@@ -29,13 +29,19 @@ import java.util.List;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.hosted.ClassLoaderFeature;
-import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalClassProvider;
+
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredFeature
 public class ClassRegistryFeature implements InternalFeature {
@@ -49,21 +55,39 @@ public class ClassRegistryFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         ClassInitializationSupport.singleton().initializeAtBuildTime("com.oracle.svm.espresso.classfile", "Native Image classes needed for runtime class loading initialized at build time");
 
-        ImageSingletons.add(ClassRegistries.class, new ClassRegistries());
+        boolean runtimeClassLoading = RuntimeClassLoading.isSupported();
+        ImageSingletons.add(ClassRegistries.class, new ClassRegistries(runtimeClassLoading));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(ClassRegistries.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, JavaConstant.forBoolean(runtimeClassLoading)));
+        }
+    }
+
+    /**
+     * The isolated VM loads application classes directly with their runtime loaders. Only the
+     * in-process builder uses a Native Image class loader that needs to be replaced here.
+     */
+    public static void addAOTClass(ResolvedJavaType type) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var add = guest.lookupMethod(guest.lookupType(ClassRegistries.class), "addAOTClass", ClassLoader.class, Class.class);
+            guest.invoke(add, null, JVMCIReflectionUtil.getClassLoader(type), JVMCIReflectionUtil.asReflectionConstant(guest, type));
+        } else {
+            Class<?> clazz = OriginalClassProvider.getJavaClass(type);
+            ClassRegistries.addAOTClass(ClassLoaderFeature.getRuntimeClassLoader(clazz.getClassLoader()), clazz);
+        }
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
-        FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
-        access.registerSubtypeReachabilityHandler((_, cls) -> onTypeReachable(cls), Object.class);
-    }
-
-    private static void onTypeReachable(Class<?> cls) {
-        if (cls.isArray() || cls.isHidden()) {
-            return;
-        }
         if (RuntimeClassLoading.isSupported()) {
-            ClassRegistries.addAOTClass(ClassLoaderFeature.getRuntimeClassLoader(cls.getClassLoader()), cls);
+            a.registerSubtypeReachabilityHandler((_, cls) -> {
+                if (!cls.isArray() && !cls.isHidden()) {
+                    ClassRegistries.addAOTClass(ClassLoaderFeature.getRuntimeClassLoader(cls.getClassLoader()), cls);
+                }
+            }, Object.class);
         }
     }
 }

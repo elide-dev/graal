@@ -26,13 +26,11 @@ package com.oracle.svm.util.dynamicaccess;
 
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
-import java.util.Arrays;
 
+import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
-import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.OriginalFieldProvider;
-import com.oracle.svm.util.OriginalMethodProvider;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -49,7 +47,7 @@ public final class JVMCIRuntimeReflection {
      */
     public static void register(ResolvedJavaType... types) {
         for (ResolvedJavaType type : types) {
-            RuntimeReflection.register(OriginalClassProvider.getJavaClass(type));
+            JVMCIRegistrationSupport.forReflection().register(AccessCondition.unconditional(), false, type);
         }
     }
 
@@ -58,7 +56,7 @@ public final class JVMCIRuntimeReflection {
      */
     public static void register(ResolvedJavaMethod... methods) {
         for (ResolvedJavaMethod method : methods) {
-            RuntimeReflection.register(OriginalMethodProvider.getJavaMethod(method));
+            JVMCIRegistrationSupport.forReflection().register(AccessCondition.unconditional(), false, method);
         }
     }
 
@@ -67,24 +65,26 @@ public final class JVMCIRuntimeReflection {
      */
     public static void registerAsQueried(ResolvedJavaMethod... methods) {
         for (ResolvedJavaMethod method : methods) {
-            RuntimeReflection.registerAsQueried(OriginalMethodProvider.getJavaMethod(method));
+            register(method.getDeclaringClass());
         }
     }
 
     /**
      * @see RuntimeReflection#registerMethodLookup(Class, String, Class...)
      */
+    @SuppressWarnings("unused")
     public static void registerMethodLookup(ResolvedJavaType declaringType, String methodName, ResolvedJavaType... parameterTypes) {
-        Class<?>[] reflectionParameterTypes = Arrays.stream(parameterTypes).map(OriginalClassProvider::getJavaClass).toArray(Class[]::new);
-        RuntimeReflection.registerMethodLookup(OriginalClassProvider.getJavaClass(declaringType), methodName, reflectionParameterTypes);
+        // The SDK represents executable lookup (including negative lookup) by registering the declaring type.
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerConstructorLookup(Class, Class...)
      */
+    @SuppressWarnings("unused")
     public static void registerConstructorLookup(ResolvedJavaType declaringType, ResolvedJavaType... parameterTypes) {
-        Class<?>[] reflectionParameterTypes = Arrays.stream(parameterTypes).map(OriginalClassProvider::getJavaClass).toArray(Class[]::new);
-        RuntimeReflection.registerConstructorLookup(OriginalClassProvider.getJavaClass(declaringType), reflectionParameterTypes);
+        // The SDK represents executable lookup (including negative lookup) by registering the declaring type.
+        register(declaringType);
     }
 
     /**
@@ -92,7 +92,7 @@ public final class JVMCIRuntimeReflection {
      */
     public static void register(ResolvedJavaField... fields) {
         for (ResolvedJavaField field : fields) {
-            RuntimeReflection.register(OriginalFieldProvider.getJavaField(field));
+            JVMCIRegistrationSupport.forReflection().register(AccessCondition.unconditional(), false, false, field);
         }
     }
 
@@ -100,91 +100,93 @@ public final class JVMCIRuntimeReflection {
      * @see RuntimeReflection#registerFieldLookup(Class, String)
      */
     public static void registerFieldLookup(ResolvedJavaType declaringType, String fieldName) {
-        RuntimeReflection.registerFieldLookup(OriginalClassProvider.getJavaClass(declaringType), fieldName);
+        JVMCIRegistrationSupport.forReflection().registerFieldLookup(AccessCondition.unconditional(), false, declaringType, fieldName);
     }
 
     /**
      * @see RuntimeReflection#registerAllClasses(Class)
      */
     public static void registerAllClasses(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllClasses(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllDeclaredClasses(Class)
      */
     public static void registerAllDeclaredClasses(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllDeclaredClasses(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllMethods(Class)
      */
     public static void registerAllMethods(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllMethods(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllDeclaredMethods(Class)
      */
     public static void registerAllDeclaredMethods(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllDeclaredMethods(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllConstructors(Class)
      */
     public static void registerAllConstructors(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllConstructors(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllDeclaredConstructors(Class)
      */
     public static void registerAllDeclaredConstructors(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllDeclaredConstructors(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllFields(Class)
      */
     public static void registerAllFields(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllFields(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
+        JVMCIRegistrationSupport.forReflection().registerAllFields(AccessCondition.unconditional(), false, declaringType, false);
     }
 
     /**
      * @see RuntimeReflection#registerAllDeclaredFields(Class)
      */
     public static void registerAllDeclaredFields(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllDeclaredFields(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
+        JVMCIRegistrationSupport.forReflection().registerAllFields(AccessCondition.unconditional(), false, declaringType, true);
     }
 
     /**
      * @see RuntimeReflection#registerAllNestMembers(Class)
      */
     public static void registerAllNestMembers(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllNestMembers(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllPermittedSubclasses(Class)
      */
     public static void registerAllPermittedSubclasses(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllPermittedSubclasses(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllRecordComponents(Class)
      */
     public static void registerAllRecordComponents(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllRecordComponents(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
      * @see RuntimeReflection#registerAllSigners(Class)
      */
     public static void registerAllSigners(ResolvedJavaType declaringType) {
-        RuntimeReflection.registerAllSigners(OriginalClassProvider.getJavaClass(declaringType));
+        register(declaringType);
     }
 
     /**
@@ -192,7 +194,14 @@ public final class JVMCIRuntimeReflection {
      */
     public static void registerForReflectiveInstantiation(ResolvedJavaType... types) {
         for (ResolvedJavaType type : types) {
-            RuntimeReflection.registerForReflectiveInstantiation(OriginalClassProvider.getJavaClass(type));
+            if (type.isArray() || type.isInterface() || type.isAbstract()) {
+                throw new IllegalArgumentException("Class " + type.toJavaName() + " cannot be instantiated reflectively. It must be a non-abstract instance type.");
+            }
+            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(true, type);
+            if (constructor == null) {
+                throw new IllegalArgumentException("Class " + type.toJavaName() + " cannot be instantiated reflectively. It does not have a nullary constructor.");
+            }
+            register(constructor);
         }
     }
 

@@ -31,8 +31,8 @@ import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_8;
 
 import org.graalvm.word.LocationIdentity;
 
-import com.oracle.svm.core.stack.JavaFrameAnchor;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.graph.Node;

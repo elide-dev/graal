@@ -24,19 +24,21 @@
  */
 package com.oracle.svm.core.fieldvaluetransformer;
 
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
-import com.oracle.svm.shared.util.ReflectionUtil;
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Creates a new instance by calling the no-args constructor of the original value's class.
  */
-public final class NewInstanceFieldValueTransformer implements FieldValueTransformer {
+public final class NewInstanceFieldValueTransformer implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        if (originalValue == null) {
-            return null;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        if (originalValue.isNull()) {
+            return JavaConstant.NULL_POINTER;
         }
-        return ReflectionUtil.newInstance(originalValue.getClass());
+        return JVMCIReflectionUtil.newInstance(GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(originalValue));
     }
 }

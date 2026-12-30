@@ -41,16 +41,16 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubUtils;
-import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.core.monitor.JavaMonitor;
+import com.oracle.svm.guest.staging.core.monitor.MonitorRuntimeCalls;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
-import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -101,19 +101,29 @@ import jdk.vm.ci.meta.SpeculationLog;
  */
 public class MonitorSnippets extends SubstrateTemplates implements Snippets {
 
-    protected static final SubstrateForeignCallDescriptor SLOW_PATH_MONITOR_ENTER = SnippetRuntime.findForeignCall(MultiThreadedMonitorSupport.class, "slowPathMonitorEnter",
+    protected static final SubstrateForeignCallDescriptor SLOW_PATH_MONITOR_ENTER = SnippetRuntime.findForeignCall(MonitorRuntimeCalls.class, "slowPathMonitorEnter",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    protected static final SubstrateForeignCallDescriptor SLOW_PATH_MONITOR_EXIT = SnippetRuntime.findForeignCall(MultiThreadedMonitorSupport.class, "slowPathMonitorExit",
+    protected static final SubstrateForeignCallDescriptor SLOW_PATH_MONITOR_EXIT = SnippetRuntime.findForeignCall(MonitorRuntimeCalls.class, "slowPathMonitorExit",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
 
     protected static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{SLOW_PATH_MONITOR_ENTER, SLOW_PATH_MONITOR_EXIT};
+
+    @Fold
+    static ForeignCallDescriptor monitorEnterDescriptor() {
+        return SLOW_PATH_MONITOR_ENTER;
+    }
+
+    @Fold
+    static ForeignCallDescriptor monitorExitDescriptor() {
+        return SLOW_PATH_MONITOR_EXIT;
+    }
 
     @Snippet
     protected static void monitorEnterSnippet(Object obj) {
         /* Kill all memory locations, like {@link MonitorEnterNode#getLocationIdentity()}. */
         MembarNode.memoryBarrier(MembarNode.FenceKind.NONE, LocationIdentity.any());
 
-        callSlowPathMonitorEnter(SLOW_PATH_MONITOR_ENTER, obj);
+        callSlowPathMonitorEnter(monitorEnterDescriptor(), obj);
     }
 
     @Snippet
@@ -121,8 +131,8 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
         /* Kill all memory locations, like {@link MonitorEnterNode#getLocationIdentity()}. */
         MembarNode.memoryBarrier(MembarNode.FenceKind.NONE, LocationIdentity.any());
 
-        if (probability(SLOW_PATH_PROBABILITY, !MultiThreadedMonitorSupport.tryInflatedMonitorEnter(obj, monitorOffset))) {
-            callSlowPathMonitorEnter(SLOW_PATH_MONITOR_ENTER, obj);
+        if (probability(SLOW_PATH_PROBABILITY, !MonitorFastPath.tryInflatedMonitorEnter(obj, monitorOffset))) {
+            callSlowPathMonitorEnter(monitorEnterDescriptor(), obj);
         }
     }
 
@@ -131,7 +141,7 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
         /* Kill all memory locations, like {@link MonitorEnterNode#getLocationIdentity()}. */
         MembarNode.memoryBarrier(MembarNode.FenceKind.NONE, LocationIdentity.any());
 
-        callSlowPathMonitorExit(SLOW_PATH_MONITOR_EXIT, obj, JavaMonitor.FastMonitorExitStatus.USE_SLOW_PATH);
+        callSlowPathMonitorExit(monitorExitDescriptor(), obj, JavaMonitor.FastMonitorExitStatus.USE_SLOW_PATH);
     }
 
     @Snippet
@@ -142,10 +152,10 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
         int status = JavaMonitor.FastMonitorExitStatus.USE_SLOW_PATH;
         if (probability(FAST_PATH_PROBABILITY, monitorOffset != 0)) {
             Object existingMonitor = BarrieredAccess.readObject(obj, monitorOffset);
-            status = MultiThreadedMonitorSupport.tryFastBalancedMonitorExit(existingMonitor);
+            status = MonitorFastPath.tryFastBalancedMonitorExit(existingMonitor);
         }
         if (probability(SLOW_PATH_PROBABILITY, status != JavaMonitor.FastMonitorExitStatus.SUCCESS)) {
-            callSlowPathMonitorExit(SLOW_PATH_MONITOR_EXIT, obj, status);
+            callSlowPathMonitorExit(monitorExitDescriptor(), obj, status);
         }
     }
 
@@ -160,20 +170,22 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
      * decorates svm fields with ristretto JVMCI. If we embed the field in the snippet here we are
      * never object replacing it any more.
      */
-    private static final class MonitorOffsetFieldAccess {
-        private final ResolvedJavaField monitorOffsetField;
-        private volatile ResolvedJavaField runtimeMonitorOffsetField;
+    private static final class HubFieldAccess {
+        private final String name;
+        private final ResolvedJavaField hostedField;
+        private volatile ResolvedJavaField runtimeField;
 
-        private MonitorOffsetFieldAccess(ResolvedJavaField monitorOffsetField) {
-            this.monitorOffsetField = monitorOffsetField;
+        private HubFieldAccess(String name, ResolvedJavaField hostedField) {
+            this.name = name;
+            this.hostedField = hostedField;
         }
 
-        static MonitorOffsetFieldAccess create(Providers providers) {
+        static HubFieldAccess create(Providers providers, String name) {
             if (SubstrateOptions.useRistretto()) {
-                return new MonitorOffsetFieldAccess(null);
+                return new HubFieldAccess(name, null);
             }
-            ResolvedJavaField resolvedField = JVMCIReflectionUtil.getUniqueDeclaredField(providers.getMetaAccess(), DynamicHub.class, "monitorOffset");
-            return new MonitorOffsetFieldAccess(resolvedField);
+            ResolvedJavaField resolvedField = JVMCIReflectionUtil.getUniqueDeclaredField(providers.getMetaAccess(), DynamicHub.class, name);
+            return new HubFieldAccess(name, resolvedField);
         }
 
         ResolvedJavaField resolve(MetaAccessProvider metaAccess) {
@@ -181,26 +193,27 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
                 ResolvedJavaType hubType = metaAccess.lookupJavaType(DynamicHub.class);
                 // Do not retain hosted field metadata in the runtime cache.
                 if (!SubstrateUtil.HOSTED) {
-                    ResolvedJavaField cached = runtimeMonitorOffsetField;
+                    ResolvedJavaField cached = runtimeField;
                     if (cached != null && cached.getDeclaringClass().equals(hubType)) {
                         return cached;
                     }
                 }
                 for (ResolvedJavaField field : hubType.getInstanceFields(false)) {
-                    if (field.getName().equals("monitorOffset")) {
+                    if (field.getName().equals(name)) {
                         if (!SubstrateUtil.HOSTED) {
-                            runtimeMonitorOffsetField = field;
+                            runtimeField = field;
                         }
                         return field;
                     }
                 }
-                throw VMError.shouldNotReachHere("Missing DynamicHub.monitorOffset field");
+                throw VMError.shouldNotReachHere("Missing DynamicHub." + name + " field");
             }
-            return monitorOffsetField;
+            return hostedField;
         }
     }
 
-    private final MonitorOffsetFieldAccess monitorOffsetFieldAccess;
+    private final HubFieldAccess monitorOffsetFieldAccess;
+    private final HubFieldAccess companionFieldAccess;
 
     private final SnippetInfo monitorEnter;
     private final SnippetInfo monitorExit;
@@ -213,9 +226,18 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
 
         this.monitorEnter = snippet(providers, MonitorSnippets.class, "monitorEnterSnippet");
         this.monitorExit = snippet(providers, MonitorSnippets.class, "monitorExitSnippet");
-        this.fastMonitorEnter = snippet(providers, MonitorSnippets.class, "fastMonitorEnterSnippet");
-        this.fastMonitorExit = snippet(providers, MonitorSnippets.class, "fastMonitorExitSnippet");
-        this.monitorOffsetFieldAccess = MonitorOffsetFieldAccess.create(providers);
+        /* All registered snippets are parsed, even if no monitor node selects them. */
+        if (SubstrateOptions.UseMonitorFastPath.getValue()) {
+            this.fastMonitorEnter = snippet(providers, MonitorSnippets.class, "fastMonitorEnterSnippet");
+            this.fastMonitorExit = snippet(providers, MonitorSnippets.class, "fastMonitorExitSnippet");
+            this.monitorOffsetFieldAccess = HubFieldAccess.create(providers, "monitorOffset");
+            this.companionFieldAccess = HubFieldAccess.create(providers, "companion");
+        } else {
+            this.fastMonitorEnter = null;
+            this.fastMonitorExit = null;
+            this.monitorOffsetFieldAccess = null;
+            this.companionFieldAccess = null;
+        }
     }
 
     protected void registerLowerings(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
@@ -248,21 +270,11 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
                  * computed.
                  */
                 if (node.object().isJavaConstant()) {
-                    /*
-                     * We cannot use the SnippetReflectionProvider to unwrap the constant, because
-                     * runtime compilation in separate isolates cannot unwrap arbitrary constants.
-                     * But since we only need to replace Class/DynamicHub objects, unwrapping type
-                     * constants is enough.
-                     */
-                    ResolvedJavaType constantType = tool.getConstantReflection().asJavaType(node.object().asJavaConstant());
-                    if (constantType != null) {
-                        DynamicHubCompanion replacedObject = DynamicHubUtils.getHub((SharedType) constantType).getCompanion();
-                        /*
-                         * For wrapping the replaced object, we can use the
-                         * SnippetReflectionProvider because all DynamicHubCompanion objects are in
-                         * the image heap.
-                         */
-                        node.setObject(ConstantNode.forConstant(tool.getSnippetReflection().forObject(replacedObject), tool.getMetaAccess(), node.graph()));
+                    /* A class monitor belongs to the companion of the hub in the target image. */
+                    var constant = node.object().asJavaConstant();
+                    if (tool.getConstantReflection().asJavaType(constant) != null) {
+                        var companion = tool.getConstantReflection().readFieldValue(companionFieldAccess.resolve(tool.getMetaAccess()), constant);
+                        node.setObject(ConstantNode.forConstant(companion, tool.getMetaAccess(), node.graph()));
                     }
                 }
 
@@ -306,8 +318,7 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
              * deoptimization entry points. Since peak performance is not critical in deoptimization
              * target methods, we do not use fast paths at all for these methods.
              */
-            return SubstrateOptions.UseMonitorFastPath.getValue() &&
-                            !((SharedMethod) node.graph().method()).isDeoptTarget();
+            return fastMonitorEnter != null && !((SharedMethod) node.graph().method()).isDeoptTarget();
         }
 
         @Override

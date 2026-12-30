@@ -211,7 +211,7 @@ public class WebImageWasmLMVMThreadSTFeature implements InternalFeature {
         VMThreadLocalInfos.setInfos(threadLocalCollector.getSortedThreadLocalInfos());
     }
 
-    private static class WebImageWasmLMThreadLocalCollector extends VMThreadLocalCollector {
+    private static final class WebImageWasmLMThreadLocalCollector extends VMThreadLocalCollector {
         /**
          * Assigns offsets relative to separate object and primitive arrays, preserving the processing
          * order within each array. Returns the combined size of the array contents without headers.

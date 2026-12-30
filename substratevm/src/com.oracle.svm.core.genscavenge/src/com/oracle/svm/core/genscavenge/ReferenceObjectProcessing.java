@@ -37,6 +37,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
@@ -258,7 +259,7 @@ final class ReferenceObjectProcessing {
             // Note that when processing for enqueuing, mark status of objects is already cleared.
             return false;
         }
-        HeapChunk.Header<?> chunk = HeapChunk.getEnclosingHeapChunk(obj);
+        Header<?> chunk = HeapChunk.getEnclosingHeapChunk(obj);
         Space space = HeapChunk.getSpace(chunk);
         return space.isToSpace() || space.isCompactingOldSpace();
     }

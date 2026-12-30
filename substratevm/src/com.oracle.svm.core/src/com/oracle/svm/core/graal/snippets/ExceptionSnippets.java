@@ -42,8 +42,10 @@ import com.oracle.svm.core.graal.nodes.ReadExceptionObjectNode;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.snippets.ExceptionUnwind;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.api.replacements.Snippet.ConstantParameter;
+import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.NodeView;
@@ -60,6 +62,16 @@ import jdk.graal.compiler.replacements.Snippets;
 
 public final class ExceptionSnippets extends SubstrateTemplates implements Snippets {
 
+    @Fold
+    static ForeignCallDescriptor unwindWithSavedRegisters() {
+        return ExceptionUnwind.UNWIND_EXCEPTION_WITH_CALLEE_SAVED_REGISTERS;
+    }
+
+    @Fold
+    static ForeignCallDescriptor unwindWithoutSavedRegisters() {
+        return ExceptionUnwind.UNWIND_EXCEPTION_WITHOUT_CALLEE_SAVED_REGISTERS;
+    }
+
     @Snippet
     @NeverInline("All methods accessing caller frame must have this annotation. " +
                     "The requirement would not be necessary for a snippet, but the annotation does not matter on the snippet root method, " +
@@ -67,9 +79,9 @@ public final class ExceptionSnippets extends SubstrateTemplates implements Snipp
     protected static void unwindSnippet(Throwable exception, @ConstantParameter boolean fromMethodWithCalleeSavedRegisters) {
         Pointer callerSP = readCallerStackPointer();
         if (fromMethodWithCalleeSavedRegisters) {
-            runtimeCall(ExceptionUnwind.UNWIND_EXCEPTION_WITH_CALLEE_SAVED_REGISTERS, exception, callerSP);
+            runtimeCall(unwindWithSavedRegisters(), exception, callerSP);
         } else {
-            runtimeCall(ExceptionUnwind.UNWIND_EXCEPTION_WITHOUT_CALLEE_SAVED_REGISTERS, exception, callerSP);
+            runtimeCall(unwindWithoutSavedRegisters(), exception, callerSP);
         }
         throw unreachable();
     }

@@ -33,7 +33,10 @@ import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
@@ -50,7 +53,7 @@ public class BootstrapMethodInfoCache {
      * during bytecode parsing as some blocks are duplicated, or for methods that are parsed
      * multiple times (see MethodVariant).
      */
-    private final ConcurrentMap<BootstrapMethodRecord, BootstrapMethodInfo> bootstrapMethodInfoCache = new ConcurrentHashMap<>();
+    private final ConcurrentMap<BootstrapMethodRecord, JavaConstant> bootstrapMethodInfoCache = new ConcurrentHashMap<>();
 
     /**
      * The key of the cache.
@@ -62,7 +65,12 @@ public class BootstrapMethodInfoCache {
         return ImageSingletons.lookup(BootstrapMethodInfoCache.class);
     }
 
-    public ConcurrentMap<BootstrapMethodRecord, BootstrapMethodInfo> getBootstrapMethodInfoCache() {
-        return bootstrapMethodInfoCache;
+    /** The builder owns the mapping. The mutable linkage slot belongs to the image heap. */
+    public JavaConstant getOrCreate(BootstrapMethodRecord record) {
+        return bootstrapMethodInfoCache.computeIfAbsent(record, _ -> {
+            GuestAccess guest = GuestAccess.get();
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(BootstrapMethodInfo.class));
+            return guest.invoke(constructor, null);
+        });
     }
 }

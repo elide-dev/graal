@@ -26,6 +26,7 @@ package com.oracle.svm.core.heap;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 
@@ -34,5 +35,6 @@ public class ReferenceAccessFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(ReferenceAccess.class, new ReferenceAccessImpl());
+        GuestImageSingletonSupport.installRuntimeInstance(ReferenceAccessImpl.class, ReferenceAccess.class);
     }
 }

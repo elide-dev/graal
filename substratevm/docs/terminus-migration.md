@@ -169,6 +169,32 @@ When adding a module to the guest, check three things:
 
 Verify module resolution and the intended policies under both non-isolated Host and fully isolated Espresso VMAccess.
 
+### Make Runtime Bytecodes Available to the Guest
+
+Some snippets, substitutions, and entry points still share a package with builder code.
+The `SVM_GUEST_SNIPPETS` distribution makes the required class files available in the isolated VM under the original module name.
+The private archive stays off the application module path so that its classes do not participate in application feature discovery.
+
+Prefer moving new runtime code to the guest or guest staging.
+If an existing runtime method still depends on a builder package, list only the required classes in `guestClasses` in [_suite.py_](../mx.substratevm/suite.py).
+Use package names relative to `com.oracle.svm` and list nested classes explicitly with a dot between the enclosing name and the nested name.
+Keep feature implementations, generated compiler plugins, and service registrations in the builder.
+Remove the corresponding entries as you move code to guest staging.
+Run the [Terminus gate](project-terminus.md#test-the-isolated-builder) to check the archive and exercise both analysis and execution.
+
+### Share Thread-Local Slots with Compiled Code
+
+When a compiler snippet or backend uses a `FastThreadLocal` key, bind it to the exact guest field in [`GuestVMThreadLocals`](../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/thread/GuestVMThreadLocals.java).
+The builder and guest have distinct key objects for that field.
+They must use the same layout entry so generated code reads the values written by the runtime.
+For example, the allocation snippet and its slow path share the thread-local allocation buffer, and compiled method prologues read the stack boundary set on thread startup.
+The collector rejects a compiler key without a binding.
+Remove the binding once only guest code uses the key.
+
+The Terminus gate enables `-H:+ValidateUniqueThreadLocalNames` to catch duplicate entries in the test application.
+The names help diagnose layout errors.
+Use the field and key identity to associate the two copies.
+
 ### Builder-To-Guest API Adaptations
 
 Moving code from the builder into guest staging is not only a package rename.

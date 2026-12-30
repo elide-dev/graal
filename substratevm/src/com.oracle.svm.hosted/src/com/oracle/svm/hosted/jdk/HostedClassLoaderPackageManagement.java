@@ -37,12 +37,12 @@ import java.util.stream.Stream;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.PriorLayerMarker;
 import com.oracle.svm.core.jdk.Target_java_lang_ClassLoader;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.hosted.BootLoaderSupport;
 import com.oracle.svm.hosted.ClassLoaderFeature;
 import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
@@ -56,10 +56,14 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.internal.loader.ClassLoaders;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * This class stores information about which packages need to be stored within each ClassLoader.
@@ -113,6 +117,40 @@ public class HostedClassLoaderPackageManagement {
     private final ConcurrentMap<ClassLoader, ConcurrentHashMap<String, Package>> registeredPackages = new ConcurrentHashMap<>();
 
     private final Set<Class<? extends ClassLoader>> applicationLoaderTypes = ConcurrentHashMap.newKeySet();
+
+    /* In a single-layer image the map itself and its keys and values all belong to the guest. */
+    private final ConcurrentMap<JavaConstant, JavaConstant> guestPackages = new ConcurrentHashMap<>();
+
+    public JavaConstant getGuestPackages(JavaConstant loader) {
+        return guestPackages.computeIfAbsent(loader, _ -> JVMCIReflectionUtil.newInstance(GuestAccess.get().lookupType(ConcurrentHashMap.class)));
+    }
+
+    public void registerGuestPackage(ResolvedJavaType type, JavaConstant packageName, Consumer<JavaConstant> objectScanner) {
+        VMError.guarantee(!BuildPhaseProvider.isAnalysisFinished(), "Packages must be registered during analysis.");
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant clazz = guest.getProviders().getConstantReflection().asJavaClass(type);
+        JavaConstant pkg = guest.invoke(guest.lookupMethod(guest.elements.java_lang_Class, "getPackage"), clazz);
+        if (pkg.isNull()) {
+            return;
+        }
+        JavaConstant loader = JVMCIReflectionUtil.getClassLoader(type);
+        if (loader.isNull()) {
+            loader = BootLoaderSupport.getGuestBootLoader();
+        } else if (!guest.isFullyIsolated()) {
+            /* In a shared VM the builder's application loader is replaced in the image. */
+            loader = guest.getSnippetReflection().forObject(ClassLoaderFeature.getRuntimeClassLoader(guest.asHostObject(ClassLoader.class, loader)));
+        }
+        JavaConstant packages = getGuestPackages(loader);
+        ResolvedJavaType mapType = guest.lookupType(ConcurrentHashMap.class);
+        if (guest.invoke(guest.lookupMethod(mapType, "containsKey", Object.class), packages, packageName).asBoolean()) {
+            return;
+        }
+        /* Cache the package-info class, including its annotations, before scanning the map. */
+        guest.invoke(guest.lookupMethod(packageGetPackageInfo), pkg);
+        if (guest.invoke(guest.lookupMethod(mapType, "putIfAbsent", Object.class, Object.class), packages, packageName, pkg).isNull()) {
+            objectScanner.accept(packages);
+        }
+    }
 
     private ClassLoader appClassLoader;
     private CrossLayerConstantRegistry registry;
@@ -191,11 +229,11 @@ public class HostedClassLoaderPackageManagement {
     }
 
     public static boolean isGeneratedSerializationClassLoader(ClassLoader classLoader) {
-        return SerializationSupport.currentLayer().isGeneratedSerializationClassLoader(classLoader);
+        return SerializationRegistry.currentLayer().isGeneratedSerializationClassLoader(classLoader);
     }
 
     public static String getClassLoaderSerializationLookupKey(ClassLoader classLoader) {
-        return GENERATED_SERIALIZATION_KEY + SerializationSupport.currentLayer().getClassLoaderSerializationLookupKey(classLoader);
+        return GENERATED_SERIALIZATION_KEY + SerializationRegistry.currentLayer().getClassLoaderSerializationLookupKey(classLoader);
     }
 
     /**

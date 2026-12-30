@@ -41,14 +41,13 @@ import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.jni.CallVariant;
-import com.oracle.svm.core.jni.JNIJavaCallTrampolineHolder;
-import com.oracle.svm.core.jni.access.JNIAccessibleMethod;
 import com.oracle.svm.core.jni.headers.JNIEnvironment;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.core.jni.headers.JNIObjectHandle;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.annotation.CustomSubstitutionMethod;
 import com.oracle.svm.hosted.code.CompileQueue.CompileFunction;
@@ -136,7 +135,7 @@ public class JNICallTrampolineMethod extends CustomSubstitutionMethod {
 
             InterpreterJNITrampolineData interpreterData = null;
             if (RuntimeClassLoading.isSupported()) {
-                CallVariant variant = JNIJavaCallTrampolineHolder.getVariant(getName());
+                CallVariant variant = CallVariant.fromTrampolineName(getName());
                 CFunctionPointer interpreterJNIUpcallWrapperEntryPoint = InterpreterSupport.singleton().getInterpreterJNIUpcallWrapperEntryPoint(variant, nonVirtual);
                 ResolvedJavaMethod wrapperMethod = MethodRefSupport.getMethod((MethodPointer) interpreterJNIUpcallWrapperEntryPoint);
                 interpreterData = new InterpreterJNITrampolineData(wrapperMethod, variant);

@@ -27,20 +27,24 @@ package com.oracle.svm.hosted.code;
 import java.util.List;
 
 import org.graalvm.nativeimage.c.function.CEntryPoint;
-import org.graalvm.nativeimage.c.function.CFunctionPointer;
+import org.graalvm.nativeimage.c.function.RelocatedPointer;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.nodes.CallTargetNode;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.java.LoadFieldNode;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.annotation.Annotated;
@@ -53,13 +57,16 @@ public class CEntryPointJavaCallStubMethod extends CCallStubMethod {
 
     private final String name;
     private final ResolvedJavaType declaringClass;
-    private final CFunctionPointer target;
+    /** Analysis and compilation must use the same box in the VM owning the heap. */
+    private final JavaConstant boxedTarget;
 
-    CEntryPointJavaCallStubMethod(ResolvedJavaMethod original, String name, ResolvedJavaType declaringClass, CFunctionPointer target) {
+    CEntryPointJavaCallStubMethod(ResolvedJavaMethod original, String name, ResolvedJavaType declaringClass, MethodPointer target) {
         super(original, StatusSupport.STATUS_IN_NATIVE);
         this.name = name;
         this.declaringClass = declaringClass;
-        this.target = target;
+        GuestAccess guest = GuestAccess.get();
+        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(BoxedRelocatedPointer.class), guest.lookupType(RelocatedPointer.class));
+        boxedTarget = guest.invoke(constructor, null, MethodRefSupport.asGuestReference(target));
     }
 
     @Override
@@ -95,8 +102,8 @@ public class CEntryPointJavaCallStubMethod extends CCallStubMethod {
          * We currently cannot handle {@link MethodPointer} as a constant in the code, so we use an
          * indirection with a non-final field load from an object of BoxedRelocatedPointer.
          */
-        BoxedRelocatedPointer box = CEntryPointCallStubSupport.singleton().getBoxedRelocatedPointer(target);
-        ConstantNode boxNode = kit.createObject(box);
+        var metaAccess = kit.getMetaAccess();
+        ConstantNode boxNode = ConstantNode.forConstant(metaAccess.getUniverse().lookup(boxedTarget), metaAccess, kit.getGraph());
         LoadFieldNode node = kit.createLoadFieldNode(boxNode, BoxedRelocatedPointer.class, "pointer");
         return kit.append(node);
     }

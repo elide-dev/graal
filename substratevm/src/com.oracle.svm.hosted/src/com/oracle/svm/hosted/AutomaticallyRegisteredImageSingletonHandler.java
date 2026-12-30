@@ -24,20 +24,23 @@
  */
 package com.oracle.svm.hosted;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+
+import org.graalvm.nativeimage.AnnotationAccess;
+import org.graalvm.nativeimage.ImageSingletons;
+
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.layeredimagesingleton.LoadedLayeredImageSingletonInfo;
 import com.oracle.svm.core.singleton.AutomaticallyRegisteredImageSingletonServiceRegistration;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
-import org.graalvm.nativeimage.AnnotationAccess;
-import org.graalvm.nativeimage.ImageSingletons;
-
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.function.BooleanSupplier;
-import java.util.stream.Collectors;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * Registers classes annotated with {@link AutomaticallyRegisteredImageSingleton} before feature
@@ -169,6 +172,14 @@ final class AutomaticallyRegisteredImageSingletonHandler {
         for (Class<?> key : keys) {
             if (!layeredSingletonInfo.handledDuringLoading(key)) {
                 addSingleton(key, singleton);
+            }
+        }
+        if (GuestAccess.get().isFullyIsolated() && keys.stream().anyMatch(GuestImageGeneratorSupport::installAutomaticallyInGuest)) {
+            /* Publish all aliases with the same identity, including the platform-specific key. */
+            Class<?>[] guestKeys = keys.stream()
+                            .filter(key -> !layeredSingletonInfo.handledDuringLoading(key)).toArray(Class<?>[]::new);
+            if (guestKeys.length != 0) {
+                GuestImageSingletonSupport.installRuntimeInstance(singletonClass, guestKeys);
             }
         }
     }

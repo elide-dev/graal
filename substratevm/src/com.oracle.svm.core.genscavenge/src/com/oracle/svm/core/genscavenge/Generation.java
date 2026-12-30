@@ -27,6 +27,8 @@ package com.oracle.svm.core.genscavenge;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.guest.staging.log.Log;
@@ -64,7 +66,7 @@ abstract class Generation {
      */
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected abstract Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace);
+    protected abstract Object promoteAlignedObject(Object original, AlignedHeader originalChunk, Space originalSpace);
 
     /**
      * Promote an Object to this Generation, typically by HeapChunk motion. If the object cannot be
@@ -79,7 +81,7 @@ abstract class Generation {
      */
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected abstract Object promoteUnalignedObject(Object original, UnalignedHeapChunk.UnalignedHeader originalChunk, Space originalSpace);
+    protected abstract Object promoteUnalignedObject(Object original, UnalignedHeader originalChunk, Space originalSpace);
 
     /**
      * Promote an aligned heap chunk that contains pinned objects from its original space to the
@@ -90,7 +92,7 @@ abstract class Generation {
      *
      * @return true on success, false if the there was insufficient capacity.
      */
-    protected abstract boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeapChunk.AlignedHeader chunk, Space originalSpace);
+    protected abstract boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeader chunk, Space originalSpace);
 
     /**
      * Visits all aligned chunks in From spaces, and for those that contain pinned objects,

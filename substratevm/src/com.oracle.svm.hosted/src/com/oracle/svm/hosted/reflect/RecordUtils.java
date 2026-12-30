@@ -24,33 +24,29 @@
  */
 package com.oracle.svm.hosted.reflect;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
-import java.lang.reflect.RecordComponent;
-import java.util.Arrays;
 import java.util.Objects;
 
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaRecordComponent;
+import jdk.vm.ci.meta.ResolvedJavaType;
+
 public final class RecordUtils {
 
-    public static Method[] getRecordComponentAccessorMethods(Class<?> clazz) {
-        return Arrays.stream(clazz.getRecordComponents())
-                        .map(RecordComponent::getAccessor)
+    public static ResolvedJavaMethod[] getRecordComponentAccessorMethods(ResolvedJavaType type) {
+        return type.getRecordComponents().stream()
+                        .map(ResolvedJavaRecordComponent::getAccessor)
                         .filter(Objects::nonNull)
-                        .toArray(Method[]::new);
+                        .toArray(ResolvedJavaMethod[]::new);
     }
 
-    public static Constructor<?> getCanonicalRecordConstructor(Class<?> clazz) {
-        Class<?>[] paramTypes = Arrays.stream(clazz.getRecordComponents())
-                        .map(RecordComponent::getType)
-                        .toArray(Class<?>[]::new);
-        try {
-            Constructor<?> ctr = clazz.getDeclaredConstructor(paramTypes);
-            ctr.setAccessible(true);
-            return ctr;
-        } catch (ReflectiveOperationException ex) {
-            throw VMError.shouldNotReachHere("Malformed record class that does not declare a canonical constructor: " + clazz.getTypeName());
-        }
+    public static ResolvedJavaMethod getCanonicalRecordConstructor(ResolvedJavaType type) {
+        ResolvedJavaType[] parameterTypes = type.getRecordComponents().stream()
+                        .map(component -> component.getType().resolve(type))
+                        .toArray(ResolvedJavaType[]::new);
+        ResolvedJavaMethod constructor = GuestClassQueries.declaredConstructor(type, parameterTypes);
+        VMError.guarantee(constructor != null, "Missing canonical constructor for record %s", type);
+        return constructor;
     }
 }

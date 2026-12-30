@@ -25,21 +25,15 @@
 package com.oracle.svm.graal.stubs;
 
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.HAS_SIDE_EFFECT;
-import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
 
 import org.graalvm.word.LocationIdentity;
-import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheck;
-import com.oracle.svm.core.graal.copying.RawMemCopyNode;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.graal.RuntimeCPUFeatureRegion;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.guest.staging.graal.stubs.ArrayCopyRuntimeCalls;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
@@ -76,7 +70,7 @@ final class SubstrateArrayCopyLookup implements ArrayCopyLookup {
 
     private static SubstrateForeignCallDescriptor findDescriptor(String name, JavaKind elementKind, boolean killInit) {
         LocationIdentity killedLocation = killInit ? LocationIdentity.INIT_LOCATION : NamedLocationIdentity.getArrayLocation(elementKind);
-        return SnippetRuntime.findForeignCall(name + (killInit ? "KillInit" : ""), SubstrateArrayCopyLookup.class, name, HAS_SIDE_EFFECT, killedLocation);
+        return SnippetRuntime.findForeignCall(name + (killInit ? "KillInit" : ""), ArrayCopyRuntimeCalls.class, name, HAS_SIDE_EFFECT, killedLocation);
     }
 
     @Override
@@ -86,261 +80,5 @@ final class SubstrateArrayCopyLookup implements ArrayCopyLookup {
             throw VMError.unsupportedFeature("Fast ArrayCopy on " + kind + ", uninit " + uninit + ", killing " + killedLocation + " not supported yet.");
         }
         return ARRAYCOPY_DESCRIPTORS[disjoint ? 1 : 0][killInit ? 1 : 0].get(kind);
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void booleanDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Boolean, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Boolean, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void booleanConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Boolean, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Boolean, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void byteDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Byte, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Byte, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void byteConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Byte, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Byte, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void shortDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Short, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Short, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void shortConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Short, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Short, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void charDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Char, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Char, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void charConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Char, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Char, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void intDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Int, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Int, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void intConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Int, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Int, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void floatDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Float, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Float, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void floatConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Float, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Float, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void longDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Long, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Long, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void longConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Long, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Long, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void doubleDisjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Double, true, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Double, true, sourceArrayAddress, destinationArrayAddress, length);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Raw memory reads and writes.")
-    @SuppressWarnings("try")
-    private static void doubleConjointArraycopy(Word sourceArrayAddress, Word destinationArrayAddress, Word length) {
-        if (RuntimeCPUFeatureCheck.isSupported(AVX)) {
-            RuntimeCPUFeatureRegion region = RuntimeCPUFeatureRegion.enter(AVX);
-            try {
-                RawMemCopyNode.copyRawMemory(JavaKind.Double, false, sourceArrayAddress, destinationArrayAddress, length, AVX);
-            } finally {
-                region.leave();
-            }
-        } else {
-            RawMemCopyNode.copyRawMemory(JavaKind.Double, false, sourceArrayAddress, destinationArrayAddress, length);
-        }
     }
 }

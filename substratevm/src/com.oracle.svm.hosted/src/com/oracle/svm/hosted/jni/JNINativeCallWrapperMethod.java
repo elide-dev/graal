@@ -33,12 +33,12 @@ import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
 import com.oracle.svm.core.jni.headers.JNIEnvironment;
 import com.oracle.svm.core.jni.headers.JNIObjectHandle;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 
 import jdk.graal.compiler.debug.DebugContext;
@@ -105,7 +105,8 @@ class JNINativeCallWrapperMethod extends AbstractJNINativeCallWrapperMethod {
             CGlobalDataInfo builtinAddress = linkage.getOrCreateBuiltInAddress(symbolName -> CGlobalDataFeature.singleton().registerAsAccessedOrGet(CGlobalDataFactory.forSymbol(symbolName)));
             callAddress = kit.unique(new CGlobalDataLoadAddressNode(builtinAddress));
         } else {
-            callAddress = kit.invokeNativeCallAddress(kit.createObject(linkage));
+            JavaConstant linkageConstant = kit.getMetaAccess().getUniverse().lookup(JNIAccessFeature.singleton().linkageConstant(linkage));
+            callAddress = kit.invokeNativeCallAddress(ConstantNode.forConstant(linkageConstant, kit.getMetaAccess(), kit.getGraph()));
         }
 
         List<ValueNode> javaArguments = kit.getInitialArguments();
