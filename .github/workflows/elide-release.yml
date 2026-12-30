@@ -112,7 +112,8 @@ env:
   ORACLE_EE_TAG: jdk-25i7-25.0.5.1-ea.06
   # Whether to build and publish the EE distribution. jdk-25i7-25.0.5.1-ea.06 is built from
   # upstream 0cad82b8e40 on jvmci-25.7-b28, the fork's JVMCI (build-ee.py refuses a mismatch).
-  BUILD_EE: "true"
+  # The pinned enterprise overlay still targets the pre-Terminus builder APIs.
+  BUILD_EE: "false"
   # The native GC libraries (svmgc: Shenandoah, and G1) come from the substratevm-gcs suite, a
   # reduced HotSpot source tree in labs-openjdk. Its sources must match the fork's GC integration
   # (shenandoahGCStructs.h, ShenandoahConstants) and the LabsJDK it builds with, so it is pinned to

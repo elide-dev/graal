@@ -228,7 +228,9 @@ ci/elide/check-terminus.sh /path/to/graalvm-ce-linux-amd64.tar.gz
 ```
 
 The test verifies that Espresso initialized the application before running the glibc and Cosmopolitan executables.
-It also checks the default and overridden address space reservations.
+On Linux AMD64, the test also builds glibc executables with `--gc=shenandoah` in `generational` and `adaptive-svm` modes.
+It verifies the embedded image heap reference slots and checks that objects stored in those slots survive garbage collection.
+The Cosmopolitan builds exercise the default and overridden address space reservations.
 
 ### Record a Heap-Blob Profile on Elide
 
