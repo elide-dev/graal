@@ -45,6 +45,7 @@ import java.util.stream.Collectors;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.function.CEntryPoint.Publish;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
@@ -590,13 +591,13 @@ public abstract class NativeImage extends AbstractImage {
                 ResolvedJavaMethod method = symbol.method();
                 HostedMethod hosted = method instanceof HostedMethod h ? h : heap.hUniverse.lookup(method);
                 HostedMethod targetMethod = replaceMethodRefTargetIfNotCompiled(metaAccess, hosted);
-                methodRefTargetProvider.markMethodPointerRelocation(sectionImpl, offset, info.getRelocationKind(), targetMethod, info.getAddend(), null, isInjectedNotCompiled(hosted));
-            } else if (target instanceof CFunctionPointer || target instanceof MethodOffset) {
+                sectionImpl.markRelocationSite(offset, info.getRelocationKind(), localSymbolNameForMethod(targetMethod), info.getAddend());
+            } else if (!ImageInfo.inImageRuntimeCode() && (target instanceof CFunctionPointer || target instanceof MethodOffset)) {
                 markSiteOfRelocationToCode(sectionImpl, offset, info);
             } else {
                 if (sectionImpl.getElement() == textSection) {
                     markDataRelocationSiteFromText(buffer, sectionImpl, offset, info);
-                } else if (target == PatchedWordConstant.GlobalData.BASE || target instanceof CGlobalDataBasePointer) {
+                } else if (target == PatchedWordConstant.GlobalData.BASE || (!ImageInfo.inImageRuntimeCode() && target instanceof CGlobalDataBasePointer)) {
                     assert info.getAddend() == 0 : "addressing from base not intended";
                     sectionImpl.markRelocationSite(offset, info.getRelocationKind(), rwDataSection.getName(), RWDATA_CGLOBALS_PARTITION_OFFSET);
                 } else {

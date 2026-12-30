@@ -258,7 +258,7 @@ public class HostedSnippetReflectionProvider extends AbstractImageHeapSnippetRef
                 }
             }
         }
-        if (type == Class.class && constant.getJavaKind().isObject()) {
+        if (!GuestAccess.get().isFullyIsolated() && type == Class.class && constant.getJavaKind().isObject()) {
             /* Only unwrap the DynamicHub if a Class object is required explicitly. */
             if (getHeapScanner().getHostedValuesProvider().asObject(Object.class, constant) instanceof DynamicHub hub) {
                 return type.cast(hub.getHostedJavaClass());

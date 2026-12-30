@@ -26,7 +26,6 @@ package com.oracle.svm.hosted.jni;
 
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -95,14 +94,12 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.meta.JavaConstant;
@@ -118,7 +115,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public class JNIAccessFeature implements Feature {
 
-    @Fold
+    // Resolve against the active build, including when the generator itself is compiled.
     public static JNIAccessFeature singleton() {
         return ImageSingletons.lookup(JNIAccessFeature.class);
     }
@@ -409,8 +406,8 @@ public class JNIAccessFeature implements Feature {
         ResolvedJavaField field = getCallVariantWrapperField(originalMetaAccess, variant, nonVirtual);
         access.registerAsAccessed(access.getUniverse().lookup(field), "it is registered for JNI accessed");
         String name = variant.getTrampolineName(nonVirtual);
-        Method method = ReflectionUtil.lookupMethod(JNIJavaCallTrampolineHolder.class, name);
-        access.registerAsRoot(method, true, "Registered in " + JNIAccessFeature.class);
+        ResolvedJavaMethod method = JVMCIReflectionUtil.getUniqueDeclaredMethod(originalMetaAccess, JNIJavaCallTrampolineHolder.class, name);
+        access.registerAsRoot(access.getUniverse().lookup(method), true, "Registered in " + JNIAccessFeature.class);
     }
 
     public JNICallTrampolineMethod getCallTrampolineMethod(CallVariant variant, boolean nonVirtual) {
@@ -426,10 +423,9 @@ public class JNIAccessFeature implements Feature {
 
     public JNICallTrampolineMethod getOrCreateCallTrampolineMethod(MetaAccessProvider metaAccess, String trampolineName) {
         return trampolineMethods.computeIfAbsent(trampolineName, name -> {
-            Method reflectionMethod = ReflectionUtil.lookupMethod(JNIJavaCallTrampolineHolder.class, name);
             boolean nonVirtual = CallVariant.isNonVirtual(name);
             ResolvedJavaField field = getCallVariantWrapperField(metaAccess, CallVariant.fromTrampolineName(name), nonVirtual);
-            ResolvedJavaMethod method = metaAccess.lookupJavaMethod(reflectionMethod);
+            ResolvedJavaMethod method = JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, JNIJavaCallTrampolineHolder.class, name);
             return new JNICallTrampolineMethod(method, field, nonVirtual);
         });
     }
