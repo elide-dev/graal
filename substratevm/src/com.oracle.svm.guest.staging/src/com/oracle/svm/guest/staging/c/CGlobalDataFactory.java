@@ -165,9 +165,10 @@ public final class CGlobalDataFactory {
      *            from a static final field).
      */
     public static <T extends PointerBase> CGlobalData<T> createWord(WordBase initialValue, String symbolName, boolean nonConstant) {
+        long rawValue = initialValue.rawValue();
         Supplier<byte[]> supplier = () -> {
             assert SubstrateGuestTarget.getWordSize() == Long.BYTES : "currently hard-coded for 8 byte words";
-            return ByteBuffer.allocate(Long.BYTES).order(SubstrateGuestTarget.getByteOrder()).putLong(initialValue.rawValue()).array();
+            return ByteBuffer.allocate(Long.BYTES).order(SubstrateGuestTarget.getByteOrder()).putLong(rawValue).array();
         };
         return new CGlobalDataImpl<>(symbolName, supplier, nonConstant);
     }

@@ -35,7 +35,6 @@ import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateControlFlowIntegrityFeature;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
@@ -197,7 +196,7 @@ public class ContinuationsFeature implements InternalFeature {
                 tethersMap.markReferenceAtOffset(0, true);
                 CodeReferenceMapEncoder encoder = new CodeReferenceMapEncoder();
                 encoder.add(tethersMap);
-                byte[] encoding = NonmovableArrays.getHostedArray(encoder.encodeAll());
+                byte[] encoding = encoder.encodeAllToByteArray();
                 long index = encoder.lookupEncoding(tethersMap);
                 ContinuationSupport.singleton().setCodeTethersReferenceMap(encoding, index);
                 GuestAccess guest = GuestAccess.get();

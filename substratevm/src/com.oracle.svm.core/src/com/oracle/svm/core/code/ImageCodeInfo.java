@@ -61,8 +61,9 @@ import com.oracle.svm.shared.util.VMError;
 public class ImageCodeInfo {
     public static final String CODE_INFO_NAME = "image code";
 
-    @Platforms(Platform.HOSTED_ONLY.class) //
-    private final HostedImageCodeInfo hostedImageCodeInfo = new HostedImageCodeInfo();
+    // The adapter implements a word interface. Construct it only when encoding metadata,
+    // so feature setup can create ImageCodeInfo in an AOT-compiled builder.
+    @Platforms(Platform.HOSTED_ONLY.class) private HostedImageCodeInfo hostedImageCodeInfo;
 
     @UnknownPrimitiveField(availability = AfterCompilation.class) private CodePointer codeStart;
     @UnknownPrimitiveField(availability = AfterCompilation.class) private UnsignedWord entryPointOffset;
@@ -324,7 +325,10 @@ public class ImageCodeInfo {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public HostedImageCodeInfo getHostedImageCodeInfo() {
+    public synchronized HostedImageCodeInfo getHostedImageCodeInfo() {
+        if (hostedImageCodeInfo == null) {
+            hostedImageCodeInfo = new HostedImageCodeInfo();
+        }
         return hostedImageCodeInfo;
     }
 
