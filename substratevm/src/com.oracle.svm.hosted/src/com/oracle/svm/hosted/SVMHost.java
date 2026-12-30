@@ -1874,14 +1874,15 @@ public class SVMHost extends HostVM {
          * early enough in every build, but if it is already initialized by this point, it is
          * beneficial to fold it.
          */
-        var field = ReflectionUtil.lookupField(loader.findClassOrFail("sun.misc.Unsafe"), "memoryAccessWarned");
-        try {
-            var memoryAccessWarned = (boolean) field.get(null);
-            if (memoryAccessWarned) {
-                allowStableFieldFoldingBeforeAnalysis(bb.getMetaAccess().lookupJavaField(field));
+        GuestAccess guest = GuestAccess.get();
+        var unsafe = guest.lookupType("sun.misc.Unsafe");
+        // Only the application's VM can tell us whether its warning has already been issued.
+        if (unsafe.isInitialized()) {
+            var field = JVMCIReflectionUtil.getUniqueDeclaredField(unsafe, "memoryAccessWarned");
+            JavaConstant warned = guest.getProviders().getConstantReflection().readFieldValue(field, null);
+            if (warned != null && warned.asBoolean()) {
+                allowStableFieldFoldingBeforeAnalysis(bb.getUniverse().lookup(field));
             }
-        } catch (IllegalAccessException e) {
-            throw VMError.shouldNotReachHere(e);
         }
     }
 
