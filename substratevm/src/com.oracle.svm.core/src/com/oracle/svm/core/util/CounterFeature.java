@@ -52,8 +52,9 @@ public class CounterFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         Group[] enabledGroups = ImageSingletons.lookup(CounterGroupList.class).getEnabledGroups();
         if (enabledGroups.length > 0) {
-            ImageSingletons.add(CounterSupport.class, new CounterSupport(enabledGroups));
-            RuntimeSupport.getRuntimeSupport().addTearDownHook(CounterSupport.teardownHook());
+            CounterSupport support = new CounterSupport(enabledGroups);
+            ImageSingletons.add(CounterSupport.class, support);
+            RuntimeSupport.getRuntimeSupport().addTearDownHook(support.teardownHook());
         }
     }
 }

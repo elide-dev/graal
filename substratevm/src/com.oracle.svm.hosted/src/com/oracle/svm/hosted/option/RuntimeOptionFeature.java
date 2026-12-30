@@ -182,7 +182,7 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
                      * All runtime options must have already been installed within the base layer.
                      * Within the extension layer we only confirm they are present.
                      */
-                    assert IsolateArgumentParser.getOptionIndex(runtimeOptionKey) >= 0;
+                    assert IsolateArgumentParser.getHostedOptionIndex(runtimeOptionKey) >= 0;
                 }
             }
         }
@@ -345,7 +345,7 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
                 runtimeKeys.add(runtimeOptionKey);
             }
         }
-        runtimeKeys.sort(Comparator.comparingInt(IsolateArgumentParser::getOptionIndex));
+        runtimeKeys.sort(Comparator.comparingInt(IsolateArgumentParser::getHostedOptionIndex));
         return runtimeKeys;
     }
 
@@ -372,7 +372,7 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         var type = guest.lookupType(IsolateArgumentParser.class);
         guest.invoke(guest.lookupMethod(type, "register", RuntimeOptionKey.class), GuestImageSingletonSupport.lookup(type), key);
         int index = guest.invokeStatic(guest.lookupMethod(type, "getOptionIndex", RuntimeOptionKey.class), key).asInt();
-        VMError.guarantee(index == IsolateArgumentParser.getOptionIndex(option), "Isolate option index mismatch for %s", option.getName());
+        VMError.guarantee(index == IsolateArgumentParser.getHostedOptionIndex(option), "Isolate option index mismatch for %s", option.getName());
     }
 
     private static JavaConstant guestOptionKey(OptionKey<?> key) {
