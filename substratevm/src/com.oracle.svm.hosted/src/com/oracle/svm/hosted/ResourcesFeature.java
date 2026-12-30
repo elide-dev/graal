@@ -416,19 +416,23 @@ public class ResourcesFeature implements InternalFeature {
         private void processResourceFromModule(RuntimeDynamicAccessMetadata dynamicAccessMetadata, Module module, String resourcePath, Object origin) {
             try {
                 /*
-                 * An application module defined only in the guest has no builder-side loader
-                 * from which to obtain the bytes. Read the original module path entry directly.
+                 * Read from the same module reference that we use when scanning for patterns.
+                 * The native builder's built-in loaders serve resources from its own image.
                  */
                 if (GuestAccess.get().isFullyIsolated()) {
-                    var reference = imageClassLoader.guestModules.find(module.getName());
-                    if (reference.isPresent()) {
-                        ClassLoader owner = resolveModuleResourceOwner(module);
-                        try (var reader = reference.get().open()) {
-                            registerResource(dynamicAccessMetadata, owner, module, resourcePath, false, reader.open(resourcePath).orElse(null), null);
+                    var reference = imageClassLoader.guestImageModules.get(module.getName());
+                    if (reference == null) {
+                        if (imageClassLoader.isBuildTimeOnlyGuestModule(module.getName())) {
+                            return;
                         }
-                        reference.get().location().ifPresent(uri -> EmbeddedResourcesInfo.singleton().declareResourceAsRegistered(owner, module, resourcePath, uri.toString(), origin));
-                        return;
+                        throw UserError.abort("Could not find module '%s' for resource '%s' in the guest.", module.getName(), resourcePath);
                     }
+                    ClassLoader owner = resolveModuleResourceOwner(module);
+                    try (var reader = reference.open()) {
+                        registerResource(dynamicAccessMetadata, owner, module, resourcePath, false, reader.open(resourcePath).orElse(null), null);
+                    }
+                    reference.location().ifPresent(uri -> EmbeddedResourcesInfo.singleton().declareResourceAsRegistered(owner, module, resourcePath, uri.toString(), origin));
+                    return;
                 }
                 String resourcePackage = jdk.internal.module.Resources.toPackageName(resourcePath);
                 if (!resourcePackage.isEmpty()) {
@@ -464,8 +468,13 @@ public class ResourcesFeature implements InternalFeature {
          * Collects classpath resources while preserving distinct ownership for resources that can
          * be proven to come from modules.
          */
+        private Enumeration<URL> classPathResources(String name) throws IOException {
+            NativeImageClassLoader loader = (NativeImageClassLoader) imageClassLoader.getClassLoader();
+            // Named modules are processed separately, with their own resource keys.
+            return GuestAccess.get().isFullyIsolated() ? loader.findGuestResources(name, List.of()) : loader.getResources(name);
+        }
+
         private void processResourceFromClasspath(RuntimeDynamicAccessMetadata dynamicAccessMetadata, String resourcePath, Object origin) {
-            NativeImageClassLoader nativeImageClassLoader = (NativeImageClassLoader) imageClassLoader.getClassLoader();
             Enumeration<URL> urls;
 
             ProcessClasspathResourcesContext context = new ProcessClasspathResourcesContext();
@@ -475,7 +484,7 @@ public class ResourcesFeature implements InternalFeature {
                  * getResources returns all Java-visible resources for this name, including distinct
                  * variants from different classpath roots.
                  */
-                urls = nativeImageClassLoader.getResources(resourcePath);
+                urls = classPathResources(resourcePath);
             } catch (IOException e) {
                 throw VMError.shouldNotReachHere("getResources for resourcePath " + resourcePath + " failed", e);
             }
@@ -493,7 +502,7 @@ public class ResourcesFeature implements InternalFeature {
                  */
                 String directoryResourcePath = resourcePath + RESOURCES_INTERNAL_PATH_SEPARATOR;
                 try {
-                    urls = nativeImageClassLoader.getResources(directoryResourcePath);
+                    urls = classPathResources(directoryResourcePath);
                 } catch (IOException e) {
                     throw VMError.shouldNotReachHere("getResources for resourcePath " + directoryResourcePath + " failed", e);
                 }
@@ -569,7 +578,9 @@ public class ResourcesFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess a) {
         FeatureImpl.AfterRegistrationAccessImpl access = (FeatureImpl.AfterRegistrationAccessImpl) a;
         imageClassLoader = access.getImageClassLoader();
-        classpathModuleLocationIndex = createClasspathModuleLocationIndex();
+        if (!GuestAccess.get().isFullyIsolated()) {
+            classpathModuleLocationIndex = createClasspathModuleLocationIndex();
+        }
         Resources.currentLayer().setHostedToRuntimeLoaderKeyMapper(ResourceLoaderKeys.hosted()::getResourceLoaderKey);
         resourcesRegistry = new ResourcesRegistryImpl();
         ImageSingletons.add(ResourcesRegistry.class, resourcesRegistry);
@@ -633,7 +644,8 @@ public class ResourcesFeature implements InternalFeature {
      * module. Only unresolved non-module resources fall back to the application loader.
      */
     private ClasspathResourceResolution resolveClasspathResourceOwner(URL url) {
-        Optional<Module> module = resolveClasspathResourceModule(url);
+        // The guest path has already been separated from builder modules and their loaders.
+        Optional<Module> module = GuestAccess.get().isFullyIsolated() ? Optional.empty() : resolveClasspathResourceModule(url);
         if (module.isPresent()) {
             Module resolvedModule = module.get();
             return new ClasspathResourceResolution(resolveModuleResourceOwner(resolvedModule), resolvedModule);
