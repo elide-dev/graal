@@ -112,8 +112,8 @@ public final class DynamicHubSupport {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void setReferenceMapEncoding(NonmovableArray<Byte> referenceMapEncoding) {
-        this.referenceMapEncoding = GuestStagingDependencyBridge.singleton().getHostedArray(referenceMapEncoding);
+    public void setReferenceMapEncoding(byte[] referenceMapEncoding) {
+        this.referenceMapEncoding = referenceMapEncoding;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

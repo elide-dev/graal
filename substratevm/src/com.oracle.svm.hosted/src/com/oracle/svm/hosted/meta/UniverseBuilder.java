@@ -933,7 +933,7 @@ public class UniverseBuilder {
             referenceMaps.put(type, referenceMap);
             referenceMapEncoder.add(referenceMap);
         }
-        DynamicHubSupport.currentLayer().setReferenceMapEncoding(referenceMapEncoder.encodeAll());
+        DynamicHubSupport.currentLayer().setReferenceMapEncoding(referenceMapEncoder.encodeAllToByteArray());
         DynamicHubSupportFeature.installReferenceMaps();
 
         ObjectLayout ol = ObjectLayout.singleton();
@@ -1042,7 +1042,7 @@ public class UniverseBuilder {
         guaranteeEncoding(type, !isHybrid && objectElements, LayoutEncoding.isObjectArray(encoding), "Encoding denotes an object array");
         guaranteeEncoding(type, !isHybrid && !objectElements, LayoutEncoding.isPrimitiveArray(encoding), "Encoding denotes a primitive array");
         guaranteeEncoding(type, true, LayoutEncoding.getArrayBaseOffset(encoding).equal(Word.unsigned(arrayBaseOffset)),
-                        "Encoding denotes a base offset of " + arrayBaseOffset + " (actual value: " + LayoutEncoding.getArrayBaseOffset(encoding) + ')');
+                        "Encoding denotes a base offset of " + arrayBaseOffset + " (actual value: " + LayoutEncoding.getArrayBaseOffset(encoding).rawValue() + ')');
         guaranteeEncoding(type, true, LayoutEncoding.getArrayIndexShift(encoding) == arrayIndexShift,
                         "Encoding denotes an index shift of " + arrayIndexShift + " (actual value: " + LayoutEncoding.getArrayIndexShift(encoding) + ')');
         return encoding;

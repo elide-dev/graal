@@ -231,7 +231,7 @@ public final class IsolateArgumentParser {
         for (int i = 0; i < options.size(); i++) {
             var option = options.get(i);
             VMError.guarantee(option.isIsolateCreationOnly(), "Options parsed by IsolateArgumentParser should all have the IsolateCreationOnly flag. %s doesn't", option);
-            Object value = option.getHostedValue();
+            Object value = option.getValue();
             if (value instanceof String string) {
                 buffer.putLong(Long.BYTES * i, encodeDefaultStringOffset(stringOffset));
                 stringOffset += getCStringSize(string);
@@ -253,7 +253,7 @@ public final class IsolateArgumentParser {
     public static byte[] createDefaultStringsArray(List<RuntimeOptionKey<?>> options) {
         var result = new ByteArrayOutputStream();
         for (RuntimeOptionKey<?> option : options) {
-            Object value = option.getHostedValue();
+            Object value = option.getValue();
             if (value instanceof String string) {
                 writeCStringBytes(result, string);
             }
@@ -783,6 +783,11 @@ public final class IsolateArgumentParser {
 
     @GuestFold
     public static int getOptionIndex(RuntimeOptionKey<?> key) {
+        return getHostedOptionIndex(key);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static int getHostedOptionIndex(RuntimeOptionKey<?> key) {
         if (BuilderImageLayerBuildingSupport.firstImageBuild()) {
             List<RuntimeOptionKey<?>> options = getOptions();
             for (int i = 0; i < options.size(); i++) {
