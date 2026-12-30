@@ -36,24 +36,28 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
 
+import org.graalvm.nativeimage.ImageInfo;
+
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+
 import jdk.vm.ci.meta.JavaConstant;
 
 /**
- * NativeImageCustomSystemClassLoader is a minimal {@link ClassLoader} that forwards loading of a
+ * NativeImageSystemClassLoader is a minimal {@link ClassLoader} that forwards loading of a
  * class to a {@link NativeImageSystemClassLoader#nativeImageClassLoader} {@link ClassLoader}. If
  * such delegate is null, then NativeImageSystemClassLoader forwards the class loading operation to
  * the default system class loader.
  *
  * This ClassLoader is necessary to enable the loading of classes/resources during image build-time.
- * This class must be used as a replacement for {@link ClassLoader#getSystemClassLoader()} and its
- * parent must be the default system class loader. The delegate is set to an instance of
- * {@link NativeImageClassLoaderSupport}.
+ * On a JVM it replaces the system class loader. A compiled runner can start with the original
+ * system loader and create its own wrapper when installing the image class loader.
  */
 public final class NativeImageSystemClassLoader extends SecureClassLoader {
+
+    private static volatile NativeImageSystemClassLoader nativeLoader;
 
     public final ClassLoader defaultSystemClassLoader;
     final NativeImageSystemIOWrappers systemIOWrappers;
@@ -70,16 +74,28 @@ public final class NativeImageSystemClassLoader extends SecureClassLoader {
         systemIOWrappers.replaceSystemOutErr();
     }
 
-    /*
-     * Note this is not an image singleton; this ClassLoader is installed while starting
-     * NativeImageGeneratorRunner.
-     */
-    public static NativeImageSystemClassLoader singleton() {
-        ClassLoader loader = ClassLoader.getSystemClassLoader();
-        if (loader instanceof NativeImageSystemClassLoader) {
-            return ((NativeImageSystemClassLoader) loader);
+    /** Look up the wrapper without installing one during cleanup after a startup failure. */
+    static NativeImageSystemClassLoader installed() {
+        if (ClassLoader.getSystemClassLoader() instanceof NativeImageSystemClassLoader loader) {
+            return loader;
         }
+        return ImageInfo.inImageRuntimeCode() ? nativeLoader : null;
+    }
 
+    public static NativeImageSystemClassLoader singleton() {
+        NativeImageSystemClassLoader loader = installed();
+        if (loader != null) {
+            return loader;
+        }
+        if (ImageInfo.inImageRuntimeCode()) {
+            // The constructor also redirects the process output streams. Install the wrapper only once.
+            synchronized (NativeImageSystemClassLoader.class) {
+                if (nativeLoader == null) {
+                    nativeLoader = new NativeImageSystemClassLoader(ClassLoader.getSystemClassLoader());
+                }
+                return nativeLoader;
+            }
+        }
         throw UserError.abort("NativeImageSystemClassLoader is not the default system class loader. This might create problems when using reflection during class initialization at build-time." +
                         "To fix this error add -Djava.system.class.loader=%s", NativeImageSystemClassLoader.class.getName());
     }

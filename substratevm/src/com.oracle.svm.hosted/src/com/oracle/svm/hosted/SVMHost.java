@@ -71,6 +71,7 @@ import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisPolicy;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.MissingRegistrationSupport;
+import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunkRegistry;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.OptimizationLevel;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
@@ -92,6 +93,7 @@ import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.strings.StringInternSupport;
 import com.oracle.svm.core.stringformat.StringFormatPhase;
 import com.oracle.svm.core.thread.ContinuationSupport;
@@ -218,6 +220,7 @@ public class SVMHost extends HostVM {
     private final Map<String, Set<UsageKind>> forbiddenTypes;
     private final Platform platform;
     private final boolean buildingNativeImageRunner;
+    private final Set<ResolvedJavaField> runnerFieldsToReset;
     private final ImageClassLoader loader;
     private final ClassInitializationSupport classInitializationSupport;
     private final LinkAtBuildTimeSupport linkAtBuildTimeSupport;
@@ -302,6 +305,7 @@ public class SVMHost extends HostVM {
         super(options, loader.getClassLoader());
         this.loader = loader;
         buildingNativeImageRunner = NativeImageGenerator.BuilderFeature.enabled(options);
+        runnerFieldsToReset = buildingNativeImageRunner ? ConcurrentHashMap.newKeySet() : Set.of();
         this.classInitializationSupport = classInitializationSupport;
         this.annotationSubstitutions = annotationSubstitutions;
         this.missingRegistrationSupport = missingRegistrationSupport;
@@ -1266,8 +1270,8 @@ public class SVMHost extends HostVM {
             return support == ImageClassLoader.PlatformSupportResult.YES;
         }
 
-        // The generator itself is the application. Keep hosted instance fields out of the
-        // runtime heap, in particular the bootstrap VM's code metadata in ImageCodeInfo.
+        // The generator needs hosted code and state from the Native Image modules. The layout
+        // of DynamicHub is fixed by the VM and cannot acquire extra hosted fields.
         ResolvedJavaType owner;
         if (element instanceof ResolvedJavaType type) {
             owner = type;
@@ -1275,20 +1279,39 @@ public class SVMHost extends HostVM {
             owner = method.getDeclaringClass();
         } else if (element instanceof ResolvedJavaField field) {
             owner = field.getDeclaringClass();
-            if (!field.isStatic() && !isBuilderState(owner)) {
-                return false;
-            }
         } else {
             return false;
         }
         String module = JVMCIReflectionUtil.getModule(owner).getName();
-        return module != null && (module.equals("org.graalvm.nativeimage") || module.startsWith(NativeImageGeneratorRunner.NATIVE_IMAGE_MODULE_PREFIX));
+        if (module == null || !(module.equals("org.graalvm.nativeimage") || module.startsWith(NativeImageGeneratorRunner.NATIVE_IMAGE_MODULE_PREFIX))) {
+            return false;
+        }
+        if (element instanceof ResolvedJavaField field && !field.isStatic()) {
+            if (owner.equals(lookupOriginalType(DynamicHub.class))) {
+                return false;
+            }
+            if (!preserveHostedState(owner)) {
+                runnerFieldsToReset.add(field);
+            }
+        }
+        return true;
     }
 
-    // These constructors need their hosted fields in the runner. Other hosted fields can
-    // retain VM-specific data from the outer build, notably ImageCodeInfo.hostedImageCodeInfo.
-    private boolean isBuilderState(ResolvedJavaType owner) {
+    /**
+     * Analysis checks platform support before publishing the field. Its storage is needed by
+     * the runner, but a hosted value on an existing object can retain the bootstrap VM.
+     */
+    public boolean resetInNativeImageRunner(ResolvedJavaField field) {
+        return buildingNativeImageRunner && runnerFieldsToReset.contains(field);
+    }
+
+    // These types carry configuration needed by the runner. Individual bootstrap callbacks
+    // such as PredefinedClassesSupport.validator are reset by explicit field transformers.
+    private boolean preserveHostedState(ResolvedJavaType owner) {
         return owner.equals(lookupOriginalType(PredefinedClassesSupport.class)) ||
+                        owner.equals(lookupOriginalType(Counter.Group.class)) ||
+                        owner.equals(lookupOriginalType(DiagnosticThunkRegistry.class)) ||
+                        owner.equals(lookupOriginalType(Resources.class)) ||
                         owner.equals(lookupOriginalType(LayeredReflectionMetadataSingleton.class)) ||
                         owner.equals(lookupOriginalType(StringInternSupport.class)) ||
                         owner.equals(lookupOriginalType(CGlobalDataImpl.class)) ||
