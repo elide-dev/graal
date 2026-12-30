@@ -225,7 +225,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.hosted.jdk.AtomicFieldUpdaterFeature"),
                     clazz("com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement"),
                     clazz("com.oracle.svm.hosted.jdk.JDKRegistrations"),
-                    clazz("com.oracle.svm.hosted.jdk.localization.CharsetSubstitutionsFeature"),
                     clazz("com.oracle.svm.hosted.jdk.localization.LocalizationFeature"),
                     clazz("com.oracle.svm.hosted.jfr.JfrEventSubstitution"),
                     clazz("com.oracle.svm.hosted.jni.JNIAccessFeature$JNIRuntimeAccessibilitySupportImpl"),
