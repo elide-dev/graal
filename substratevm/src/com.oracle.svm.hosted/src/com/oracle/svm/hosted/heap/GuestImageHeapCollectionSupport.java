@@ -33,6 +33,7 @@ import com.oracle.svm.guest.staging.util.ImageHeapList.HostedImageHeapList;
 import com.oracle.svm.guest.staging.util.ImageHeapMap.HostedImageHeapMap;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestCollectionHelper;
 import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
@@ -77,22 +78,22 @@ final class GuestImageHeapCollectionSupport {
         };
     }
 
-    /**
-     * Helper to satisfy {@link GuestAccess#createHostProxy}.
-     */
-    @FunctionalInterface
-    interface JavaConstantConsumer {
+    // A compiled builder can register this callback for reflection. The synthetic class of a
+    // method reference is not available when the builder's host proxy methods are collected.
+    private record IterationRequest(Runnable action) {
         @GuestInvoked
-        void accept(JavaConstant object);
+        public void run() {
+            action.run();
+        }
     }
 
-    static void updateAndRescanCollections(JavaConstantConsumer rescanObject, Runnable triggerAnalysisIteration) {
+    static void updateAndRescanCollections(Consumer<JavaConstant> rescanObject, Runnable triggerAnalysisIteration) {
         GuestAccess guest = GuestAccess.get();
         ResolvedJavaType type = guest.lookupType(ImageHeapCollectionSupport.class);
         JavaConstant support = GuestImageSingletonSupport.lookup(type);
         ResolvedJavaMethod updateMethod = guest.lookupMethod(type, "updateAndRescanCollections", Consumer.class, Runnable.class);
-        JavaConstant rescanProxy = guest.createHostProxy(rescanObject, guest.lookupType(Consumer.class));
-        JavaConstant iterationProxy = guest.createHostProxy(triggerAnalysisIteration, guest.lookupType(Runnable.class));
+        JavaConstant rescanProxy = guest.createHostProxy(new GuestCollectionHelper.ElementConsumer(rescanObject), guest.lookupType(Consumer.class));
+        JavaConstant iterationProxy = guest.createHostProxy(new IterationRequest(triggerAnalysisIteration), guest.lookupType(Runnable.class));
         guest.invoke(updateMethod, support, rescanProxy, iterationProxy);
     }
 
