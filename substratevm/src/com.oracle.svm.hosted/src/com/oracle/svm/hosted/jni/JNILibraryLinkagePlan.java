@@ -136,7 +136,7 @@ public final class JNILibraryLinkagePlan {
             case DYNAMIC -> new DynamicJNILibrary(library);
         };
         if (library.equals("java")) {
-            JNIPlatformNativeLibrarySupport.singleton().setLibjavaDynamic(linkage == JNILibraryLinkage.DYNAMIC);
+            JNIPlatformNativeLibrarySupport.hostedSingleton().setLibjavaDynamic(linkage == JNILibraryLinkage.DYNAMIC);
         }
         if (manifestsProcessed) {
             result.processManifests();
@@ -149,7 +149,7 @@ public final class JNILibraryLinkagePlan {
          * Java code can reference entry points implemented by Native Image's libjvm
          * replacement, which is linked but never loaded explicitly as a JNI library.
          */
-        JNIPlatformNativeLibrarySupport.singleton().addBuiltinNatives(getBuiltinSymbols("jvm"));
+        JNIPlatformNativeLibrarySupport.hostedSingleton().addBuiltinNatives(getBuiltinSymbols("jvm"));
         libraries.values().forEach(JNILibrary::processManifests);
         manifestsProcessed = true;
     }
@@ -315,7 +315,7 @@ public final class JNILibraryLinkagePlan {
 
         @Override
         void registerNativeSymbols() {
-            JNIPlatformNativeLibrarySupport.singleton().addBuiltinNatives(getBuiltinSymbols(getLibrary()));
+            JNIPlatformNativeLibrarySupport.hostedSingleton().addBuiltinNatives(getBuiltinSymbols(getLibrary()));
         }
 
         @Override
