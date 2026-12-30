@@ -268,6 +268,13 @@ public class LocalizationSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public void prepareBundle(String bundleName, ResourceBundle bundle, Function<String, Optional<Module>> findModule, Locale locale, boolean jdkBundle) {
+        registerBundleMetadata(bundleName, bundle, findModule, locale, jdkBundle);
+        onBundlePrepared(bundle);
+    }
+
+    /** Register lookups and resources without extracting content from the builder's bundle. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final void registerBundleMetadata(String bundleName, ResourceBundle bundle, Function<String, Optional<Module>> findModule, Locale locale, boolean jdkBundle) {
         /*
          * Class-based bundle lookup happens on every query, but we don't need to register the
          * constructor for a property resource bundle since the class lookup will fail.
@@ -304,7 +311,6 @@ public class LocalizationSupport {
                 }
             }
         }
-        onBundlePrepared(bundle);
     }
 
     private static String packageName(String bundleName) {

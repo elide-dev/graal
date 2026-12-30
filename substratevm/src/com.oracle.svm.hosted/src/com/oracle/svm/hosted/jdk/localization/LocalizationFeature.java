@@ -388,8 +388,9 @@ public class LocalizationFeature implements InternalFeature {
          * Static @Stable fields initialized in static initializers of build-time initialized
          * classes.
          */
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("sun.util.locale.BaseLocale", "constantBaseLocales"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.lang.CharacterDataLatin1", "sharpsMap"));
+        GuestAccess guest = GuestAccess.get();
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("sun.util.locale.BaseLocale"), "constantBaseLocales"));
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("java.lang.CharacterDataLatin1"), "sharpsMap"));
 
         if (FutureDefaultsOptions.resourceBundlesInitializedAtRunTime()) {
             a.registerReachabilityHandler(callbackAccess -> {
@@ -757,20 +758,22 @@ public class LocalizationFeature implements InternalFeature {
          * down to the root.
          */
         for (ResourceBundle cur = bundle; cur != null; cur = SharedSecrets.getJavaUtilResourceBundleAccess().getParent(cur)) {
-            /* Register all bundles with their corresponding locales */
-            support.prepareBundle(bundleName, cur, this.imageClassLoader::findModule, cur.getLocale(), jdkBundle);
-            if (!jdkBundle) {
-                prepareAdditionalBundle(cur.getClass(), support.control.toBundleName(bundleName, cur.getLocale()), false);
-            }
+            prepareBundleForLocale(bundleName, cur, cur.getLocale(), jdkBundle);
         }
+        // The requested locale can be more specific than the actual bundle locale.
+        prepareBundleForLocale(bundleName, bundle, locale, jdkBundle);
+    }
 
-        /*
-         * Finally, register the requested bundle with requested locale (Requested might be more
-         * specific than the actual bundle locale
-         */
-        support.prepareBundle(bundleName, bundle, this.imageClassLoader::findModule, locale, jdkBundle);
-        if (!jdkBundle) {
-            prepareAdditionalBundle(bundle.getClass(), support.control.toBundleName(bundleName, locale), false);
+    private void prepareBundleForLocale(String bundleName, ResourceBundle bundle, Locale locale, boolean jdkBundle) {
+        if (GuestAccess.get().isFullyIsolated()) {
+            // Only the guest has the original JDK bundle fields. It extracts locale data in
+            // prepareLocaleData and the other class-based bundles in prepareAdditionalBundle.
+            support.registerBundleMetadata(bundleName, bundle, imageClassLoader::findModule, locale, jdkBundle);
+            if (!jdkBundle) {
+                prepareAdditionalBundle(bundle.getClass(), support.control.toBundleName(bundleName, locale), false);
+            }
+        } else {
+            support.prepareBundle(bundleName, bundle, imageClassLoader::findModule, locale, jdkBundle);
         }
     }
 
