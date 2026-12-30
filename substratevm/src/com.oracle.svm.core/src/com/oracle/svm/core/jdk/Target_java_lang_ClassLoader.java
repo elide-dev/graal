@@ -24,6 +24,10 @@
  */
 package com.oracle.svm.core.jdk;
 
+import jdk.vm.ci.meta.JavaConstant;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.GuestAccess;
 import java.io.File;
 import java.lang.ref.WeakReference;
 import java.net.URL;
@@ -59,7 +63,6 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.util.Digest;
-import jdk.internal.loader.ClassLoaderValue;
 import jdk.internal.loader.NativeLibrary;
 
 /**
@@ -91,10 +94,10 @@ public final class Target_java_lang_ClassLoader {
     @Alias @RecomputeFieldValue(kind = Kind.Reset)//
     private ArrayList<Class<?>> classes;
 
-    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = ParallelLockMapComputer.class, isFinal = true)// GR-62338
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.jdk.ParallelLockMapComputer", isFinal = true)// GR-62338
     public ConcurrentHashMap<String, Object> parallelLockMap;
 
-    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = AssertionLockComputer.class, isFinal = true) // GR-62338
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.jdk.AssertionLockComputer", isFinal = true) // GR-62338
     private Object assertionLock;
 
     @Alias @RecomputeFieldValue(kind = Kind.Reset)//
@@ -265,13 +268,6 @@ public final class Target_java_lang_ClassLoader {
         return ClassRegistries.findLoadedClass(className, SubstrateUtil.cast(this, ClassLoader.class));
     }
 
-    /**
-     * Most {@link ClassLoaderValue}s are reset. For the list of preserved transformers see
-     * {@link ClassLoaderValueMapFieldValueTransformer}.
-     */
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ClassLoaderValueMapFieldValueTransformer.class)//
-    volatile ConcurrentHashMap<?, ?> classLoaderValueMap;
-
     /// The packages defined in this class loader. A package is defined in this class
     /// loader when a class in the package is loaded by this class loader.
     ///
@@ -283,24 +279,6 @@ public final class Target_java_lang_ClassLoader {
 
     @Alias
     native Target_java_lang_NamedPackage getNamedPackage(String pn, Module m);
-
-    /**
-     * This substitution is a temporary workaround for GR-33896 until GR-36494 is merged.
-     */
-    @Substitute //
-    @SuppressWarnings({"unused"}) //
-    ConcurrentHashMap<?, ?> createOrGetClassLoaderValueMap() {
-        ConcurrentHashMap<?, ?> result = classLoaderValueMap;
-        if (result == null) {
-            synchronized (this) {
-                result = classLoaderValueMap;
-                if (result == null) {
-                    classLoaderValueMap = result = new ConcurrentHashMap<>();
-                }
-            }
-        }
-        return result;
-    }
 
     @Alias
     native Stream<Package> packages();
@@ -488,22 +466,22 @@ final class Target_java_lang_AssertionStatusDirectives {
 final class Target_java_lang_NamedPackage {
 }
 
-final class ParallelLockMapComputer implements FieldValueTransformer {
+final class ParallelLockMapComputer implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
         // ClassLoader.getClassLoadingLock uses the loader monitor when parallelLockMap is null.
         // A non-null map enables per-name locks, even when it starts empty.
-        return RuntimeClassLoading.isSupported() && originalValue != null ? new ConcurrentHashMap<>() : null;
+        return RuntimeClassLoading.isSupported() && !originalValue.isNull() ? JVMCIReflectionUtil.newInstance(GuestAccess.get().lookupType(ConcurrentHashMap.class)) : JavaConstant.NULL_POINTER;
     }
 }
 
-final class AssertionLockComputer implements FieldValueTransformer {
+final class AssertionLockComputer implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
         assert receiver != null;
         // Recreate the JDK's separate assertion monitor for parallel-capable loaders
         // when runtime class loading is enabled. Otherwise use the loader monitor.
-        return RuntimeClassLoading.isSupported() && originalValue != receiver ? new Object() : receiver;
+        return RuntimeClassLoading.isSupported() && !originalValue.equals(receiver) ? JVMCIReflectionUtil.newInstance(GuestAccess.get().elements.java_lang_Object) : receiver;
     }
 }
 

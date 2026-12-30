@@ -39,6 +39,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.SubstrateOptions;
@@ -1084,9 +1085,14 @@ public abstract class VMThreads {
         private static final FastThreadLocalInt actionTL = FastThreadLocalFactory.createInt("ActionOnTransitionToJavaSupport.actionTL");
 
         /** The thread does not need to take any action. */
-        private static final int NO_ACTION = 0;
+        static final int NO_ACTION = 0;
         /** Code synchronization should be performed due to newly installed code. */
         private static final int SYNCHRONIZE_CODE = NO_ACTION + 1;
+
+        /** Returns the key for the thread transition snippets on targets that use it. */
+        static FastThreadLocalInt transitionActionThreadLocal() {
+            return Platform.includedIn(Platform.AARCH64.class) ? actionTL : null;
+        }
 
         /**
          * Checks whether an action is pending for the current thread.
@@ -1157,6 +1163,7 @@ class ThreadLookupFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild() && !ImageSingletons.contains(VMThreads.ThreadLookup.class)) {
             ImageSingletons.add(VMThreads.ThreadLookup.class, new VMThreads.ThreadLookup());
+            GuestImageSingletonSupport.installRuntimeInstance(VMThreads.ThreadLookup.class, VMThreads.ThreadLookup.class);
         }
     }
 }

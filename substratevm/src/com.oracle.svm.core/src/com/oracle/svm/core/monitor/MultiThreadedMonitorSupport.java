@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2016, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.monitor;
 
-import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.EXTREMELY_SLOW_PATH_PROBABILITY;
-import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.FAST_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
@@ -41,16 +39,22 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.impl.BarrieredAccess;
 
+import com.oracle.svm.core.jfr.HasJfrSupport;
+import com.oracle.svm.core.jfr.JfrThreadRepository;
+import com.oracle.svm.core.jfr.events.JavaMonitorEnterEvent;
+import com.oracle.svm.core.jfr.events.JavaMonitorWaitEvent;
+import com.oracle.svm.core.jfr.traceid.JfrEpoch;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.core.monitor.JavaMonitor;
+import com.oracle.svm.guest.staging.core.monitor.JavaMonitorQueuedSynchronizer.JavaMonitorConditionObject;
+import com.oracle.svm.guest.staging.core.monitor.MonitorRuntimeCalls;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.WeakIdentityHashMap;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.jfr.JfrTicks;
 import com.oracle.svm.core.jfr.events.JavaMonitorInflateEvent;
-import com.oracle.svm.core.monitor.JavaMonitorQueuedSynchronizer.JavaMonitorConditionObject;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
@@ -63,11 +67,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
-import jdk.graal.compiler.nodes.PiNode;
-import jdk.graal.compiler.nodes.SnippetAnchorNode;
-import jdk.graal.compiler.replacements.ReplacementsUtil;
 import jdk.internal.misc.Unsafe;
 
 /**
@@ -98,7 +98,7 @@ import jdk.internal.misc.Unsafe;
  *
  * Classes that might be synchronized by the code accessing the additional monitor map must never
  * use the additional monitor map themselves, otherwise recursive map manipulation can corrupt the
- * map. {@link #FORCE_MONITOR_SLOT_TYPES} contains all classes that must have a monitor slot
+ * map. {@link #forceMonitorSlotTypes()} contains all classes that must have a monitor slot
  * themselves for such correctness reasons.
  *
  * {@link Condition} objects are used to implement {@link #wait()} and {@link #notify()}. When an
@@ -106,7 +106,7 @@ import jdk.internal.misc.Unsafe;
  * {@link JavaMonitorConditionObject} field.
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
-public class MultiThreadedMonitorSupport extends MonitorSupport {
+public class MultiThreadedMonitorSupport extends MonitorSupport implements MonitorRuntimeCalls.Support {
 
     private static final Unsafe UNSAFE = Unsafe.getUnsafe();
 
@@ -118,9 +118,7 @@ public class MultiThreadedMonitorSupport extends MonitorSupport {
      * boolean value specifies if the monitor slot is also needed for subtypes.
      */
     @Platforms(Platform.HOSTED_ONLY.class)//
-    public static final Map<Class<?>, Boolean> FORCE_MONITOR_SLOT_TYPES;
-
-    static {
+    public static Map<Class<?>, Boolean> forceMonitorSlotTypes() {
         try {
             HashMap<Class<?>, Boolean> monitorTypes = new HashMap<>();
             /*
@@ -183,7 +181,7 @@ public class MultiThreadedMonitorSupport extends MonitorSupport {
              */
             monitorTypes.put(Thread.class, true);
 
-            FORCE_MONITOR_SLOT_TYPES = Collections.unmodifiableMap(monitorTypes);
+            return Collections.unmodifiableMap(monitorTypes);
         } catch (ClassNotFoundException e) {
             throw VMError.shouldNotReachHere("Error building the list of types that always need a monitor slot.", e);
         }
@@ -210,38 +208,49 @@ public class MultiThreadedMonitorSupport extends MonitorSupport {
     }
 
     @Override
+    @AlwaysInline("Fold the JFR check into the monitor code.")
+    public final boolean hasJfrSupport() {
+        return HasJfrSupport.get();
+    }
+
+    @Override
+    public final long elapsedTicks() {
+        return JfrTicks.elapsedTicks();
+    }
+
+    @Override
+    public final long getVThreadEpochId(Thread thread) {
+        return JfrThreadRepository.getVThreadEpochId(thread);
+    }
+
+    @Override
+    public final long noEpochId() {
+        return JfrEpoch.NO_EPOCH_ID;
+    }
+
+    @Override
+    @AlwaysInline("Keep the JFR event stack unchanged.")
+    public final void emitMonitorEnter(Object obj, long previousOwnerTid, String previousOwnerVThreadName, long previousOwnerVThreadEpochId, long startTicks) {
+        JavaMonitorEnterEvent.emit(obj, previousOwnerTid, previousOwnerVThreadName, previousOwnerVThreadEpochId, startTicks);
+    }
+
+    @Override
+    @AlwaysInline("Keep the JFR event stack unchanged.")
+    public final void emitMonitorWait(long startTicks, Object obj, long notifierTid, String notifierVThreadName, long notifierVThreadEpochId, long timeout, boolean timedOut) {
+        JavaMonitorWaitEvent.emit(startTicks, obj, notifierTid, notifierVThreadName, notifierVThreadEpochId, timeout, timedOut);
+    }
+
+    @Override
     public void ensureInitialized(Object obj) {
         JavaMonitor monitor = getOrCreateMonitor(obj, MonitorInflationCause.VM_INTERNAL);
         monitor.getOrCreateCondition(true);
     }
 
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @Uninterruptible(reason = "Avoid stack overflow error before yellow zone has been activated")
-    private static void slowPathMonitorEnter(Object obj) {
-        try {
-            singleton().monitorEnter(obj, MonitorInflationCause.MONITOR_ENTER);
-
-        } catch (OutOfMemoryError ex) {
-            /*
-             * Exposing OutOfMemoryError to application. Note that since the foreign call from
-             * snippets to this method does not have an exception edge, it is possible this throw
-             * will miss the proper exception handler.
-             */
-            throw ex;
-        } catch (Throwable ex) {
-            /*
-             * The foreign call from snippets to this method does not have an exception edge. So we
-             * could miss an exception handler if we unwind an exception from this method.
-             *
-             * The only exception that the monitorenter bytecode is specified to throw is a
-             * NullPointerException, and the null check already happens beforehand. So any exception
-             * would be surprising to users anyway.
-             *
-             * Finally, it would not be clear whether the monitor is locked or unlocked in case of
-             * an exception.
-             */
-            throw VMError.shouldNotReachHere("Unexpected exception in MonitorSupport.monitorEnter", ex);
-        }
+    @Override
+    @AlwaysInline("Keep the monitorenter slow path free of extra frames before enabling the yellow zone.")
+    @Uninterruptible(reason = "Avoid stack overflow error before yellow zone has been activated", callerMustBe = true)
+    public final void enterFromBytecode(Object obj) {
+        monitorEnter(obj, MonitorInflationCause.MONITOR_ENTER);
     }
 
     @Override
@@ -264,83 +273,14 @@ public class MultiThreadedMonitorSupport extends MonitorSupport {
     }
 
     protected void monitorEnterImpl(Object obj, MonitorInflationCause cause) {
-        if (probability(SLOW_PATH_PROBABILITY, !tryInflatedMonitorEnter(obj, getMonitorOffset(obj)))) {
+        if (probability(SLOW_PATH_PROBABILITY, !MonitorFastPath.tryInflatedMonitorEnter(obj, getMonitorOffset(obj)))) {
             JavaMonitor lockObject = getOrCreateMonitor(obj, cause);
             lockObject.monitorEnter(obj);
         }
     }
 
-    @AlwaysInline("monitor fast path")
-    static boolean tryInflatedMonitorEnter(Object obj, int monitorOffset) {
-        if (probability(FAST_PATH_PROBABILITY, monitorOffset != 0)) {
-            Object existingMonitor = BarrieredAccess.readObject(obj, monitorOffset);
-            return tryFastMonitorEnter(existingMonitor);
-        }
-        return false;
-    }
-
-    @AlwaysInline("monitor fast path")
-    protected static boolean tryFastMonitorEnter(Object existingMonitor) {
-        if (probability(FAST_PATH_PROBABILITY, existingMonitor != null)) {
-            if (probability(EXTREMELY_SLOW_PATH_PROBABILITY, !VMOperationControl.isOkayToBlock())) {
-                return false; // fail on slow-path
-            }
-
-            if (GraalDirectives.inIntrinsic()) {
-                ReplacementsUtil.dynamicAssert(existingMonitor instanceof JavaMonitor, "expecting inflated monitor");
-            } else {
-                assert existingMonitor instanceof JavaMonitor;
-            }
-
-            JavaMonitor inflatedMonitor = (JavaMonitor) PiNode.piCast(existingMonitor, JavaMonitor.class, false, true, SnippetAnchorNode.anchor());
-            return inflatedMonitor.tryFastMonitorEnter();
-        }
-        return false;
-    }
-
-    @AlwaysInline("monitor fast path")
-    public static int tryFastBalancedMonitorExit(Object existingMonitor) {
-        /*
-         * Because Graal enforces structured locking, and we do not support deflation, if we reach
-         * here, we must always have an inflated monitor.
-         */
-        ReplacementsUtil.dynamicAssert(existingMonitor instanceof JavaMonitor, "expecting inflated monitor");
-
-        JavaMonitor inflatedMonitor = (JavaMonitor) PiNode.piCast(existingMonitor, JavaMonitor.class, false, true, SnippetAnchorNode.anchor());
-        return inflatedMonitor.tryFastBalancedMonitorExit();
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @Uninterruptible(reason = "Avoid stack overflow error before yellow zone has been activated", calleeMustBe = false)
-    private static void slowPathMonitorExit(Object obj, int status) {
-        StackOverflowCheck.singleton().makeYellowZoneAvailable();
-        try {
-            ((MultiThreadedMonitorSupport) singleton()).slowPathMonitorExit0(obj, status);
-
-        } catch (OutOfMemoryError ex) {
-            /*
-             * Exposing OutOfMemoryError to application. Note that since the foreign call from
-             * snippets to this method does not have an exception edge, it is possible this throw
-             * will miss the proper exception handler.
-             */
-            throw ex;
-        } catch (Throwable ex) {
-            /*
-             * The foreign call from snippets to this method does not have an exception edge. So we
-             * could miss an exception handler if we unwind an exception from this method.
-             *
-             * Graal enforces structured locking and unlocking. This is a restriction compared to
-             * the Java Virtual Machine Specification, but it ensures that we never need to throw an
-             * IllegalMonitorStateException.
-             */
-            throw VMError.shouldNotReachHere("Unexpected exception in MonitorSupport.monitorExit", ex);
-
-        } finally {
-            StackOverflowCheck.singleton().protectYellowZone();
-        }
-    }
-
-    private void slowPathMonitorExit0(Object obj, int status) {
+    @Override
+    public final void exitAfterFastPath(Object obj, int status) {
         if (status == JavaMonitor.FastMonitorExitStatus.MUST_SIGNAL_SUCCESSOR) {
             Object existingMonitor = BarrieredAccess.readObject(obj, getMonitorOffset(obj));
             ((JavaMonitor) existingMonitor).signalReleaseSuccessor();

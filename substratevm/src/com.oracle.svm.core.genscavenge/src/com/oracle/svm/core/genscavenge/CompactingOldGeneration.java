@@ -35,6 +35,8 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
@@ -164,7 +166,7 @@ final class CompactingOldGeneration extends OldGeneration {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
-    public Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace) {
+    public Object promoteAlignedObject(Object original, AlignedHeader originalChunk, Space originalSpace) {
         assert !GCImpl.getGCImpl().mustSweep(originalChunk, originalSpace);
         if (!GCImpl.getGCImpl().isCompleteCollection()) {
             assert originalSpace.isFromSpace();
@@ -193,7 +195,7 @@ final class CompactingOldGeneration extends OldGeneration {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     @Override
-    protected Object promoteUnalignedObject(Object original, UnalignedHeapChunk.UnalignedHeader originalChunk, Space originalSpace) {
+    protected Object promoteUnalignedObject(Object original, UnalignedHeader originalChunk, Space originalSpace) {
         if (!GCImpl.getGCImpl().isCompleteCollection()) {
             assert originalSpace.isFromSpace();
             ObjectPromoter.promoteUnalignedHeapChunk(originalChunk, originalSpace, space);
@@ -206,7 +208,7 @@ final class CompactingOldGeneration extends OldGeneration {
 
     @Override
     @Uninterruptible(reason = CORE_GC_CODE)
-    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeapChunk.AlignedHeader chunk, Space originalSpace) {
+    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeader chunk, Space originalSpace) {
         assert !GCImpl.getGCImpl().isCompleteCollection() : "full collection must have already tenured all chunks";
         assert originalSpace != space && originalSpace.isFromSpace();
         ObjectPromoter.promoteAlignedChunkWithPinnedObjectsBeforeSweeping(chunk, originalSpace, space);
@@ -263,7 +265,7 @@ final class CompactingOldGeneration extends OldGeneration {
     private void fixupReferencesBeforeCompaction(ChunkReleaser chunkReleaser, Timers timers) {
         Timer oldFixupAlignedChunksTimer = timers.oldFixupAlignedChunks.start();
         try {
-            AlignedHeapChunk.AlignedHeader aChunk = space.getFirstAlignedHeapChunk();
+            AlignedHeader aChunk = space.getFirstAlignedHeapChunk();
             while (aChunk.isNonNull()) {
                 ObjectMoveInfo.walkObjectsForFixup(aChunk, space, fixupVisitor);
                 aChunk = HeapChunk.getNext(aChunk);
@@ -357,9 +359,9 @@ final class CompactingOldGeneration extends OldGeneration {
 
     @Uninterruptible(reason = CORE_GC_CODE)
     private void fixupUnalignedChunkReferences(ChunkReleaser chunkReleaser) {
-        UnalignedHeapChunk.UnalignedHeader uChunk = space.getFirstUnalignedHeapChunk();
+        UnalignedHeader uChunk = space.getFirstUnalignedHeapChunk();
         while (uChunk.isNonNull()) {
-            UnalignedHeapChunk.UnalignedHeader next = HeapChunk.getNext(uChunk);
+            UnalignedHeader next = HeapChunk.getNext(uChunk);
             Pointer objPointer = UnalignedHeapChunk.getObjectStart(uChunk);
             Object obj = objPointer.toObjectNonNull();
             if (ObjectHeaderImpl.isMarked(obj)) {
@@ -385,7 +387,7 @@ final class CompactingOldGeneration extends OldGeneration {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private void compact(Timers timers) {
-        AlignedHeapChunk.AlignedHeader chunk = space.getFirstAlignedHeapChunk();
+        AlignedHeader chunk = space.getFirstAlignedHeapChunk();
         while (chunk.isNonNull()) {
             if (GCImpl.getGCImpl().mustSweep(chunk, space)) {
                 ObjectMoveInfo.visit(chunk, sweepingVisitor);
@@ -423,9 +425,9 @@ final class CompactingOldGeneration extends OldGeneration {
      */
     @Override
     void releaseSpaces(ChunkReleaser chunkReleaser) {
-        AlignedHeapChunk.AlignedHeader aChunk = space.getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = space.getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
-            AlignedHeapChunk.AlignedHeader next = HeapChunk.getNext(aChunk);
+            AlignedHeader next = HeapChunk.getNext(aChunk);
             if (AlignedHeapChunk.isEmpty(aChunk)) {
                 space.extractAlignedHeapChunk(aChunk);
                 chunkReleaser.add(aChunk);

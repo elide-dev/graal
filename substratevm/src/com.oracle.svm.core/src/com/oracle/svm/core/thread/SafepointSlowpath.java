@@ -26,22 +26,20 @@ package com.oracle.svm.core.thread;
 
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
 
+import com.oracle.svm.guest.staging.snippets.SafepointRuntimeCalls;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
-import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.core.graal.snippets.SafepointSnippets;
 import com.oracle.svm.core.nodes.CFunctionEpilogueNode;
 import com.oracle.svm.core.nodes.CFunctionPrologueNode;
 import com.oracle.svm.core.nodes.SafepointCheckNode;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
@@ -64,27 +62,39 @@ import com.oracle.svm.shared.util.VMError;
  * callback is executed if the timer has expired.
  */
 public class SafepointSlowpath {
-    /*
-     * For all safepoint-related foreign calls, we must assume that they kill the TLAB locations
-     * because those might be modified by a GC. We ignore all other writes as those need to use
-     * volatile semantics anyway (to prevent normal race conditions). For performance reasons, we
-     * need to assume that recurring callbacks don't do any writes that interfere in a problematic
-     * way with the read elimination that is done for the application (otherwise, we would have to
-     * kill all memory locations at every safepoint).
-     *
-     * NOTE: all locations that are killed by safepoint slowpath calls must also be killed by most
-     * other foreign calls because the call target may contain a safepoint.
-     */
-    public static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV = SnippetRuntime.findForeignCall(SafepointSlowpath.class,
-                    "enterSlowPathSafepointCheckCalleeSavedCCONV", NO_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT = SnippetRuntime.findForeignCall(SafepointSlowpath.class,
-                    "enterSlowPathSafepointCheckObject", NO_SIDE_EFFECT);
-    static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV = SnippetRuntime.findForeignCall(SafepointSlowpath.class,
-                    "enterSlowPathSafepointCheckRegularCCONV", NO_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS = SnippetRuntime.findForeignCall(SafepointSlowpath.class,
-                    "enterSlowPathTransitionFromNativeToNewStatus", NO_SIDE_EFFECT);
-    static final SubstrateForeignCallDescriptor SLOW_PATH_RUN_PENDING_ACTIONS = SnippetRuntime.findForeignCall(SafepointSlowpath.class,
-                    "enterSlowPathRunPendingActions", NO_SIDE_EFFECT);
+    /** Keep builder descriptors out of the initializer that creates guest thread locals. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static final class ForeignCalls {
+        /*
+         * For all safepoint-related foreign calls, we must assume that they kill the TLAB locations
+         * because those might be modified by a GC. We ignore all other writes as those need to use
+         * volatile semantics anyway (to prevent normal race conditions). For performance reasons, we
+         * need to assume that recurring callbacks don't do any writes that interfere in a problematic
+         * way with the read elimination that is done for the application (otherwise, we would have to
+         * kill all memory locations at every safepoint).
+         *
+         * NOTE: all locations that are killed by safepoint slowpath calls must also be killed by most
+         * other foreign calls because the call target may contain a safepoint.
+         */
+        public static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV = SnippetRuntime.findForeignCall(SafepointRuntimeCalls.class,
+                        "enterSlowPathSafepointCheckCalleeSavedCCONV", NO_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT = SnippetRuntime.findForeignCall(SafepointRuntimeCalls.class,
+                        "enterSlowPathSafepointCheckObject", NO_SIDE_EFFECT);
+        static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV = SnippetRuntime.findForeignCall(SafepointRuntimeCalls.class,
+                        "enterSlowPathSafepointCheckRegularCCONV", NO_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS = SnippetRuntime.findForeignCall(SafepointRuntimeCalls.class,
+                        "enterSlowPathTransitionFromNativeToNewStatus", NO_SIDE_EFFECT);
+        static final SubstrateForeignCallDescriptor SLOW_PATH_RUN_PENDING_ACTIONS = SnippetRuntime.findForeignCall(SafepointRuntimeCalls.class,
+                        "enterSlowPathRunPendingActions", NO_SIDE_EFFECT);
+
+        public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{
+                        ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV,
+                        ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT,
+                        ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV,
+                        ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS,
+                        SLOW_PATH_RUN_PENDING_ACTIONS,
+        };
+    }
 
     /**
      * The stack pointer and return address of the compiled frame whose safepoint check is being
@@ -94,60 +104,9 @@ public class SafepointSlowpath {
     private static final FastThreadLocalWord<Pointer> pollingFrameSP = FastThreadLocalFactory.createWord("SafepointSlowpath.pollingFrameSP");
     private static final FastThreadLocalWord<CodePointer> pollingFrameIP = FastThreadLocalFactory.createWord("SafepointSlowpath.pollingFrameIP");
 
-    public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{
-                    ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV,
-                    ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT,
-                    ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV,
-                    ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS,
-                    SLOW_PATH_RUN_PENDING_ACTIONS,
-    };
-
-    /**
-     * Runs any {@link ActionOnTransitionToJavaSupport pending transition actions}.
-     * <p>
-     * This method cannot use the {@link StubCallingConvention} with callee saved registers: the
-     * reference map of the C call and this slow-path call must be the same. This is only guaranteed
-     * when both the C call and the call to this slow path do not use callee saved registers.
-     * Otherwise, the reference map validation will fail at build-time.
-     */
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = "Must not contain safepoint checks.")
-    private static void enterSlowPathRunPendingActions() {
-        VMError.guarantee(StatusSupport.isStatusJava(), "must be already back in Java mode");
-        assert ActionOnTransitionToJavaSupport.isActionPending() : "must not be called otherwise";
-        ActionOnTransitionToJavaSupport.runPendingActions();
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    @Uninterruptible(reason = "Must not contain safepoint checks")
-    @NeverInline("Reads the frame of its caller, the compiled code that polled.")
-    private static void enterSlowPathSafepointCheckCalleeSavedCCONV() throws Throwable {
-        slowPathSafepointCheck(KnownIntrinsics.readCallerStackPointer(), KnownIntrinsics.readReturnAddress());
-    }
-
-    @ExplicitCallingConvention(SubstrateCallingConventionKind.ForwardReturnValue)
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    @Uninterruptible(reason = "Must not contain safepoint checks")
-    @NeverInline("Reads the frame of its caller, the compiled code that polled.")
-    private static Object enterSlowPathSafepointCheckObject(Object result) throws Throwable {
-        slowPathSafepointCheck(KnownIntrinsics.readCallerStackPointer(), KnownIntrinsics.readReturnAddress());
-        return result;
-    }
-
-    /**
-     * See {@link #enterSlowPathRunPendingActions} for more details on why this can't use the stub
-     * calling convention.
-     */
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @Uninterruptible(reason = "Must not contain safepoint checks")
-    @NeverInline("Reads the frame of its caller, the compiled code that polled.")
-    private static void enterSlowPathSafepointCheckRegularCCONV() throws Throwable {
-        slowPathSafepointCheck(KnownIntrinsics.readCallerStackPointer(), KnownIntrinsics.readReturnAddress());
-    }
-
     @AlwaysInline("Always inline into foreign call stub")
     @Uninterruptible(reason = "Must not contain safepoint checks", mayBeInlined = true)
-    private static void slowPathSafepointCheck(Pointer callerSP, CodePointer callerIP) throws Throwable {
+    public static void slowPathSafepointCheck(Pointer callerSP, CodePointer callerIP) throws Throwable {
         ContinuationShadowStack.checkReserveCanary();
         if (VMThreads.SafepointBehavior.ignoresSafepoints()) {
             /* Safepoints are explicitly disabled for this thread. */
@@ -183,13 +142,8 @@ public class SafepointSlowpath {
         return pollingFrameIP.get();
     }
 
-    /**
-     * See {@link #enterSlowPathRunPendingActions} for more details on why this can't use the stub
-     * calling convention.
-     */
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
     @Uninterruptible(reason = "Must not contain safepoint checks")
-    private static void enterSlowPathTransitionFromNativeToNewStatus(int newStatus, boolean popFrameAnchor) throws Throwable {
+    public static void enterSlowPathTransitionFromNativeToNewStatus(int newStatus, boolean popFrameAnchor) throws Throwable {
         VMError.guarantee(StatusSupport.isStatusNativeOrSafepoint(), "Must either be at a safepoint or in native mode");
         VMError.guarantee(!VMThreads.SafepointBehavior.ignoresSafepoints(),
                         "The safepoint handling doesn't change the status of threads that ignore safepoints. So, the fast path transition must succeed and this slow path must not be called");

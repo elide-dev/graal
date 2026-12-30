@@ -26,13 +26,13 @@ package com.oracle.svm.core.genscavenge;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
-import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
@@ -78,15 +78,35 @@ public final class HeapParameters {
         SubstrateGCOptions.validateMaxMetaspaceSize(alignedChunkSize, HeapImpl.getNullRegionSize());
     }
 
+    /**
+     * Build-time choices used when constructing the collector in either VM. Layout queries are
+     * deferred until the builder has processed the native type information.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public interface Configuration {
+        int maxSurvivorSpaces();
+
+        boolean useCompactingOldGen();
+
+        boolean trackReferenceDemographics();
+
+        boolean hasShift();
+
+        int maxInstanceSize();
+
+        int imageHeapAlignment();
+
+        int imageHeapOffsetInAddressSpace();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static Configuration configuration() {
+        return ImageSingletons.lookup(Configuration.class);
+    }
+
     @Fold
     public static int getMaxSurvivorSpaces() {
-        if (SubstrateOptions.useEpsilonGC() || !SerialGCOptions.useRememberedSet()) {
-            return 0;
-        }
-
-        Integer value = SerialGCOptions.ConcealedOptions.MaxSurvivorSpaces.getValue();
-        UserError.guarantee(value == null || value >= 0, "%s value must be greater than or equal to 0", SerialGCOptions.ConcealedOptions.MaxSurvivorSpaces.getName());
-        return (value != null) ? value : AbstractCollectionPolicy.MAX_TENURING_THRESHOLD;
+        return configuration().maxSurvivorSpaces();
     }
 
     /*

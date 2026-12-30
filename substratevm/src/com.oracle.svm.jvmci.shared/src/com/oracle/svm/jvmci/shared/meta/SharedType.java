@@ -46,6 +46,18 @@ public interface SharedType extends ResolvedJavaType {
      */
     JavaKind getStorageKind();
 
+    /** The target layout written to the hub when the universe is built. */
+    int getLayoutEncoding();
+
+    /** Whether the closed-world analysis allows allocation of this type. */
+    boolean isInstantiated();
+
+    /**
+     * Loader used to qualify symbols and debug entries. During image generation this is the
+     * builder's representative for the defining loader in the application VM.
+     */
+    ClassLoader getNamingLoader();
+
     int getTypeID();
 
     /**

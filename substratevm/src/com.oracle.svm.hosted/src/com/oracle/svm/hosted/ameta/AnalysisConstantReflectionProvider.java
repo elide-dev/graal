@@ -45,13 +45,13 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.classinitialization.TypeReachedProvider;
 import com.oracle.svm.core.graal.meta.SharedConstantReflectionProvider;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.classinitialization.SimulateClassInitializerSupport;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.vm.ci.code.CodeUtil;
 import jdk.vm.ci.meta.Constant;
@@ -127,16 +127,17 @@ public class AnalysisConstantReflectionProvider extends SharedConstantReflection
             return imageHeapConstant.getIdentityHashCode();
         }
 
-        Object hostedObject = Objects.requireNonNull(universe.getSnippetReflection().asObject(Object.class, constant));
-        if (hostedObject instanceof DynamicHub hub) {
+        JavaConstant hostedObject = Objects.requireNonNull(imageHeapConstant.getHostedObject());
+        var reflection = GuestAccess.get().getProviders().getConstantReflection();
+        ResolvedJavaType representedType = asJavaType(imageHeapConstant);
+        if (representedType != null) {
             /*
-             * We need to use the identity hash code of the original java.lang.Class object and not
-             * of the DynamicHub, so that hash maps that are filled during image generation and use
-             * Class keys still work at run time.
+             * Preserve the hash of the original Class mirror for maps that use Class keys. The hub
+             * is a different object, even when the builder and the guest share a heap.
              */
-            hostedObject = hub.getHostedJavaClass();
+            hostedObject = reflection.asJavaClass(OriginalClassProvider.getOriginalType(representedType));
         }
-        return System.identityHashCode(hostedObject);
+        return reflection.identityHashCode(hostedObject);
     }
 
     @Override

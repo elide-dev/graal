@@ -353,7 +353,7 @@ public abstract class AbstractEspressoResolvedInstanceType extends EspressoResol
 
     @Override
     public AssumptionResult<ResolvedJavaMethod> findUniqueConcreteMethod(ResolvedJavaMethod method) {
-        EspressoResolvedJavaMethod espressoMethod = (EspressoResolvedJavaMethod) method;
+        AbstractEspressoResolvedJavaMethod espressoMethod = (AbstractEspressoResolvedJavaMethod) method;
         AbstractEspressoResolvedInstanceType declaredHolder = espressoMethod.getDeclaringClass();
         if (!declaredHolder.isAssignableFrom(this) || this.equals(declaredHolder) || !isLinked() || isInterface()) {
             if (espressoMethod.canBeStaticallyBound()) {

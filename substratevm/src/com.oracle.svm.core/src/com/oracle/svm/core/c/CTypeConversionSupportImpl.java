@@ -25,6 +25,7 @@
 package com.oracle.svm.core.c;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -40,7 +41,6 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.handles.PrimitiveArrayView;
 import com.oracle.svm.core.jdk.DirectByteBufferUtil;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
@@ -192,7 +192,7 @@ class CTypeConversionSupportImpl implements CTypeConversionSupport {
     @Override
     public ByteBuffer asByteBuffer(PointerBase address, int size) {
         ByteBuffer byteBuffer = DirectByteBufferUtil.allocate(address.rawValue(), size);
-        return byteBuffer.order(SubstrateTarget.getArchitecture().getByteOrder());
+        return byteBuffer.order(ByteOrder.nativeOrder());
     }
 }
 

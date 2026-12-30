@@ -74,6 +74,10 @@ File java/util/Timer.java:
 Breakpoint 1 at 0x83c030: file hello/Hello.java, line 76.
 ```
 
+To find the generated entry stub that calls the Java launcher, use `info functions IsolateEnterStub::JavaMainWrapper_run`.
+The package name and generated suffix can vary across builds.
+In a backtrace, you may see frames from both `com.oracle.svm.guest.staging.JavaMainWrapper` and `com.oracle.svm.core.JavaMainWrapper` before your application's `main` method runs.
+
 #### Set a Breakpoint
 
 First, find the type of the method you want to set a breakpoint in, for example:

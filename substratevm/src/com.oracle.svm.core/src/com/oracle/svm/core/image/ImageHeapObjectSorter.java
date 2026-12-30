@@ -24,10 +24,10 @@
  */
 package com.oracle.svm.core.image;
 
-import com.oracle.svm.core.SubstrateOptions;
-
 import java.util.Comparator;
 import java.util.List;
+
+import com.oracle.svm.core.SubstrateOptions;
 
 /**
  * Sorter of {@link ImageHeapObject} instances after they have been assigned to heap partitions,
@@ -40,8 +40,7 @@ import java.util.List;
  * <ul>
  * <li>Large objects (see {@link #isLarge}) may be placed only at the beginning or the end of the
  * list.</li>
- * <li>{@link com.oracle.svm.guest.staging.core.hub.DynamicHub} objects (objects whose
- * {@code getObjectClass() == Class.class}) must be located at the beginning of the list, possibly
+ * <li>{@linkplain ImageHeapObject#isDynamicHub() Dynamic hubs} must be located at the beginning of the list, possibly
  * interleaved with large objects.</li>
  * </ul>
  * <p>
@@ -97,8 +96,8 @@ public abstract class ImageHeapObjectSorter {
     }
 
     protected int compareGroup(ImageHeapObject a, ImageHeapObject b) {
-        boolean aIsDynamicHub = a.getObjectClass() == Class.class;
-        boolean bIsDynamicHub = b.getObjectClass() == Class.class;
+        boolean aIsDynamicHub = a.isDynamicHub();
+        boolean bIsDynamicHub = b.isDynamicHub();
         if (aIsDynamicHub != bIsDynamicHub) {
             // Place DynamicHubs before other objects
             return aIsDynamicHub ? -1 : 1;
@@ -133,7 +132,7 @@ public abstract class ImageHeapObjectSorter {
                     }
                     continue;
                 }
-                boolean isClass = obj.getObjectClass() == Class.class;
+                boolean isClass = obj.isDynamicHub();
                 if (seenNonLargeAndNonClass && isClass) {
                     assert false : invalidOrderMessage("Class object after non-class non-large at index " + i + ".");
                     return false;

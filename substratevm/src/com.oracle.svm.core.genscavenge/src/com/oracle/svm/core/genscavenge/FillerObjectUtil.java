@@ -36,9 +36,10 @@ import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.genscavenge.compacting.CompactingAlignedChunkAccess;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatArrayNode;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatObjectNode;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.heap.FillerArray;
-import com.oracle.svm.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.config.ObjectLayout;
@@ -118,7 +119,7 @@ public class FillerObjectUtil {
         Pointer pointer = Word.objectToUntrackedPointer(object);
         UnsignedWord size = LayoutEncoding.getSizeFromObjectInlineInGC(object);
         if (inAlignedChunkWithUncommittedPages) {
-            AlignedHeapChunk.AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(object);
+            AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(object);
             CompactingAlignedChunkAccess.fillCommittedMemory(chunk, pointer.add(contentOffset), pointer.add(size), 0);
         } else {
             UnmanagedMemoryUtil.fill(pointer.add(contentOffset), size.subtract(contentOffset), (byte) 0);

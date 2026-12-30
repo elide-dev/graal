@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,6 +27,7 @@ package com.oracle.svm.core.genscavenge;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.oracle.svm.guest.staging.core.genscavenge.GenScavengeObjectHeader;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.AlignedChunk;
 import com.oracle.svm.core.image.ImageHeapLayouter.ImageHeapLayouterControl;
@@ -41,7 +42,7 @@ import jdk.graal.compiler.debug.Assertions;
  * The image heap comes in partitions. Each partition holds objects with different properties
  * (read-only/writable, primitives/objects).
  */
-final class ChunkedImageHeapPartition implements ImageHeapPartition {
+final class ChunkedImageHeapPartition implements ImageHeapPartition, GenScavengeObjectHeader.ChunkedPartition {
     private final String name;
     private final boolean writable;
     private final boolean unalignedChunks;
@@ -185,7 +186,13 @@ final class ChunkedImageHeapPartition implements ImageHeapPartition {
         return writable;
     }
 
-    boolean usesUnalignedChunks() {
+    @Override
+    public boolean needsRememberedSet() {
+        return isWritable() && HeapImpl.usesImageHeapCardMarking();
+    }
+
+    @Override
+    public boolean usesUnalignedChunks() {
         return unalignedChunks;
     }
 

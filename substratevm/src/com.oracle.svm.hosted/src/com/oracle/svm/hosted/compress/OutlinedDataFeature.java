@@ -57,6 +57,8 @@ import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 /**
  * Build-time side of {@link OutlinedData}: collects outlined blobs per role and writes every role
@@ -114,6 +116,18 @@ public final class OutlinedDataFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated() && OutlinedData.isEnabled()) {
+            /*
+             * Role files are written by the builder, but the C global that identifies this
+             * image is initialized in the guest. Both must use the same per-image identifier.
+             */
+            var type = guest.lookupType(OutlinedData.class);
+            type.initialize();
+            var id = JVMCIReflectionUtil.getUniqueDeclaredField(type, "hostedImageId");
+            guest.writeField(id, null, guest.getSnippetReflection().forObject(OutlinedData.getHostedImageId()));
+        }
+
         if (CompressedBlobOptions.OutlineResourceBlobs.getValue() || !CompressedBlobOptions.OutlinedResourcePrefix.getValue().values().isEmpty() ||
                         CompressedBlobOptions.OutlineJfrConfigurations.getValue()) {
             UserError.guarantee(OutlinedData.isEnabled() && BlobCompressor.isEnabled(), "Outlining resources or JFR configurations requires enabled outlined data and compression.");

@@ -29,21 +29,23 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.SLOW_PATH_
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.VERY_SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.shared.AlwaysInline;
-import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.thread.VMOperation;
+import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.config.ObjectLayout;
 
 /** Promotes individual objects or whole heap chunks to a target {@link Space}. */
 public class ObjectPromoter {
@@ -114,7 +116,7 @@ public class ObjectPromoter {
                  * If an object was copied to the old generation, its remembered set bit must be set
                  * and the first object table must be updated (even when copying from old to old).
                  */
-                AlignedHeapChunk.AlignedHeader copyChunk = AlignedHeapChunk.getEnclosingChunk(copy);
+                AlignedHeader copyChunk = AlignedHeapChunk.getEnclosingChunk(copy);
                 RememberedSet.get().enableRememberedSetForObject(copyChunk, copy, copySize);
             }
         }
@@ -122,7 +124,7 @@ public class ObjectPromoter {
     }
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    static void promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeapChunk.AlignedHeader chunk, Space originalSpace, Space targetSpace) {
+    static void promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeader chunk, Space originalSpace, Space targetSpace) {
         assert targetSpace != originalSpace && originalSpace.isFromSpace();
         assert GCImpl.getGCImpl().mustSweep(chunk, originalSpace);
 
@@ -134,7 +136,7 @@ public class ObjectPromoter {
 
     /** Promote an UnalignedHeapChunk by moving it to the target Space. */
     @Uninterruptible(reason = CORE_GC_CODE)
-    static void promoteUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader chunk, Space originalSpace, Space targetSpace) {
+    static void promoteUnalignedHeapChunk(UnalignedHeader chunk, Space originalSpace, Space targetSpace) {
         assert targetSpace != originalSpace && originalSpace.isFromSpace();
 
         originalSpace.extractUnalignedHeapChunk(chunk);
@@ -158,7 +160,7 @@ public class ObjectPromoter {
     private static Pointer allocateMemory(UnsignedWord objectSize, Space targetSpace) {
         Pointer result = Word.nullPointer();
         /* Fast-path: try allocating in the last chunk. */
-        AlignedHeapChunk.AlignedHeader oldChunk = targetSpace.getLastAlignedHeapChunk();
+        AlignedHeader oldChunk = targetSpace.getLastAlignedHeapChunk();
         if (oldChunk.isNonNull() && !AlignedHeapChunk.hasPinnedObjects(oldChunk)) {
             /*
              * Not copying into chunks with pinned objects to avoid future fragmentation and
@@ -175,7 +177,7 @@ public class ObjectPromoter {
 
     @Uninterruptible(reason = CORE_GC_CODE)
     private static Pointer allocateInNewChunk(UnsignedWord objectSize, Space targetSpace) {
-        AlignedHeapChunk.AlignedHeader newChunk = requestAlignedHeapChunk(targetSpace);
+        AlignedHeader newChunk = requestAlignedHeapChunk(targetSpace);
         if (newChunk.isNonNull()) {
             return AlignedHeapChunk.tryAllocateMemory(newChunk, objectSize);
         }
@@ -183,8 +185,8 @@ public class ObjectPromoter {
     }
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    private static AlignedHeapChunk.AlignedHeader requestAlignedHeapChunk(Space targetSpace) {
-        AlignedHeapChunk.AlignedHeader chunk;
+    private static AlignedHeader requestAlignedHeapChunk(Space targetSpace) {
+        AlignedHeader chunk;
         if (targetSpace.isYoungSpace()) {
             assert targetSpace.isSurvivorSpace();
             chunk = HeapImpl.getHeapImpl().getYoungGeneration().requestAlignedSurvivorChunk();

@@ -32,6 +32,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.OutlinedDataProvider;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -212,6 +213,7 @@ class LinuxOutlinedDataProviderFeature implements InternalFeature {
         // The APE linker leaves outlined ELF sections in the separate debug file. Keep JIT and deoptimization data in the image.
         if (!OutlinedData.usesSidecars() && !ImageLayerBuildingSupport.buildingImageLayer() && !CosmoLibCSupplier.isSelected() && !ImageSingletons.contains(OutlinedDataProvider.class)) {
             ImageSingletons.add(OutlinedDataProvider.class, new LinuxOutlinedDataProvider());
+            GuestImageSingletonSupport.installRuntimeInstance(LinuxOutlinedDataProvider.class, OutlinedDataProvider.class);
         }
     }
 }

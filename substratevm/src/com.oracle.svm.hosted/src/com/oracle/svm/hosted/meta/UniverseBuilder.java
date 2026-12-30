@@ -24,14 +24,8 @@
  */
 package com.oracle.svm.hosted.meta;
 
-import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.hosted.ExcludeFromReferenceMapGuestValue;
-import com.oracle.svm.hosted.ContendedGuestValue;
 import java.io.Serializable;
 import java.lang.reflect.Modifier;
-import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -49,8 +43,6 @@ import java.util.concurrent.ForkJoinTask;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageInfo;
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CEntryPointLiteral;
 import org.graalvm.nativeimage.c.function.CFunction;
 import org.graalvm.word.impl.Word;
@@ -69,32 +61,36 @@ import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.meta.BaseLayerMethod;
 import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.graal.pointsto.results.StrengthenGraphs;
-import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
-import com.oracle.svm.core.MethodRefHolder;
+import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
-import com.oracle.svm.guest.staging.c.function.CFunctionOptions;
-import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
-import com.oracle.svm.shared.config.ObjectLayout;
-import com.oracle.svm.guest.staging.core.heap.FillerArray;
-import com.oracle.svm.core.heap.FillerObject;
-import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
 import com.oracle.svm.core.heap.ReferenceMapEncoder;
-import com.oracle.svm.core.heap.SmallestPossibleObject;
-import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
-import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.guest.staging.meta.MethodRef;
-import com.oracle.svm.core.reflect.SubstrateConstructorAccessor;
-import com.oracle.svm.core.reflect.SubstrateMethodAccessor;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
+import com.oracle.svm.guest.staging.c.function.CFunctionOptions;
+import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
+import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
+import com.oracle.svm.guest.staging.core.heap.FillerArray;
+import com.oracle.svm.guest.staging.core.heap.FillerObject;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.SmallestPossibleObject;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
+import com.oracle.svm.guest.staging.meta.MethodRefHolder;
+import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateMethodAccessor;
+import com.oracle.svm.hosted.ContendedGuestValue;
 import com.oracle.svm.hosted.DeadlockWatchdog;
+import com.oracle.svm.hosted.DynamicHubSupportFeature;
+import com.oracle.svm.hosted.ExcludeFromReferenceMapGuestValue;
 import com.oracle.svm.hosted.HostedConfiguration;
 import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.OpenTypeWorldSupport;
@@ -108,11 +104,12 @@ import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupport;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.hosted.substitute.DeletedMethod;
-import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.debug.Assertions;
@@ -121,14 +118,13 @@ import jdk.graal.compiler.debug.Indent;
 import jdk.internal.vm.annotation.Contended;
 import jdk.vm.ci.meta.ConstantPool;
 import jdk.vm.ci.meta.ExceptionHandler;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
+import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 
 public class UniverseBuilder {
-    @Platforms(Platform.HOSTED_ONLY.class) //
-    private static final MethodRef[] EMPTY_VTABLE = new MethodRef[0];
-
     private final AnalysisUniverse aUniverse;
     private final AnalysisMetaAccess aMetaAccess;
     private final HostedUniverse hUniverse;
@@ -290,17 +286,13 @@ public class UniverseBuilder {
             throw VMError.shouldNotReachHere("Overwriting existing type: " + hType + " != " + existing);
         }
 
-        DynamicHub hub = hType.getHub();
-        Class<?> hostedJavaClass = hub.getHostedJavaClass();
-        AnalysisType aTypeChecked = aMetaAccess.lookupJavaType(hostedJavaClass);
-        HostedType hTypeChecked = hMetaAccess.lookupJavaType(hostedJavaClass);
-        if ((!sameObject(aType, aTypeChecked) || !sameObject(hTypeChecked, hType)) && !(aType.getWrapped() instanceof BaseLayerType)) {
-            throw VMError.shouldNotReachHere("Type mismatch when performing round-trip HostedType/AnalysisType -> DynamicHub -> java.lang.Class -> HostedType/AnalysisType: " + System.lineSeparator() +
-                            hType + " @ " + Integer.toHexString(System.identityHashCode(hType)) +
-                            " / " + aType + " @ " + Integer.toHexString(System.identityHashCode(aType)) + System.lineSeparator() +
-                            " -> " + hub + " -> " + hostedJavaClass + System.lineSeparator() +
-                            " -> " + hTypeChecked + " @ " + Integer.toHexString(System.identityHashCode(hTypeChecked)) +
-                            " / " + aTypeChecked + " @ " + Integer.toHexString(System.identityHashCode(aTypeChecked)));
+        JavaConstant hub = hType.getHubConstant();
+        if (!(aType.getWrapped() instanceof BaseLayerType)) {
+            ResolvedJavaType original = hUniverse.hubs.originalType(hub);
+            AnalysisType aTypeChecked = aUniverse.lookup(original);
+            HostedType hTypeChecked = hUniverse.lookup(aTypeChecked);
+            VMError.guarantee(sameObject(aType, aTypeChecked) && sameObject(hTypeChecked, hType),
+                            "Type mismatch on hub round trip: %s / %s -> %s -> %s / %s", hType, aType, original, hTypeChecked, aTypeChecked);
         }
 
         /*
@@ -310,13 +302,8 @@ public class UniverseBuilder {
          */
         if (hType.wrapped.isReachable() &&
                         ClassInitializationSupport.singleton().maybeInitializeAtBuildTime(aType) &&
-                        hub.getClassInitializationInfo().getTypeReached() == ClassInitializationInfo.TypeReached.NOT_REACHED) {
-            hType.wrapped.forAllSuperTypes(t -> {
-                var superHub = hUniverse.hostVM().dynamicHub(t);
-                if (superHub.getClassInitializationInfo().getTypeReached() == ClassInitializationInfo.TypeReached.NOT_REACHED) {
-                    superHub.getClassInitializationInfo().setTypeReached();
-                }
-            });
+                        hUniverse.hubs.typeReached(hub) == ClassInitializationInfo.TypeReached.NOT_REACHED) {
+            hType.wrapped.forAllSuperTypes(t -> hUniverse.hubs.markReached(hUniverse.hostVM().dynamicHubConstant(t)));
         }
         return hType;
     }
@@ -327,22 +314,22 @@ public class UniverseBuilder {
      */
     private void checkHierarchyForTypeReachedConstraints(AnalysisType type) {
         if (type.isReachable()) {
-            var hub = hUniverse.hostVM().dynamicHub(type);
+            JavaConstant hub = hUniverse.hostVM().dynamicHubConstant(type);
             if (type.getSuperclass() != null) {
-                checkSuperHub(hub, hub.getSuperHub());
+                checkSuperHub(hub, hUniverse.hubs.superHub(hub));
             }
-
             for (AnalysisType superInterface : type.getInterfaces()) {
-                checkSuperHub(hub, hUniverse.hostVM().dynamicHub(superInterface));
+                checkSuperHub(hub, hUniverse.hostVM().dynamicHubConstant(superInterface));
             }
         }
     }
 
-    private static void checkSuperHub(DynamicHub hub, DynamicHub superTypeHub) {
-        ClassInitializationInfo.TypeReached typeReached = hub.getClassInitializationInfo().getTypeReached();
-        ClassInitializationInfo.TypeReached superTypeReached = superTypeHub.getClassInitializationInfo().getTypeReached();
+    private void checkSuperHub(JavaConstant hub, JavaConstant superTypeHub) {
+        ClassInitializationInfo.TypeReached typeReached = hUniverse.hubs.typeReached(hub);
+        ClassInitializationInfo.TypeReached superTypeReached = hUniverse.hubs.typeReached(superTypeHub);
         VMError.guarantee(superTypeReached.ordinal() >= typeReached.ordinal(),
-                        "Super type of a type must have type reached >= than the type: %s is %s but %s is %s", hub.getName(), typeReached, superTypeHub.getName(), superTypeReached);
+                        "Super type of a type must have type reached >= than the type: %s is %s but %s is %s",
+                        hUniverse.hostVM().lookupType(hub), typeReached, hUniverse.hostVM().lookupType(superTypeHub), superTypeReached);
     }
 
     /*
@@ -444,9 +431,11 @@ public class UniverseBuilder {
                         .forEach(method -> {
                             assert method.isOriginalMethod();
                             watchdog.recordActivity();
-                            for (MethodVariant methodVariant : method.getAllMethodVariants()) {
-                                HostedMethod hMethod = (HostedMethod) methodVariant;
-                                strengthenGraphs.applyResults(hMethod.getWrapped());
+                            try (var _ = GuestAccess.get().enterGuestScope()) {
+                                for (MethodVariant methodVariant : method.getAllMethodVariants()) {
+                                    HostedMethod hMethod = (HostedMethod) methodVariant;
+                                    strengthenGraphs.applyResults(hMethod.getWrapped());
+                                }
                             }
                         });
 
@@ -482,7 +471,9 @@ public class UniverseBuilder {
                     FillerArray.class));
 
     private void collectMonitorFieldInfo(BigBang bb) {
-        HostedConfiguration.instance().collectMonitorFieldInfo(bb, hUniverse, getImmutableTypes());
+        EconomicSet<AnalysisType> immutableTypes = getImmutableTypes();
+        hUniverse.immutableTypes = immutableTypes;
+        HostedConfiguration.instance().collectMonitorFieldInfo(bb, hUniverse, immutableTypes);
     }
 
     private EconomicSet<AnalysisType> getImmutableTypes() {
@@ -492,10 +483,6 @@ public class UniverseBuilder {
             aType.ifPresent(immutableTypes::add);
         }
         return immutableTypes;
-    }
-
-    public static boolean isKnownImmutableType(Class<?> clazz) {
-        return IMMUTABLE_TYPES.contains(clazz);
     }
 
     private void layoutInstanceFields(int numTypeCheckSlots) {
@@ -887,13 +874,21 @@ public class UniverseBuilder {
             }
         }
 
-        Object[] staticObjectFields = new Object[currentLayerOffsets.nextObjectField];
-        byte[] staticPrimitiveFields = new byte[currentLayerOffsets.nextPrimitiveField];
-        StaticFieldsSupport.setData(staticObjectFields, staticPrimitiveFields);
-        /* After initializing the static field arrays add them to the shadow heap. */
-        ScanReason reason = new OtherReason("Manual rescan for static fields triggered from " + UniverseBuilder.class);
-        aUniverse.getHeapScanner().rescanObject(StaticFieldsSupport.getCurrentLayerStaticObjectFields(), reason);
-        aUniverse.getHeapScanner().rescanObject(StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields(), reason);
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant objects;
+        JavaConstant primitives;
+        if (guest.isFullyIsolated()) {
+            /* The single-layer image uses these arrays directly, including for Unsafe bases. */
+            objects = JVMCIReflectionUtil.newArrayInstance(guest.elements.java_lang_Object, currentLayerOffsets.nextObjectField);
+            primitives = guest.createPrimitiveArray(JavaKind.Byte, currentLayerOffsets.nextPrimitiveField);
+        } else {
+            StaticFieldsSupport.setData(new Object[currentLayerOffsets.nextObjectField], new byte[currentLayerOffsets.nextPrimitiveField]);
+            objects = guest.getSnippetReflection().forObject(StaticFieldsSupport.getCurrentLayerStaticObjectFields());
+            primitives = guest.getSnippetReflection().forObject(StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields());
+        }
+        ScanReason reason = new OtherReason("Static field arrays created by " + UniverseBuilder.class);
+        hUniverse.staticObjectFields = aUniverse.getHeapScanner().toImageHeapObject(objects, reason);
+        hUniverse.staticPrimitiveFields = aUniverse.getHeapScanner().toImageHeapObject(primitives, reason);
     }
 
     @SuppressWarnings("unchecked")
@@ -939,15 +934,12 @@ public class UniverseBuilder {
             referenceMapEncoder.add(referenceMap);
         }
         DynamicHubSupport.currentLayer().setReferenceMapEncoding(referenceMapEncoder.encodeAll());
+        DynamicHubSupportFeature.installReferenceMaps();
 
         ObjectLayout ol = ObjectLayout.singleton();
         DynamicHubLayout dynamicHubLayout = DynamicHubLayout.singleton();
         boolean closedTypeWorldHubLayout = SubstrateOptions.useClosedTypeWorldHubLayout();
-        boolean useOffsets = SubstrateOptions.useRelativeCodePointers();
-
-        // Hash tables are immutable once constructed. Share equal contents within this image layer;
-        // the build-local map and its content-based LongBuffer keys do not enter the image heap.
-        Map<LongBuffer, long[]> interfaceHashTables = new HashMap<>();
+        GuestHubAccess.Layout layout = hUniverse.hubs.new Layout(SubstrateOptions.useRelativeCodePointers());
 
         for (HostedType type : hUniverse.getTypes()) {
             hUniverse.hostVM().recordActivity();
@@ -1003,18 +995,16 @@ public class UniverseBuilder {
 
             long referenceMapIndex = referenceMapEncoder.lookupEncoding(referenceMap);
 
-            DynamicHub hub = type.getHub();
-            hub.setSharedData(layoutHelper, monitorOffset, identityHashOffset, referenceMapIndex, type.isInstantiated());
+            type.setLayoutEncoding(layoutHelper);
+            layout.installSharedData(type, layoutHelper, monitorOffset, identityHashOffset, referenceMapIndex);
             if (HostedImageLayerBuildingSupport.buildingExtensionLayer()) {
                 HostedImageLayerBuildingSupport.singleton().getLoader().verifyObjectLayoutCompatibility(type);
             }
 
             if (closedTypeWorldHubLayout) {
-                MethodRef[] vtable = createVTable(type.closedTypeWorldVTable, useOffsets);
-                hub.setClosedTypeWorldData(vtable, type.getTypeID(), type.getTypeCheckStart(), type.getTypeCheckRange(),
-                                type.getTypeCheckSlot(), type.getClosedTypeWorldTypeCheckSlots());
+                layout.installClosedTypeWorld(type);
             } else {
-                setOpenTypeWorldData(type, dynamicHubLayout, hub, useOffsets, interfaceHashTables);
+                layout.installOpenTypeWorld(type, computeOpenTypeWorldData(type, dynamicHubLayout));
             }
         }
     }
@@ -1073,7 +1063,7 @@ public class UniverseBuilder {
      * See {@link DynamicHubUtils#computeOpenTypeWorldTypeCheckData} for details on the
      * {@link DynamicHub} type check layout in the open type world.
      */
-    private static void setOpenTypeWorldData(HostedType type, DynamicHubLayout dynamicHubLayout, DynamicHub hub, boolean useOffsets, Map<LongBuffer, long[]> interfaceHashTables) {
+    private static DynamicHubUtils.TypeCheckData computeOpenTypeWorldData(HostedType type, DynamicHubLayout dynamicHubLayout) {
         boolean implementsMethods = type.itableStartingOffsets.length > 0;
         int numClassTypes = type.numClassTypes;
         int[] typeHierarchy = new int[numClassTypes];
@@ -1088,38 +1078,7 @@ public class UniverseBuilder {
         long vTableOffset = dynamicHubLayout.vTableOffset();
         long vTableSlotSize = dynamicHubLayout.vTableSlotSize;
 
-        DynamicHubUtils.TypeCheckData typeCheckData = DynamicHubUtils.computeOpenTypeWorldTypeCheckData(implementsMethods, typeHierarchy, interfaceIDs, iTableOffsets, vTableOffset,
-                        vTableSlotSize);
-
-        long[] interfaceHashTable = typeCheckData.openTypeWorldInterfaceHashTable();
-        if (interfaceHashTable != null) {
-            interfaceHashTable = interfaceHashTables.computeIfAbsent(LongBuffer.wrap(interfaceHashTable), LongBuffer::array);
-        }
-
-        MethodRef[] vtable = createVTable(type.openTypeWorldDispatchTables, useOffsets);
-        hub.setOpenTypeWorldData(vtable, type.getTypeID(), type.getInterfaceID(), type.getTypeIDDepth(), type.getNumClassTypes(), typeCheckData.numIterableInterfaces(),
-                        typeCheckData.openTypeWorldTypeCheckSlots(),
-                        interfaceHashTable, typeCheckData.openTypeWorldInterfaceHashParam());
-    }
-
-    private static MethodRef[] createVTable(HostedMethod[] methods, boolean useOffsets) {
-        if (methods.length == 0) {
-            return EMPTY_VTABLE;
-        }
-        MethodRef[] vtable = new MethodRef[methods.length];
-        for (int i = 0; i < methods.length; i++) {
-            HostedMethod method = methods[i];
-            if (useOffsets) {
-                vtable[i] = MethodRefSupport.createMethodOffset(method);
-            } else {
-                /*
-                 * We install a CodePointer in the vtable; when generating relocation info, we will
-                 * know these point into .text
-                 */
-                vtable[i] = MethodRefSupport.createMethodPointer(method);
-            }
-        }
-        return vtable;
+        return DynamicHubUtils.computeOpenTypeWorldTypeCheckData(implementsMethods, typeHierarchy, interfaceIDs, iTableOffsets, vTableOffset, vTableSlotSize);
     }
 
     private static ReferenceMapEncoder.Input createReferenceMap(HostedType type) {

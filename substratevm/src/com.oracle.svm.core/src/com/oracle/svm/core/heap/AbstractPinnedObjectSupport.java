@@ -41,13 +41,12 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils.AtomicReference;
 import com.oracle.svm.shared.Uninterruptible;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 
 public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport {
     private final AtomicReference<PinnedObjectImpl> pinnedObjects = new AtomicReference<>();
@@ -56,7 +55,7 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
     public AbstractPinnedObjectSupport() {
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static AbstractPinnedObjectSupport singleton() {
         return (AbstractPinnedObjectSupport) ImageSingletons.lookup(PinnedObjectSupport.class);
     }

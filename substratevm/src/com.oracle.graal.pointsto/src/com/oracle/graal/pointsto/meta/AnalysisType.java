@@ -50,6 +50,7 @@ import com.oracle.graal.pointsto.flow.AllInstantiatedTypeFlow;
 import com.oracle.graal.pointsto.flow.TypeFlow;
 import com.oracle.graal.pointsto.flow.context.object.AnalysisObject;
 import com.oracle.graal.pointsto.flow.context.object.ConstantContextSensitiveObject;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.TypeData;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaType;
 import com.oracle.graal.pointsto.typestate.TypeState;
@@ -1149,6 +1150,10 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
 
     @Override
     public boolean isInstance(JavaConstant obj) {
+        if (obj instanceof ImageHeapConstant constant) {
+            /* A snapshot has an analysis type, but may have no backing object in the guest VM. */
+            return isAssignableFrom(constant.getType());
+        }
         return wrapped.isInstance(obj);
     }
 

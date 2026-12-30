@@ -27,27 +27,26 @@ package com.oracle.svm.core.genscavenge;
 import java.nio.ByteBuffer;
 import java.util.List;
 
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.AlignedChunk;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.Chunk;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.UnalignedChunk;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.image.ImageHeap;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
@@ -122,15 +121,15 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
 
     private ChunkedImageHeapPartition choosePartition(ImageHeapObject info, boolean immutable, boolean hasRelocatables, boolean patched) {
         if (patched && hasRelocatables) {
-            throw VMError.shouldNotReachHere("Object cannot contain both relocatables and patched constants: " + info.getObject());
+            throw VMError.shouldNotReachHere("Object cannot contain both relocatables and patched constants: " + info.getWrapped());
         }
         if (patched) {
             return getAlignedWritablePatched();
         } else if (immutable) {
             if (info.getSize() > alignedChunkCapacity) {
                 if (hasRelocatables) {
-                    if (info.getObjectClass() == DynamicHub.class) {
-                        throw reportObjectTooLargeForAlignedChunkError(info, "Class metadata (dynamic hubs) cannot be in unaligned heap chunks: the dynamic hub %s", info.getObject().toString());
+                    if (info.isDynamicHub()) {
+                        throw reportObjectTooLargeForAlignedChunkError(info, "Class metadata (dynamic hubs) cannot be in unaligned heap chunks: the dynamic hub %s", info.getWrapped().toString());
                     }
                     throw reportObjectTooLargeForAlignedChunkError(info, "Objects in image heap with relocatable pointers cannot be in unaligned heap chunks. Detected an object of type %s",
                                     getTypeName(info));
@@ -143,7 +142,7 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
                 return getAlignedReadOnlyRegular();
             }
         } else {
-            assert info.getObjectClass() != DynamicHub.class : "Class metadata (dynamic hubs) cannot be writable";
+            assert !info.isDynamicHub() : "Class metadata (dynamic hubs) cannot be writable";
             if (info.getSize() > alignedChunkCapacity) {
                 return getUnalignedWritable();
             }
@@ -160,7 +159,7 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
 
     private static String getTypeNameRuntime(ImageHeapObject info) {
         SubstrateUtil.guaranteeRuntimeOnly();
-        return info.getObjectClass().getTypeName();
+        return info.getObject().getClass().getTypeName();
     }
 
     private Error reportObjectTooLargeForAlignedChunkError(ImageHeapObject info, String objectTypeMsg, String objectText) {

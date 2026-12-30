@@ -44,6 +44,9 @@ public @interface SubstrateForeignCallTarget {
     /** When true, use {@code StubCallingConvention}. */
     boolean stubCallingConvention();
 
+    /** Pass the single argument in the return register to preserve an object across a tail call. */
+    boolean forwardReturnValue() default false;
+
     /**
      * Can be set to true if this foreign call target is {@link Uninterruptible} and only calls
      * other uninterruptible code.

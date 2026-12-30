@@ -24,33 +24,24 @@
  */
 package com.oracle.svm.hosted.foreign;
 
-import java.lang.foreign.AddressLayout;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.Linker.Option;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodHandles.Lookup;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.Method;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
 
 import com.oracle.svm.configure.ConfigurationParserOption;
 import com.oracle.svm.configure.ForeignConfigurationParser;
@@ -61,12 +52,17 @@ import com.oracle.svm.hosted.foreign.MemoryLayoutParser.MemoryLayoutParserExcept
 import com.oracle.svm.hosted.reflect.NativeImageConditionResolver;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.LogUtils;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.TypeResult;
 
 import jdk.graal.compiler.util.json.JsonFormatter;
 import jdk.graal.compiler.util.json.JsonParserException;
 import jdk.internal.foreign.layout.ValueLayouts;
+import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.JavaType;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+22/src/java.base/share/classes/jdk/internal/foreign/abi/LinkerOptions.java")
 @Platforms(Platform.HOSTED_ONLY.class)
@@ -78,14 +74,17 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
 
     private static final Linker.Option[] EMPTY_OPTIONS = new Linker.Option[0];
 
+    /** Configuration identifies a callback by method. Its handle is created in the owning VM. */
+    interface RegistrationSupport extends StronglyTypedRuntimeForeignAccessSupport {
+        void registerConfiguredDirectUpcall(AccessCondition condition, ResolvedJavaMethod target, FunctionDescriptor descriptor, Option[] options);
+    }
+
     private final ImageClassLoader imageClassLoader;
     private final NativeImageConditionResolver conditionResolver;
-    private final RuntimeForeignAccessSupport accessSupport;
+    private final RegistrationSupport accessSupport;
     private final Map<String, MemoryLayout> canonicalLayouts;
 
-    private Lookup implLookup;
-
-    public ForeignFunctionsConfigurationParser(ImageClassLoader imageClassLoader, RuntimeForeignAccessSupport access, Map<String, MemoryLayout> canonicalLayouts) {
+    ForeignFunctionsConfigurationParser(ImageClassLoader imageClassLoader, RegistrationSupport access, Map<String, MemoryLayout> canonicalLayouts) {
         super(EnumSet.of(ConfigurationParserOption.STRICT_CONFIGURATION));
         this.imageClassLoader = imageClassLoader;
         this.conditionResolver = new NativeImageConditionResolver(imageClassLoader, ClassInitializationSupport.singleton());
@@ -106,7 +105,7 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
         if (!typeResult.isPresent()) {
             return;
         }
-        accessSupport.registerForDowncall(typeResult.get(), descriptor, (Object[]) options);
+        accessSupport.registerForDowncall(typeResult.get(), descriptor, options);
     }
 
     @Override
@@ -115,7 +114,16 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
         if (!typeResult.isPresent()) {
             return;
         }
-        accessSupport.registerForUpcall(typeResult.get(), descriptor, (Object[]) options);
+        accessSupport.registerForUpcall(typeResult.get(), descriptor, options);
+    }
+
+    private ResolvedJavaType resolveOwner(String className, String methodName) {
+        var owner = imageClassLoader.guestTypes.findType(className, false);
+        if (!owner.isPresent()) {
+            handleMissingElement(owner.getException(), "Cannot find class '%s' used to register method '%s' for a direct upcall.", className, methodName);
+            return null;
+        }
+        return owner.get();
     }
 
     @Override
@@ -125,30 +133,21 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
             return;
         }
 
-        Class<?> aClass;
-        try {
-            aClass = imageClassLoader.forName(className);
-        } catch (ClassNotFoundException e) {
-            handleMissingElement(e, "Cannot find class '%s' used to register method(s) '%s' for a direct upcall(s). ", className, methodName);
+        ResolvedJavaType owner = resolveOwner(className, methodName);
+        if (owner == null) {
             return;
         }
-
-        /*
-         * A FunctionDescriptor was provided, so we use it to create the MethodType and to look up
-         * the method. Since we have a MethodType, there should be exactly one method.
-         */
         MethodType methodType = descriptor.toMethodType();
-        MethodHandle target;
-        try {
-            Method m = aClass.getDeclaredMethod(methodName, methodType.parameterArray());
-            target = getImplLookup().unreflect(m);
-        } catch (NoSuchMethodException | IllegalAccessException e) {
-            handleMissingElement(e, "Method '%s.%s(%s)' could not be registered as an upcall target method. " +
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType[] parameters = methodType.parameterList().stream().map(guest::lookupType).toArray(ResolvedJavaType[]::new);
+        ResolvedJavaMethod target = JVMCIReflectionUtil.getDeclaredMethod(true, owner, methodName, guest.lookupType(methodType.returnType()), parameters);
+        if (target == null) {
+            handleMissingElement(new NoSuchMethodException(methodName), "Method '%s.%s(%s)' could not be registered as an upcall target method. " +
                             "Please verify that the method is present and that the parameter types match.",
                             className, methodName, methodType);
             return;
         }
-        accessSupport.registerForDirectUpcall(typeResult.get(), target, descriptor, (Object[]) options);
+        accessSupport.registerConfiguredDirectUpcall(typeResult.get(), target, descriptor, options);
     }
 
     @Override
@@ -158,88 +157,58 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
             return;
         }
 
-        Class<?> aClass;
-        try {
-            aClass = imageClassLoader.forName(className);
-        } catch (ClassNotFoundException e) {
-            handleMissingElement(e, "Cannot find class '%s' used to register method(s) '%s' for a direct upcall. ", className, methodName);
+        ResolvedJavaType owner = resolveOwner(className, methodName);
+        if (owner == null) {
             return;
         }
-
-        List<Pair<FunctionDescriptor, MethodHandle>> descriptors;
-        // FunctionDescriptor was not provided; derive from method signature(s)
-        try {
-            descriptors = new LinkedList<>();
-            for (Method method : findDeclaredMethods(aClass, methodName)) {
-                try {
-                    descriptors.add(Pair.create(deriveFunctionDescriptor(method), getImplLookup().unreflect(method)));
-                } catch (AmbiguousParameterType | InvalidCarrierType e) {
-                    handleMissingElement(e);
-                } catch (IllegalAccessException e) {
-                    handleMissingElement(e, "Method '%s.%s' and all its possible overloads could not be registered as upcall target methods. " +
-                                    "Please verify that all overloads of the method are static.",
-                                    className, methodName);
-                }
+        boolean found = false;
+        for (ResolvedJavaMethod method : owner.getDeclaredMethods(false)) {
+            if (!methodName.equals(method.getName())) {
+                continue;
             }
-        } catch (NoSuchMethodException e) {
-            handleMissingElement(e, "Method '%s.%s' and all its possible overloads could not be registered as upcall target methods. " +
-                            "Please verify that all overloads of the method are static.",
-                            className, methodName);
-            return;
-        }
-
-        for (Pair<FunctionDescriptor, MethodHandle> pair : descriptors) {
-            var options = createUpcallOptions(optionsMap, pair.getLeft());
+            found = true;
+            FunctionDescriptor descriptor;
             try {
-                accessSupport.registerForDirectUpcall(typeResult.get(), pair.getRight(), pair.getLeft(), (Object[]) options);
+                descriptor = deriveFunctionDescriptor(method);
+            } catch (AmbiguousParameterType | InvalidCarrierType e) {
+                handleMissingElement(e);
+                continue;
+            }
+            Option[] options = createUpcallOptions(optionsMap, descriptor);
+            try {
+                accessSupport.registerConfiguredDirectUpcall(typeResult.get(), method, descriptor, options);
             } catch (IllegalArgumentException e) {
-                handleMissingElement(e, "Could not register direct upcall stub '%s.%s%s'", className, methodName, pair.getLeft().toMethodType());
+                handleMissingElement(e, "Could not register direct upcall stub '%s.%s%s'", className, methodName, descriptor.toMethodType());
             }
         }
-    }
-
-    private static List<Method> findDeclaredMethods(Class<?> clazz, String methodName) throws NoSuchMethodException {
-        List<Method> result = new LinkedList<>();
-        for (Method method : clazz.getDeclaredMethods()) {
-            if (methodName.equals(method.getName())) {
-                result.add(method);
-            }
+        if (!found) {
+            handleMissingElement(new NoSuchMethodException(methodName), "Cannot find method '%s.%s' for a direct upcall.", className, methodName);
         }
-        if (result.isEmpty()) {
-            throw new NoSuchMethodException(methodName);
-        }
-        return result;
     }
 
-    private static FunctionDescriptor deriveFunctionDescriptor(Method method) throws AmbiguousParameterType {
-        MemoryLayout resLayout = deriveMemoryLayout(method, null, method.getReturnType());
-        MemoryLayout[] argLayouts = Arrays.stream(method.getParameters()).map(p -> ForeignFunctionsConfigurationParser.deriveMemoryLayout(method, p.getName(), p.getType()))
-                        .toArray(MemoryLayout[]::new);
-        return resLayout != null ? FunctionDescriptor.of(resLayout, argLayouts) : FunctionDescriptor.ofVoid(argLayouts);
+    private static FunctionDescriptor deriveFunctionDescriptor(ResolvedJavaMethod method) {
+        MemoryLayout result = deriveMemoryLayout(method, null, method.getSignature().getReturnType(method.getDeclaringClass()));
+        MemoryLayout[] arguments = Arrays.stream(method.getParameters()).map(p -> deriveMemoryLayout(method, p.getName(), p.getType())).toArray(MemoryLayout[]::new);
+        return result != null ? FunctionDescriptor.of(result, arguments) : FunctionDescriptor.ofVoid(arguments);
     }
 
-    private static MemoryLayout deriveMemoryLayout(Method method, String parameterName, Class<?> type) throws AmbiguousParameterType {
-        // return type 'void' is allowed
-        if (parameterName == null && type == void.class) {
+    private static MemoryLayout deriveMemoryLayout(ResolvedJavaMethod method, String parameterName, JavaType type) {
+        JavaKind kind = type.getJavaKind();
+        if (parameterName == null && kind == JavaKind.Void) {
             return null;
         }
-        try {
-            ValueLayout valueLayout = ValueLayouts.valueLayout(type, ByteOrder.nativeOrder());
-            if (valueLayout instanceof AddressLayout) {
-                assert type == MemorySegment.class;
-                throw new AmbiguousParameterType(String.format("" +
-                                "%s type \"%s\" of method \"%s.%s\" requires additional information. " +
-                                "Please specify the layout (such as 'struct', or void* for a pointer) for the parameter and return types.",
-                                describe(parameterName), MemorySegment.class.getName(), method.getDeclaringClass().getName(), method.getName()));
-            }
-            return valueLayout;
-        } catch (IllegalArgumentException e) {
-            throw new InvalidCarrierType(String.format("" +
-                            "%s type \"%s\" of method \"%s.%s\" cannot be mapped to a ValueLayout. " +
-                            "This method cannot be used for a direct upcall. " +
-                            "If there are multiple overloads of this method and another overload should be use, you need to provide the parameter and return types.",
-                            describe(parameterName), type.getTypeName(), method.getDeclaringClass().getName(), method.getName()));
+        if (kind.isPrimitive()) {
+            return ValueLayouts.valueLayout(kind.toJavaClass(), ByteOrder.nativeOrder());
         }
+        if (type.resolve(method.getDeclaringClass()).equals(GuestAccess.get().lookupType(MemorySegment.class))) {
+            throw new AmbiguousParameterType(String.format("%s type \"%s\" of method \"%s\" requires additional information. " +
+                            "Please specify the layout (such as 'struct', or void* for a pointer) for the parameter and return types.",
+                            describe(parameterName), type.toJavaName(), method.format("%H.%n")));
+        }
+        throw new InvalidCarrierType(String.format("%s type \"%s\" of method \"%s\" cannot be mapped to a ValueLayout. " +
+                        "This method cannot be used for a direct upcall. " +
+                        "To select another overload, specify the parameter and return types.",
+                        describe(parameterName), type.toJavaName(), method.format("%H.%n")));
     }
 
     private static String describe(String parameterName) {
@@ -321,13 +290,6 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
         return EMPTY_OPTIONS;
     }
 
-    private Lookup getImplLookup() {
-        if (implLookup == null) {
-            implLookup = ReflectionUtil.readStaticField(MethodHandles.Lookup.class, "IMPL_LOOKUP");
-        }
-        return implLookup;
-    }
-
     @Override
     protected void handleRegistrationError(Exception cause, EconomicMap<String, Object> map) {
         handleMissingElement(cause, "Could not register foreign stub '%s'", JsonFormatter.formatJson(map));
@@ -337,7 +299,7 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
         if (checkOption(ConfigurationParserOption.PRINT_MISSING_ELEMENTS)) {
             String message = format.formatted(args);
             if (cause != null) {
-                message += " Reason: " + cause.getClass().getTypeName() + ": " + cause.getMessage() + '.';
+                message += " Reason: " + cause + '.';
             }
             LogUtils.warning(message);
         }
@@ -345,7 +307,7 @@ public class ForeignFunctionsConfigurationParser extends ForeignConfigurationPar
 
     protected void handleMissingElement(Throwable reason) {
         if (checkOption(ConfigurationParserOption.PRINT_MISSING_ELEMENTS)) {
-            LogUtils.warning(reason.getClass().getTypeName() + ": " + reason.getMessage());
+            LogUtils.warning(reason.toString());
         }
     }
 

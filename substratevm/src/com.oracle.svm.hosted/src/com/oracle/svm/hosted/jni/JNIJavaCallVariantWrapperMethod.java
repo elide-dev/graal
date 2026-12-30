@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.jni;
 
-import java.lang.reflect.Executable;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -71,6 +70,7 @@ import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.Signature;
 
@@ -84,9 +84,9 @@ public class JNIJavaCallVariantWrapperMethod extends EntryPointCallStubMethod {
     private final Signature callWrapperSignature;
     private final CallVariant callVariant;
     private final boolean nonVirtual;
-    private final Executable member;
+    private final ResolvedJavaMethod member;
 
-    public JNIJavaCallVariantWrapperMethod(Executable member, ResolvedSignature<ResolvedJavaType> callWrapperSignature, CallVariant callVariant, boolean nonVirtual,
+    public JNIJavaCallVariantWrapperMethod(ResolvedJavaMethod member, ResolvedSignature<ResolvedJavaType> callWrapperSignature, CallVariant callVariant, boolean nonVirtual,
                     MetaAccessProvider originalMetaAccess, WordTypes wordTypes) {
         super(createName(callWrapperSignature, callVariant, nonVirtual),
                         originalMetaAccess.lookupJavaType(JNIJavaCallVariantWrapperHolder.class),
@@ -287,7 +287,7 @@ public class JNIJavaCallVariantWrapperMethod extends EntryPointCallStubMethod {
         return args;
     }
 
-    public Executable getMember() {
+    public ResolvedJavaMethod getMember() {
         return member;
     }
 }

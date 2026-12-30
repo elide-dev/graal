@@ -60,6 +60,12 @@ public final class ResourceLoaderKeys {
         hosted = new Hosted(appClassLoader, platformClassLoader, bootClassLoader, runtimeClassLoaderMapper);
     }
 
+    /** The isolated VM has no builder class loaders that need to be remapped. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void initializeGuestResourceLoaderSupport(ClassLoader bootClassLoader) {
+        initializeHostedResourceLoaderSupport(ClassLoader.getSystemClassLoader(), ClassLoader.getPlatformClassLoader(), bootClassLoader, Function.identity());
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public static Hosted hosted() {
         VMError.guarantee(hosted != null, "Hosted resource loader support was not initialized.");

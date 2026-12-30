@@ -26,12 +26,6 @@ package com.oracle.svm.core.genscavenge;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import java.util.function.IntUnaryOperator;
-
-import org.graalvm.nativeimage.c.struct.RawField;
-import org.graalvm.nativeimage.c.struct.RawFieldOffset;
-import org.graalvm.nativeimage.c.struct.RawStructure;
-import org.graalvm.nativeimage.c.struct.UniqueLocationIdentity;
 import org.graalvm.word.ComparableWord;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
@@ -40,16 +34,16 @@ import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
-import com.oracle.svm.guest.staging.core.c.struct.PinnedObjectField;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 
 /**
@@ -61,7 +55,7 @@ import jdk.graal.compiler.nodes.NamedLocationIdentity;
  * <p>
  * A HeapChunk is raw memory with a {@linkplain Header} on the beginning that stores bookkeeping
  * information about the HeapChunk. HeapChunks do not have any instance methods: instead they have
- * static methods that take the HeapChunk.Header as a parameter.
+ * static methods that take a {@link Header} as a parameter.
  * <p>
  * HeapChunks maintain offsets of the current allocation point (top) with them, and the limit (end)
  * where Objects can be allocated. Subclasses of HeapChunks can add additional fields as needed.
@@ -74,7 +68,7 @@ import jdk.graal.compiler.nodes.NamedLocationIdentity;
  * HeapChunk defines the generic (Pointer) "get" methods, and only the "sub-classes" define "set"
  * methods that store more-specifically-typed Pointers, for type safety.
  * <p>
- * In addition to the declared fields of a HeapChunk.Header, for example, a subtype keeps a card
+ * In addition to the declared fields of a {@link Header}, for example, a subtype keeps a card
  * table for the write barrier, but because they are variable-sized, rather than declaring field in
  * the Header, static methods are used to compute Pointers to those "fields".
  * <p>
@@ -85,99 +79,13 @@ public final class HeapChunk {
 
     public static final LocationIdentity CHUNK_HEADER_TOP_IDENTITY = NamedLocationIdentity.mutable("ChunkHeader.top");
 
+    /** Use the compiler's identity for both struct accesses and word operations. */
+    @Fold
+    public static LocationIdentity chunkHeaderTopIdentity() {
+        return CHUNK_HEADER_TOP_IDENTITY;
+    }
+
     private HeapChunk() { // all static
-    }
-
-    static class HeaderPaddingSizeProvider implements IntUnaryOperator {
-        @Override
-        public int applyAsInt(int operand) {
-            assert operand == 0 : "padding structure does not declare any fields";
-            return SerialAndEpsilonGCOptions.HeapChunkHeaderPadding.getValue();
-        }
-    }
-
-    @RawStructure(sizeProvider = HeaderPaddingSizeProvider.class)
-    private interface HeaderPadding extends PointerBase {
-    }
-
-    /**
-     * The header of a chunk. All locations are given as offsets relative to the start of this
-     * chunk, including the links to the previous and next chunk in the linked list in which this
-     * chunk is inserted. This is necessary because the runtime addresses are not yet known for the
-     * chunks in the image heap, and relocations need to be avoided.
-     */
-    @RawStructure
-    public interface Header<T extends Header<T>> extends HeaderPadding {
-        /**
-         * Offset of the memory available for allocation, i.e., the end of the last allocated object
-         * in the chunk.
-         */
-        @RawField
-        UnsignedWord getTopOffset(LocationIdentity topIdentity);
-
-        @RawField
-        void setTopOffset(UnsignedWord newTop, LocationIdentity topIdentity);
-
-        @RawFieldOffset
-        static int offsetOfTopOffset() {
-            // replaced
-            throw VMError.shouldNotReachHereAtRuntime(); // ExcludeFromJacocoGeneratedReport
-        }
-
-        /** Offset of the limit of memory available for allocation. */
-        @RawField
-        @UniqueLocationIdentity
-        UnsignedWord getEndOffset();
-
-        @RawField
-        @UniqueLocationIdentity
-        void setEndOffset(UnsignedWord newEnd);
-
-        /**
-         * The Space this HeapChunk is part of.
-         *
-         * All Space instances are in the native image heap, so it is safe to have a reference to a
-         * Java object that the GC does not see.
-         */
-        @RawField
-        @UniqueLocationIdentity
-        @PinnedObjectField
-        Space getSpace();
-
-        @RawField
-        @UniqueLocationIdentity
-        @PinnedObjectField
-        void setSpace(Space newSpace);
-
-        /**
-         * Address offset of the previous HeapChunk relative to this chunk's address in a
-         * doubly-linked list of chunks.
-         */
-        @RawField
-        @UniqueLocationIdentity
-        SignedWord getOffsetToPreviousChunk();
-
-        @RawField
-        @UniqueLocationIdentity
-        void setOffsetToPreviousChunk(SignedWord newPrevious);
-
-        /**
-         * Address offset of the next HeapChunk relative to this chunk's address in a doubly-linked
-         * list of chunks.
-         */
-        @RawField
-        @UniqueLocationIdentity
-        SignedWord getOffsetToNextChunk();
-
-        @RawField
-        @UniqueLocationIdentity
-        void setOffsetToNextChunk(SignedWord newNext);
-
-        @RawField
-        UnsignedWord getIdentityHashSalt(LocationIdentity identity);
-
-        @RawField
-        void setIdentityHashSalt(UnsignedWord value, LocationIdentity identity);
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -199,18 +107,18 @@ public final class HeapChunk {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static UnsignedWord getTopOffset(Header<?> that) {
         assert getTopPointer(that).isNonNull() : "Not safe: top currently points to NULL.";
-        return that.getTopOffset(CHUNK_HEADER_TOP_IDENTITY);
+        return that.getTopOffset(chunkHeaderTopIdentity());
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static Pointer getTopPointer(Header<?> that) {
-        return asPointer(that).add(that.getTopOffset(CHUNK_HEADER_TOP_IDENTITY));
+        return asPointer(that).add(that.getTopOffset(chunkHeaderTopIdentity()));
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static void setTopPointer(Header<?> that, Pointer newTop) {
         // Note that the address arithmetic also works for newTop == NULL, e.g. in TLAB allocation
-        that.setTopOffset(newTop.subtract(asPointer(that)), CHUNK_HEADER_TOP_IDENTITY);
+        that.setTopOffset(newTop.subtract(asPointer(that)), chunkHeaderTopIdentity());
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -243,7 +151,7 @@ public final class HeapChunk {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static Space getSpace(Header<?> that) {
-        return that.getSpace();
+        return (Space) that.getSpace();
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -334,7 +242,7 @@ public final class HeapChunk {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static UnsignedWord availableObjectMemory(Header<?> that) {
-        return that.getEndOffset().subtract(that.getTopOffset(CHUNK_HEADER_TOP_IDENTITY));
+        return that.getEndOffset().subtract(that.getTopOffset(chunkHeaderTopIdentity()));
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -343,7 +251,7 @@ public final class HeapChunk {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public static HeapChunk.Header<?> getEnclosingHeapChunk(Object obj) {
+    public static Header<?> getEnclosingHeapChunk(Object obj) {
         if (!GraalDirectives.inIntrinsic()) {
             assert !ObjectHeaderImpl.isPointerToForwardedObject(Word.objectToUntrackedPointer(obj)) : "Forwarded objects must be a pointer and not an object";
         }
@@ -358,7 +266,7 @@ public final class HeapChunk {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static HeapChunk.Header<?> getEnclosingHeapChunk(Pointer ptrToObj, UnsignedWord header) {
+    public static Header<?> getEnclosingHeapChunk(Pointer ptrToObj, UnsignedWord header) {
         if (ObjectHeaderImpl.isAlignedHeader(header)) {
             return AlignedHeapChunk.getEnclosingChunkFromObjectPointer(ptrToObj);
         } else {

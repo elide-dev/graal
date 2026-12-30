@@ -46,7 +46,6 @@ import com.oracle.mxtool.junit.MxJUnitRequest;
 import com.oracle.mxtool.junit.MxJUnitWrapper;
 import com.oracle.mxtool.junit.MxJUnitWrapper.MxJUnitConfig;
 import com.oracle.svm.shared.option.HostedOptionKey;
-import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 
@@ -76,7 +75,13 @@ public class SVMJUnitRunner {
             }
         };
 
-        try (BufferedReader br = new BufferedReader(new FileReader(Options.TestFile.getValue()))) {
+        // With an isolated guest the JUnit module and its option descriptors are visible only
+        // in that VM. The macro supplies a property. Keep supporting explicit -H:TestFile.
+        String testFile = System.getProperty("com.oracle.svm.junit.testFile");
+        if (testFile == null) {
+            testFile = Options.TestFile.getValue();
+        }
+        try (BufferedReader br = new BufferedReader(new FileReader(testFile))) {
             String buf;
             while ((buf = br.readLine()) != null) {
                 builder.addTestSpec(buf);
@@ -88,8 +93,8 @@ public class SVMJUnitRunner {
         request = builder.build();
         missingClassesStr = getMissingClasses();
         if (missingClassesStr != null) {
-            LogUtils.warning("The test configuration file specified via %s contains missing classes. Test execution will fail at run time. Missing classes in configuration file: %s.",
-                            SubstrateOptionsParser.commandArgument(Options.TestFile, Options.TestFile.getValue()), missingClassesStr);
+            LogUtils.warning("The test configuration file %s contains missing classes. Test execution will fail at run time. Missing classes in configuration file: %s.",
+                            testFile, missingClassesStr);
         }
     }
 

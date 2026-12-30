@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,16 +24,23 @@
  */
 package com.oracle.svm.hosted.c;
 
+import java.util.List;
+
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.c.CContext;
 
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestType;
+
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
- * C annotation processing context for one @Descriptor.
+ * C annotation processing context for one {@link CContext.Directives} implementation.
  */
 public class NativeCodeContext {
+    private final String name;
     private final CContext.Directives directives;
     private final boolean inConfiguration;
 
@@ -44,7 +51,8 @@ public class NativeCodeContext {
     private final EconomicSet<ResolvedJavaType> rawPointerToTypes;
     private final EconomicSet<ResolvedJavaType> enumTypes;
 
-    NativeCodeContext(CContext.Directives directives) {
+    NativeCodeContext(String name, CContext.Directives directives) {
+        this.name = name;
         this.inConfiguration = directives.isInConfiguration();
 
         if (inConfiguration) {
@@ -64,6 +72,67 @@ public class NativeCodeContext {
             this.enumTypes = null;
             this.directives = null;
         }
+    }
+
+    static CContext.Directives createDirectives(@GuestType(CContext.Directives.class) JavaConstant receiver) {
+        GuestAccess access = GuestAccess.get();
+        if (access.isFullyIsolated()) {
+            return new GuestDirectives(receiver);
+        }
+        return access.asHostObject(CContext.Directives.class, receiver);
+    }
+
+    /**
+     * Keep the directives instance in the guest and copy only the values used to build the C query.
+     */
+    private record GuestDirectives(@GuestType(CContext.Directives.class) JavaConstant receiver) implements CContext.Directives {
+        private JavaConstant invoke(String name) {
+            GuestAccess access = GuestAccess.get();
+            return access.invoke(access.lookupMethod(access.lookupType(CContext.Directives.class), name), receiver);
+        }
+
+        private List<String> invokeStringList(String name) {
+            GuestAccess access = GuestAccess.get();
+            JavaConstant array = access.invoke(access.elements.java_util_Collection_toArray, invoke(name));
+            return access.asGuestArrayElements(array, access.elements.java_lang_Object).map(access::asHostString).toList();
+        }
+
+        @Override
+        public boolean isInConfiguration() {
+            return invoke("isInConfiguration").asBoolean();
+        }
+
+        @Override
+        public List<String> getHeaderFiles() {
+            return invokeStringList("getHeaderFiles");
+        }
+
+        @Override
+        public List<String> getMacroDefinitions() {
+            return invokeStringList("getMacroDefinitions");
+        }
+
+        @Override
+        public List<String> getOptions() {
+            return invokeStringList("getOptions");
+        }
+
+        @Override
+        public List<String> getLibraries() {
+            return invokeStringList("getLibraries");
+        }
+
+        @Override
+        public List<String> getLibraryPaths() {
+            return invokeStringList("getLibraryPaths");
+        }
+    }
+
+    /**
+     * C query and cache names use the directives implementation, even when accessed via an adapter.
+     */
+    public String getName() {
+        return name;
     }
 
     public boolean isInConfiguration() {

@@ -26,6 +26,7 @@ package com.oracle.svm.core.os;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -42,5 +43,6 @@ public class ImageHeapProviderFeature implements InternalFeature {
         if (!ImageSingletons.contains(ImageHeapProvider.class)) {
             ImageSingletons.add(ImageHeapProvider.class, new CopyingImageHeapProvider());
         }
+        GuestImageSingletonSupport.installRuntimeInstance(ImageHeapProvider.get().getClass(), ImageHeapProvider.class);
     }
 }

@@ -37,8 +37,11 @@ import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.debug.DebugCloseable;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MemoryAccessProvider;
@@ -119,6 +122,19 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
     }
 
     private JavaConstant readFieldValueHelper(ResolvedJavaField field, JavaConstant receiver, boolean readRelocatableValues) {
+        if (receiver instanceof SnippetObjectConstant snippet) {
+            /*
+             * Snippet counters are constructed by the compiler. Fold their final fields during
+             * snippet decoding, so disabled counters disappear before code generation.
+             */
+            Object object = snippet.asObject(Object.class);
+            if (field.isFinal() && !field.isStatic() && HostedSnippetReflectionProvider.isSnippetCounter(object) &&
+                            field.getDeclaringClass().toClassName().equals(object.getClass().getName())) {
+                Object value = ReflectionUtil.readField(object.getClass(), field.getName(), object);
+                return hUniverse.getSnippetReflection().forBoxed(field.getJavaKind(), value);
+            }
+            return null;
+        }
         var hField = (HostedField) field;
         assert checkHub(receiver) : "Receiver " + receiver + " of field " + hField + " read should not be java.lang.Class. Expecting to see DynamicHub here.";
         var value = super.readValue(hField.getWrapped(), receiver, true, readRelocatableValues);
@@ -165,8 +181,8 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
 
     private boolean checkHub(JavaConstant constant) {
         if (hMetaAccess.isInstanceOf(constant, Class.class)) {
-            Object classObject = hUniverse.getSnippetReflection().asObject(Object.class, constant);
-            return classObject instanceof DynamicHub;
+            JavaConstant receiver = constant instanceof ImageHeapConstant image ? image.getHostedObject() : constant;
+            return receiver != null && GuestAccess.get().lookupType(DynamicHub.class).isInstance(receiver);
         }
         return true;
     }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -34,25 +34,25 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.shared.AlwaysInline;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
-import com.oracle.svm.core.heap.BarrierSetProvider;
+import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
 import com.oracle.svm.core.heap.UninterruptibleObjectReferenceVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.core.image.ImageHeapObject;
-import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.graal.GenScavengeRuntimeCalls.WriteBarrierSupport;
 import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 
 /**
  * A remembered set keeps track of references between generations (from the old generation to the
  * young generation, or from the image heap to the runtime heap). During collections, the remembered
  * set is used to avoid scanning the entire image heap and old generation.
  */
-public interface RememberedSet extends BarrierSetProvider {
-    @Fold
+public interface RememberedSet extends WriteBarrierSupport {
+    @GuestFold
     static RememberedSet get() {
         return ImageSingletons.lookup(RememberedSet.class);
     }
@@ -132,33 +132,11 @@ public interface RememberedSet extends BarrierSetProvider {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     boolean hasRememberedSet(UnsignedWord header);
 
-    /**
-     * Marks an object as dirty. May only be called for objects for which remembered set tracking is
-     * enabled. This tells the GC that the object may contain a reference to another generation
-     * (from old generation to young generation, or from image heap to runtime heap).
-     */
-    @AlwaysInline("GC performance")
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    void dirtyCardForAlignedObject(Object object, boolean verifyOnly);
-
-    /**
-     * Marks an object as dirty. May only be called for objects for which remembered set tracking is
-     * enabled. This tells the GC that the object may contain a reference to another generation
-     * (from old generation to young generation, or from image heap to runtime heap).
-     */
-    @AlwaysInline("GC performance")
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    void dirtyCardForUnalignedObject(Object object, Pointer address, boolean verifyOnly);
-
-    /**
-     * Marks a range within an array object as dirty. May only be called for objects for which
-     * remembered set tracking is enabled. This tells the GC that the object may contain references
-     * to another generation (from old generation to young generation, or from image heap to runtime
-     * heap).
-     */
-    @AlwaysInline("GC performance")
+    @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    void dirtyCardRangeForUnalignedObject(Object object, Pointer startAddress, Pointer endAddress);
+    default boolean isUnalignedObject(Object object) {
+        return ObjectHeaderImpl.isUnalignedObject(object);
+    }
 
     /**
      * Records a reference from {@code holderObject} to {@code object} when later collections need

@@ -101,6 +101,7 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.espresso.classfile.JavaKind;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
+import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
 import com.oracle.svm.guest.staging.SubstrateGuestOptions;
@@ -199,6 +200,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         }
         return result;
     }
+
     public static final int CREMA_LAYER_ID = Byte.MAX_VALUE;
     public static final Object UNINITIALIZED_DECLARING_CLASS_SENTINEL = new Object();
 
@@ -209,7 +211,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     public static final class RespectsClassLoader implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return GuestStagingDependencyBridge.singleton().respectClassLoader();
+            return ClassLoadingConfiguration.singleton().respectClassLoader();
         }
     }
 
@@ -217,7 +219,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     public static final class IgnoresClassLoader implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return !GuestStagingDependencyBridge.singleton().respectClassLoader();
+            return !ClassLoadingConfiguration.singleton().respectClassLoader();
         }
     }
 
@@ -1167,7 +1169,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         assert referenceMapCompressedOffset == -1;
         assert ReferenceMapIndex.denotesValidReferenceMap(referenceMapIndex);
         if (Platform.includedIn(NATIVE_ONLY.class)) {
-            this.referenceMapCompressedOffset = GuestStagingDependencyBridge.singleton().computeReferenceMapCompressedOffset(currentLayerRefMapDataStart, referenceMapIndex);
+            this.referenceMapCompressedOffset = InstanceReferenceMapDecoder.computeReferenceMapCompressedOffset(currentLayerRefMapDataStart + referenceMapIndex);
         } else {
             /* Remove once a heap base is supported, see GR-68847. */
             this.referenceMapCompressedOffset = referenceMapIndex;

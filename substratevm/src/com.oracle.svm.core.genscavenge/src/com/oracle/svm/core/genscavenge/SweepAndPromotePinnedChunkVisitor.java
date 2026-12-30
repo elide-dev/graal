@@ -35,6 +35,7 @@ import com.oracle.svm.core.genscavenge.compacting.SweepingVisitor;
 import com.oracle.svm.core.genscavenge.remset.AlignedChunkRememberedSet;
 import com.oracle.svm.core.genscavenge.remset.FirstObjectTable;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.Uninterruptible;
@@ -54,7 +55,7 @@ public final class SweepAndPromotePinnedChunkVisitor implements AlignedHeapChunk
 
     @Override
     @Uninterruptible(reason = CORE_GC_CODE)
-    public void visitChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    public void visitChunk(AlignedHeader chunk) {
         Space originalSpace = HeapChunk.getSpace(chunk);
         assert originalSpace.isFromSpace();
 
@@ -139,7 +140,7 @@ public final class SweepAndPromotePinnedChunkVisitor implements AlignedHeapChunk
     }
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    private static boolean promoteChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    private static boolean promoteChunk(AlignedHeader chunk) {
         Space originalSpace = HeapChunk.getSpace(chunk);
         assert originalSpace.isFromSpace();
 

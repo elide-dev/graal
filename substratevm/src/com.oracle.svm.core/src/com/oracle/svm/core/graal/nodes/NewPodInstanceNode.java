@@ -160,7 +160,4 @@ public final class NewPodInstanceNode extends AbstractNewObjectNode implements V
         tool.createVirtualObject(virtualObject, state, Collections.<MonitorIdNode> emptyList(), getNodeSourcePosition(), false);
         tool.replaceWithVirtual(virtualObject);
     }
-
-    @NodeIntrinsic
-    public static native Object newPodInstance(@ConstantNodeParameter Class<?> knownInstanceClass, Class<?> runtimeClass, int arrayLength, byte[] referenceMap);
 }

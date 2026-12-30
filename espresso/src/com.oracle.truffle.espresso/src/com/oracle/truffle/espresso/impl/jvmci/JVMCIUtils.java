@@ -55,6 +55,17 @@ public final class JVMCIUtils {
     private JVMCIUtils() {
     }
 
+    /**
+     * JVMCI uses a dot before the hidden class suffix in a type descriptor. Espresso uses a
+     * plus internally. Only replace the last separator, as class names can contain plus signs.
+     */
+    @TruffleBoundary
+    public static String hiddenClassDescriptor(Symbol<Type> type) {
+        int index = type.lastIndexOf((byte) '+');
+        assert index > 0;
+        return type.subSequence(0, index) + "." + type.subSequence(index + 1);
+    }
+
     @TruffleBoundary
     public static ObjectKlass findInstanceType(Symbol<Type> symbol, ObjectKlass accessingKlass, boolean resolve, boolean checkAccess, Meta meta) {
         assert !TypeSymbols.isArray(symbol);

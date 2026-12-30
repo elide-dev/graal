@@ -27,8 +27,11 @@ package com.oracle.svm.hosted.c.info;
 import java.util.ArrayList;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.c.enums.CEnumRuntimeData;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumNoLookup;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumRuntimeData;
+import com.oracle.svm.util.GuestType;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class EnumInfo extends SizableInfo {
@@ -37,7 +40,8 @@ public class EnumInfo extends SizableInfo {
     private final ArrayList<AnalysisMethod> valueMethods = new ArrayList<>();
     private final ArrayList<AnalysisMethod> lookupMethods = new ArrayList<>();
 
-    private CEnumRuntimeData runtimeData;
+    private long[] javaToC;
+    private @GuestType(CEnumRuntimeData.class) JavaConstant runtimeData;
 
     public EnumInfo(String name, ResolvedJavaType annotatedType) {
         super(name, ElementKind.INTEGER);
@@ -54,13 +58,19 @@ public class EnumInfo extends SizableInfo {
         return annotatedType;
     }
 
-    public CEnumRuntimeData getRuntimeData() {
+    /** Hosted CConstantValueSupport needs only the primitive table, never image VM enum objects. */
+    public CEnumRuntimeData getHostedValues() {
+        return new CEnumNoLookup(javaToC, getSizeInBytes(), isUnsigned());
+    }
+
+    public @GuestType(CEnumRuntimeData.class) JavaConstant getRuntimeData() {
         assert runtimeData != null;
         return runtimeData;
     }
 
-    public void setRuntimeData(CEnumRuntimeData runtimeData) {
+    public void setRuntimeData(long[] javaToC, @GuestType(CEnumRuntimeData.class) JavaConstant runtimeData) {
         assert this.runtimeData == null;
+        this.javaToC = javaToC;
         this.runtimeData = runtimeData;
     }
 

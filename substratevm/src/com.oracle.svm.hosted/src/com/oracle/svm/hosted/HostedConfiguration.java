@@ -503,7 +503,7 @@ public class HostedConfiguration {
 
     private static EconomicSet<AnalysisType> getForceMonitorSlotTypes(BigBang bb) {
         EconomicSet<AnalysisType> forceMonitorTypes = EconomicSet.create();
-        for (var entry : MultiThreadedMonitorSupport.FORCE_MONITOR_SLOT_TYPES.entrySet()) {
+        for (var entry : MultiThreadedMonitorSupport.forceMonitorSlotTypes().entrySet()) {
             Optional<AnalysisType> optionalType = bb.getMetaAccess().optionalLookupJavaType(entry.getKey());
             if (optionalType.isPresent()) {
                 AnalysisType aType = optionalType.get();

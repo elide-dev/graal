@@ -1708,24 +1708,34 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
     protected void genInvokeStatic(int cpi, int opcode) {
         JavaMethod target = lookupMethod(cpi, opcode);
-        assert !uninitializedIsError ||
-                        (target instanceof ResolvedJavaMethod && ((ResolvedJavaMethod) target).getDeclaringClass().isInitialized()) : target;
+        assert !uninitializedIsError || (target instanceof ResolvedJavaMethod resolvedTarget &&
+                        (!needsStaticInvokeInitialization(resolvedTarget) || resolvedTarget.getDeclaringClass().isInitialized())) : target;
         genInvokeStatic(target);
+    }
+
+    /**
+     * A snippet parser may recognize calls implemented entirely by the compiler. Such calls
+     * cannot trigger initialization of their declaring class in the generated program.
+     */
+    protected boolean needsStaticInvokeInitialization(ResolvedJavaMethod target) {
+        return true;
     }
 
     void genInvokeStatic(JavaMethod target) {
         if (callTargetIsResolved(target)) {
             ResolvedJavaMethod resolvedTarget = (ResolvedJavaMethod) target;
-            ResolvedJavaType holder = resolvedTarget.getDeclaringClass();
-            maybeEagerlyInitialize(holder);
-            ClassInitializationPlugin classInitializationPlugin = graphBuilderConfig.getPlugins().getClassInitializationPlugin();
-            if (!holder.isInitialized() && classInitializationPlugin == null) {
-                handleUnresolvedInvoke(target, InvokeKind.Static);
-                return;
-            }
+            if (needsStaticInvokeInitialization(resolvedTarget)) {
+                ResolvedJavaType holder = resolvedTarget.getDeclaringClass();
+                maybeEagerlyInitialize(holder);
+                ClassInitializationPlugin classInitializationPlugin = graphBuilderConfig.getPlugins().getClassInitializationPlugin();
+                if (!holder.isInitialized() && classInitializationPlugin == null) {
+                    handleUnresolvedInvoke(target, InvokeKind.Static);
+                    return;
+                }
 
-            if (classInitializationPlugin != null) {
-                classInitializationPlugin.apply(this, resolvedTarget.getDeclaringClass(), this::createCurrentFrameState);
+                if (classInitializationPlugin != null) {
+                    classInitializationPlugin.apply(this, resolvedTarget.getDeclaringClass(), this::createCurrentFrameState);
+                }
             }
 
             ValueNode[] args = frameState.popArguments(resolvedTarget.getSignature().getParameterCount(false));

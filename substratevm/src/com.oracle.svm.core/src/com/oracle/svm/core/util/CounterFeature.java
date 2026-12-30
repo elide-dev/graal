@@ -24,16 +24,16 @@
  */
 package com.oracle.svm.core.util;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.core.util.Counter.CounterGroupList;
+import com.oracle.svm.guest.staging.core.util.Counter.Group;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
-import com.oracle.svm.core.util.Counter.Group;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 public class CounterFeature implements InternalFeature {
@@ -41,26 +41,18 @@ public class CounterFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(CounterGroupList.class, new CounterGroupList());
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(CounterGroupList.class);
+            GuestImageSingletonSupport.add(type, JVMCIReflectionUtil.newInstance(type));
+        }
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        CounterGroupList counterGroupList = ImageSingletons.lookup(CounterGroupList.class);
-        List<Group> candidateGroups = counterGroupList.getGroups();
-        List<Group> enabledGroups = new ArrayList<>(candidateGroups.size());
-        for (Group group : candidateGroups) {
-            /*
-             * Set the actual enabled value, the value is constant folded during image generation.
-             */
-            group.enabled = group.enabledOption.getValue();
-            if (group.enabled) {
-                enabledGroups.add(group);
-            }
-        }
-
-        if (enabledGroups.size() > 0) {
-            enabledGroups.sort(Comparator.comparing(g -> g.name));
-            ImageSingletons.add(CounterSupport.class, new CounterSupport(enabledGroups.toArray(new Group[0])));
+        Group[] enabledGroups = ImageSingletons.lookup(CounterGroupList.class).getEnabledGroups();
+        if (enabledGroups.length > 0) {
+            ImageSingletons.add(CounterSupport.class, new CounterSupport(enabledGroups));
             RuntimeSupport.getRuntimeSupport().addTearDownHook(CounterSupport.teardownHook());
         }
     }

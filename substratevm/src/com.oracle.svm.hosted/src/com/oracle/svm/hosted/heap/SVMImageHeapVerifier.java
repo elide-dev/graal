@@ -77,7 +77,7 @@ public class SVMImageHeapVerifier extends HeapSnapshotVerifier {
     }
 
     private void verifyHub(SVMHost svmHost, ObjectScanner objectScanner, AnalysisType type) {
-        JavaConstant hubConstant = bb.getSnippetReflectionProvider().forObject(svmHost.dynamicHub(type));
+        JavaConstant hubConstant = svmHost.dynamicHubConstant(type);
         ScanReason reason = new OtherReason("Manual hub rescan for " + type.getName() + " triggered from " + SVMImageHeapVerifier.class);
         objectScanner.scanConstant(hubConstant, reason);
     }

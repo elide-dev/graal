@@ -51,7 +51,7 @@ final class ForeignStubRenamingSubstitutionProcessor extends SubstitutionProcess
                     DowncallHandleEntryGenerator.ENTRY_CLASS_NAME + "/",
     };
 
-    private final ConcurrentMap<Class<?>, String> stableNames = new ConcurrentHashMap<>();
+    private final ConcurrentMap<ResolvedJavaType, String> stableNames = new ConcurrentHashMap<>();
     private final ConcurrentMap<ResolvedJavaType, ForeignStubSubstitutionType> typeSubstitutions = new ConcurrentHashMap<>();
 
     private static String prefixOf(String className) {
@@ -68,8 +68,8 @@ final class ForeignStubRenamingSubstitutionProcessor extends SubstitutionProcess
      * hidden class with the same name prefix, for example
      * {@code Ljdk/internal/foreign/abi/UpcallStub.s<digest>;}.
      */
-    void register(Class<?> stubClass, String stableName) {
-        String prefix = prefixOf(stubClass.getName());
+    void register(ResolvedJavaType stubClass, String stableName) {
+        String prefix = prefixOf(stubClass.toClassName());
         VMError.guarantee(prefix != null && stubClass.isHidden(), "Not a hidden foreign stub class: %s", stubClass);
         VMError.guarantee(stableName.endsWith(";") && MetaUtil.internalNameToJava(stableName, true, true).startsWith(prefix),
                         "Invalid stable name for foreign stub %s: %s", stubClass, stableName);
@@ -83,7 +83,7 @@ final class ForeignStubRenamingSubstitutionProcessor extends SubstitutionProcess
         if (type instanceof ForeignStubSubstitutionType || type instanceof BaseLayerType || !type.isHidden() || prefixOf(type.toClassName()) == null) {
             return type;
         }
-        String stableName = stableNames.get(OriginalClassProvider.getJavaClass(type));
+        String stableName = stableNames.get(OriginalClassProvider.getOriginalType(type));
         if (stableName == null) {
             return type;
         }

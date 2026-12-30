@@ -28,7 +28,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.graal.code.CGlobalDataDirectReference;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 
 import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;

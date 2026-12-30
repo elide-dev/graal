@@ -59,7 +59,6 @@ import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.MethodRefHolder;
 import com.oracle.svm.core.SubstrateMetadata;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.code.FrameSourceInfo;
@@ -88,6 +87,7 @@ import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
 import com.oracle.svm.espresso.shared.resolver.CallKind;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.guest.staging.meta.MethodRefHolder;
 import com.oracle.svm.interpreter.metadata.serialization.VisibleForSerialization;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.Uninterruptible;
@@ -1056,7 +1056,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     public final void setNativeEntryPoint(MethodRef nativeEntryPoint) {
         if (this.nativeEntryPoint != null && nativeEntryPoint != null) {
             /* already set, verify if it's the same */
-            ResolvedJavaMethod setMethod = getNativeEntryPointHolder().getMethod();
+            ResolvedJavaMethod setMethod = MethodRefSupport.getMethod(getNativeEntryPointHolder().getMethodRef());
             VMError.guarantee(setMethod.equals(MethodRefSupport.getMethod(nativeEntryPoint)));
             return;
         }

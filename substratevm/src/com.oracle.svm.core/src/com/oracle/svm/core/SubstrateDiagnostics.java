@@ -26,23 +26,21 @@ package com.oracle.svm.core;
 
 import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RelevantForCompilationIsolates;
 
-import java.util.Arrays;
-
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CodePointer;
-import org.graalvm.nativeimage.c.struct.RawField;
-import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
+import com.oracle.svm.guest.staging.core.ErrorContext;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
 import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunkRegistry;
 import com.oracle.svm.core.SubstrateDiagnostics.DumpCodeCacheHistory;
@@ -50,7 +48,6 @@ import com.oracle.svm.core.SubstrateDiagnostics.DumpDeoptStubPointer;
 import com.oracle.svm.core.SubstrateDiagnostics.DumpRecentDeoptimizations;
 import com.oracle.svm.core.SubstrateDiagnostics.DumpRuntimeCodeInfoMemory;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
@@ -62,6 +59,7 @@ import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 import com.oracle.svm.core.code.RuntimeCodeInstallation;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.option.DiagnosticOptions;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.container.Container;
 import com.oracle.svm.core.container.OperatingSystem;
@@ -71,10 +69,8 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.locks.DumpVMMutexes;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
-import com.oracle.svm.core.stack.JavaFrameAnchor;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.stack.ThreadStackPrinter;
@@ -102,6 +98,8 @@ import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.guest.staging.core.RegisterContext;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
@@ -134,7 +132,7 @@ public class SubstrateDiagnostics {
         return threadOnlyAttachedForCrashHandler.get(thread);
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     static FatalErrorState fatalErrorState() {
         return ImageSingletons.lookup(FatalErrorState.class);
     }
@@ -279,7 +277,7 @@ public class SubstrateDiagnostics {
      * <p>
      * In scenarios without a segfault handler, it can happen that this method reliably causes a
      * subsequent error that crashes Native Image. In such a case, try to reduce the level of detail
-     * of the diagnostic output (see {@link SubstrateOptions#DiagnosticDetails}) to get a reasonably
+     * of the diagnostic output (see {@link DiagnosticOptions#DiagnosticDetails}) to get a reasonably
      * complete diagnostic output.
      */
     public static boolean printFatalError(Log log, Pointer sp, CodePointer ip, RegisterContext registerContext, boolean frameHasCalleeSavedRegisters) {
@@ -408,98 +406,6 @@ public class SubstrateDiagnostics {
         }
     }
 
-    public static void updateInitialInvocationCounts(String configuration) throws IllegalArgumentException {
-        int pos = 0;
-        int end;
-        while ((end = configuration.indexOf(',', pos)) >= 0) {
-            String entry = configuration.substring(pos, end);
-            updateInitialInvocationCount(entry);
-            pos = end + 1;
-        }
-
-        String entry = configuration.substring(pos);
-        updateInitialInvocationCount(entry);
-    }
-
-    private static void updateInitialInvocationCount(String entry) throws IllegalArgumentException {
-        int pos = entry.indexOf(':');
-        if (pos <= 0 || pos == entry.length() - 1) {
-            throw new IllegalArgumentException("'" + entry + "' has an invalid format.");
-        }
-
-        String pattern = entry.substring(0, pos);
-        int initialInvocationCount = parseInvocationCount(entry, pos);
-
-        int matches = 0;
-        int numDiagnosticThunks = DiagnosticThunkRegistry.singleton().size();
-        for (int i = 0; i < numDiagnosticThunks; i++) {
-            DiagnosticThunk thunk = DiagnosticThunkRegistry.singleton().getThunk(i);
-            // Checkstyle: allow Class.getSimpleName
-            if (matches(thunk.getClass().getSimpleName(), pattern)) {
-                // Checkstyle: disallow Class.getSimpleName
-                DiagnosticThunkRegistry.singleton().setInitialInvocationCount(i, initialInvocationCount);
-                matches++;
-            }
-        }
-
-        if (matches == 0) {
-            throw new IllegalArgumentException("The pattern '" + entry + "' not match any diagnostic thunk.");
-        }
-    }
-
-    private static int parseInvocationCount(String entry, int pos) {
-        int initialInvocationCount = 0;
-        try {
-            initialInvocationCount = Integer.parseInt(entry.substring(pos + 1));
-        } catch (NumberFormatException e) {
-            // handled below
-        }
-
-        if (initialInvocationCount < 1) {
-            throw new IllegalArgumentException("'" + entry + "' does not specify an integer value >= 1.");
-        }
-        return initialInvocationCount;
-    }
-
-    private static boolean matches(String text, String pattern) {
-        assert pattern.length() > 0 : pattern;
-        return matches(text, 0, pattern, 0);
-    }
-
-    private static boolean matches(String text, int t, String pattern, int p) {
-        int textPos = t;
-        int patternPos = p;
-        while (textPos < text.length()) {
-            if (patternPos >= pattern.length()) {
-                return false;
-            } else if (pattern.charAt(patternPos) == '*') {
-                // Wildcard at the end of the pattern matches everything.
-                if (patternPos + 1 >= pattern.length()) {
-                    return true;
-                }
-
-                while (textPos < text.length()) {
-                    if (matches(text, textPos, pattern, patternPos + 1)) {
-                        return true;
-                    }
-                    textPos++;
-                }
-                return false;
-            } else if (text.charAt(textPos) == pattern.charAt(patternPos)) {
-                textPos++;
-                patternPos++;
-            } else {
-                return false;
-            }
-        }
-
-        // Filter wildcards at the end of the pattern in case we ran out of text.
-        while (patternPos < pattern.length() && pattern.charAt(patternPos) == '*') {
-            patternPos++;
-        }
-        return patternPos == pattern.length();
-    }
-
     /* Scan the stack until we find a valid return address. We may encounter false-positives. */
     private static Pointer findPotentialReturnAddressPosition(Pointer originalSp) {
         UnsignedWord stackBase = VMThreads.StackBase.get();
@@ -597,8 +503,8 @@ public class SubstrateDiagnostics {
                 log.string("General purpose register values:").indent(true);
                 RegisterDumper.singleton().dumpRegisters(log, context.getRegisterContext(), printLocationInfo, allowJavaHeapAccess, allowUnsafeOperations);
                 log.indent(false);
-            } else if (CalleeSavedRegisters.supportedByPlatform() && context.getFrameHasCalleeSavedRegisters()) {
-                CalleeSavedRegisters.singleton().dumpRegisters(log, context.getStackPointer(), printLocationInfo, allowJavaHeapAccess, allowUnsafeOperations);
+            } else if (CalleeSavedRegisters.supportedByPlatform() && context.getFrameHasCalleeSavedRegisters() && ImageSingletons.contains(CalleeSavedRegisters.RegisterDump.class)) {
+                ImageSingletons.lookup(CalleeSavedRegisters.RegisterDump.class).dumpRegisters(log, context.getStackPointer(), printLocationInfo, allowJavaHeapAccess, allowUnsafeOperations);
             }
         }
     }
@@ -1079,11 +985,11 @@ public class SubstrateDiagnostics {
                  * If the stack pointer is not sufficiently aligned, then we might be in the middle
                  * of a call (i.e., only the arguments and the return address are on the stack).
                  */
-                SubstrateTarget target = SubstrateTarget.singleton();
-                if (sp.unsignedRemainder(target.stackAlignment).notEqual(0) && sp.unsignedRemainder(target.wordSize).equal(0)) {
+                int stackAlignment = SubstrateTarget.getStackAlignment();
+                if (sp.unsignedRemainder(stackAlignment).notEqual(0) && sp.unsignedRemainder(SubstrateTarget.getWordSize()).equal(0)) {
                     log.newline();
                     // Checkstyle: Allow raw info or warning printing - begin
-                    log.string("Warning: stack pointer is not aligned to ").signed(target.stackAlignment).string(" bytes.").newline();
+                    log.string("Warning: stack pointer is not aligned to ").signed(stackAlignment).string(" bytes.").newline();
                     // Checkstyle: Allow raw info or warning printing - end
                 }
 
@@ -1248,33 +1154,6 @@ public class SubstrateDiagnostics {
         }
     }
 
-    @RawStructure
-    public interface ErrorContext extends PointerBase {
-        @RawField
-        Pointer getStackPointer();
-
-        @RawField
-        void setStackPointer(Pointer value);
-
-        @RawField
-        CodePointer getInstructionPointer();
-
-        @RawField
-        void setInstructionPointer(CodePointer value);
-
-        @RawField
-        RegisterContext getRegisterContext();
-
-        @RawField
-        void setRegisterContext(RegisterContext value);
-
-        @RawField
-        boolean getFrameHasCalleeSavedRegisters();
-
-        @RawField
-        void setFrameHasCalleeSavedRegisters(boolean value);
-    }
-
     /**
      * Can be used to implement printing of custom diagnostic information. Instances are singletons
      * that live in the image heap.
@@ -1311,9 +1190,9 @@ public class SubstrateDiagnostics {
         final int runtimeCompilationPosition;
 
         private final AbstractImageHeapList<DiagnosticThunk> thunks = ImageHeapList.create(DiagnosticThunk.class);
-        private int[] initialInvocationCount;
+        private final DiagnosticOptions settings;
 
-        @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+        @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
         public static synchronized DiagnosticThunkRegistry singleton() {
             /* The registry is already used very early during the image build. */
             if (!ImageSingletons.contains(DiagnosticThunkRegistry.class) && ImageLayerBuildingSupport.firstImageBuild()) {
@@ -1324,6 +1203,8 @@ public class SubstrateDiagnostics {
 
         @Platforms(Platform.HOSTED_ONLY.class)
         DiagnosticThunkRegistry() {
+            settings = new DiagnosticOptions();
+            ImageSingletons.add(DiagnosticOptions.class, settings);
             thunks.add(new DumpRegisters());
             thunks.add(new DumpInstructions());
             thunks.add(new DumpTopOfCurrentThreadStack());
@@ -1346,6 +1227,25 @@ public class SubstrateDiagnostics {
 
             resizeInitialInvocationCount();
             this.runtimeCompilationPosition = thunks.size();
+        }
+
+        /** Rebuild the completed registry in the same order as the builder's diagnostic options. */
+        @Platforms(Platform.HOSTED_ONLY.class)
+        DiagnosticThunkRegistry(DiagnosticOptions settings, DiagnosticThunk[] registered) {
+            this.settings = settings;
+            for (DiagnosticThunk thunk : registered) {
+                thunks.add(thunk);
+            }
+            this.runtimeCompilationPosition = thunks.size();
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public Class<?>[] thunkTypes() {
+            Class<?>[] types = new Class<?>[thunks.size()];
+            for (int i = 0; i < types.length; i++) {
+                types[i] = thunks.get(i).getClass();
+            }
+            return types;
         }
 
         @Platforms(Platform.HOSTED_ONLY.class)
@@ -1375,8 +1275,18 @@ public class SubstrateDiagnostics {
 
         @Platforms(Platform.HOSTED_ONLY.class)
         private void resizeInitialInvocationCount() {
-            initialInvocationCount = new int[thunks.size()];
-            Arrays.fill(initialInvocationCount, 1);
+            settings.initialize(thunkNames());
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public String[] thunkNames() {
+            String[] names = new String[thunks.size()];
+            for (int i = 0; i < names.length; i++) {
+                // Checkstyle: allow Class.getSimpleName
+                names[i] = thunks.get(i).getClass().getSimpleName();
+                // Checkstyle: disallow Class.getSimpleName
+            }
+            return names;
         }
 
         @Platforms(Platform.HOSTED_ONLY.class)
@@ -1389,7 +1299,7 @@ public class SubstrateDiagnostics {
             throw VMError.shouldNotReachHere("Could not find diagnostic thunk " + clazz);
         }
 
-        @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+        @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
         int size() {
             return thunks.size();
         }
@@ -1399,11 +1309,7 @@ public class SubstrateDiagnostics {
         }
 
         int getInitialInvocationCount(int index) {
-            return initialInvocationCount[index];
-        }
-
-        void setInitialInvocationCount(int index, int value) {
-            initialInvocationCount[index] = value;
+            return settings.getInitialInvocationCount(index);
         }
     }
 

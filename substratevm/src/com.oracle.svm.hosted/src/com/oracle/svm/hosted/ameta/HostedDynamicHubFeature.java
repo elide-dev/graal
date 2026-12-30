@@ -25,28 +25,32 @@
 package com.oracle.svm.hosted.ameta;
 
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.SVMHost;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+
+import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredFeature
 public class HostedDynamicHubFeature implements InternalFeature {
-    private AnalysisMetaAccess metaAccess;
-    private SVMHost hostVM;
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
-        metaAccess = access.getMetaAccess();
-        hostVM = access.getHostVM();
+        AnalysisMetaAccess metaAccess = access.getMetaAccess();
+        SVMHost hostVM = access.getHostVM();
+        ConstantReflectionProvider reflection = GuestAccess.get().getProviders().getConstantReflection();
 
-        // Replace all instances of Class with the corresponding DynamicHub obtained from SVMHost
-        access.registerObjectReplacer(source -> {
-            if (source instanceof Class<?> clazz) {
-                return hostVM.dynamicHub(metaAccess.lookupJavaType(clazz));
+        // Both the class mirror and its replacement hub belong to the guest heap.
+        access.registerJVMCIObjectReplacer(source -> {
+            if (hostVM.isRelocatedPointer(source)) {
+                return source;
             }
-            return source;
+            ResolvedJavaType type = reflection.asJavaType(source);
+            return type == null ? source : hostVM.dynamicHubConstant(metaAccess.getUniverse().lookup(type));
         });
     }
 }

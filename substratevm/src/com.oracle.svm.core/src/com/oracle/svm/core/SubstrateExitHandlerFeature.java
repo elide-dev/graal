@@ -41,7 +41,7 @@ public class SubstrateExitHandlerFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (SubstrateOptions.InstallExitHandlers.getValue()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new SubstrateExitHandlerStartupHook());
+            GuestRuntimeHooks.addStartupHook(SubstrateExitHandlerStartupHook.class);
         }
     }
 }

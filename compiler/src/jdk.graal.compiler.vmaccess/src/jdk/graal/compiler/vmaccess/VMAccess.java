@@ -45,7 +45,15 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * This provides access to a JVM that can be reflected upon and manipulated using the JVMCI and
  * Graal compiler APIs.
  */
-public interface VMAccess {
+public interface VMAccess extends AutoCloseable {
+    /**
+     * Release this access on the creating thread after all guest scopes have closed. An owned
+     * guest VM can use this point to run its shutdown hooks. A shared VM stays alive.
+     */
+    @Override
+    default void close() {
+    }
+
     /**
      * @return true if the VM access implementation enforces full heap isolation (e.g. espresso),
      *         false if not (e.g. host). This method should be used only where it's absolutely
@@ -54,6 +62,24 @@ public interface VMAccess {
      *         there is no full heap isolation.
      */
     boolean isFullyIsolated();
+
+    /** A guest context entered on the current thread. */
+    interface GuestScope extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /**
+     * Keeps the guest context entered across a sequence of JVMCI operations. Implementations
+     * that enter the guest on each call can amortize the transition over a whole task. Scopes
+     * can nest and must be closed in reverse order on the thread that entered them.
+     *
+     * @return the scope for use in a try-with-resources statement, or {@code null} if the
+     *         implementation needs no explicit context
+     */
+    default GuestScope enterGuestScope() {
+        return null;
+    }
 
     /**
      * Returns the Graal compiler {@link Providers} which can be used to reflect upon and manipulate
@@ -80,6 +106,18 @@ public interface VMAccess {
      * @see #owns(ResolvedJavaType)
      */
     boolean owns(ResolvedJavaField value);
+
+    /**
+     * Links a type without initializing it. Use this operation when the original guest exception
+     * must remain available, for example to represent a failed reflection query in the image.
+     *
+     * @throws LinkageError if linking fails in the current VM
+     * @throws InvocationException if an isolated VM reports a guest exception
+     * @see ResolvedJavaType#link()
+     */
+    default void link(ResolvedJavaType type) {
+        type.link();
+    }
 
     /**
      * Invokes the provided method.
@@ -264,6 +302,16 @@ public interface VMAccess {
      * system class loader but from a specially prepared class loader.
      */
     ResolvedJavaType lookupAppClassLoaderType(String name);
+
+    /**
+     * Like {@link #lookupAppClassLoaderType}, but preserve failures that must be recorded in the
+     * image heap. Return {@code null} for a class that is absent. An isolated implementation must
+     * retain the original guest linkage error in an {@link InvocationException} instead of
+     * translating it to a host error.
+     */
+    default ResolvedJavaType lookupAppClassLoaderTypeForMetadata(String name) {
+        return lookupAppClassLoaderType(name);
+    }
 
     /**
      * Lookup a type by name in the {@linkplain ClassLoader#getPlatformClassLoader() platform} class

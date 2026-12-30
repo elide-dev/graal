@@ -42,17 +42,15 @@ import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.jfr.HasJfrSupport;
 import com.oracle.svm.core.jfr.SubstrateJVM;
 import com.oracle.svm.core.monitor.MonitorSupport;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.ReflectionUtil;
-import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.internal.misc.CarrierThread;
-import jdk.internal.vm.Continuation;
-import jdk.internal.vm.ContinuationScope;
 
 @TargetClass(className = "java.lang.VirtualThread")
 public final class Target_java_lang_VirtualThread {
@@ -272,7 +270,7 @@ public final class Target_java_lang_VirtualThread {
             }
         }
 
-        if (SubstrateJVM.shouldRegisterVThreadsEagerly()) {
+        if (HasJfrSupport.shouldRegisterVThreadsEagerly()) {
             /*
              * Do the registration before the current thread is set below. This ensures that the
              * async sampler only sees vthreads that are already registered.
@@ -294,18 +292,18 @@ public final class Target_java_lang_VirtualThread {
          * { notifyJvmtiMount(false); } -- both JVMTI notifications are no-ops on Native Image.
          */
         if (!VirtualThreadMountListener.isRegistered()) {
-            return Continuation.yield(SubstrateUtil.cast(VTHREAD_SCOPE, ContinuationScope.class));
+            return Target_jdk_internal_vm_Continuation.yield(VTHREAD_SCOPE);
         }
         VirtualThreadMountListener.notifyBeforeYield(asThread(this));
         try {
-            return Continuation.yield(SubstrateUtil.cast(VTHREAD_SCOPE, ContinuationScope.class));
+            return Target_jdk_internal_vm_Continuation.yield(VTHREAD_SCOPE);
         } finally {
             VirtualThreadMountListener.notifyAfterYield(asThread(this));
         }
     }
 
     @Alias //
-    private Continuation cont;
+    private Target_jdk_internal_vm_Continuation cont;
 
     @Alias //
     private Runnable runContinuation;
@@ -323,7 +321,7 @@ public final class Target_java_lang_VirtualThread {
      */
     @Substitute
     private void externalSubmitRunContinuationOrThrow() {
-        ContinuationShadowStack.beforeStart(SubstrateUtil.cast(cont, Target_jdk_internal_vm_Continuation.class));
+        ContinuationShadowStack.beforeStart(cont);
         if (scheduler == DEFAULT_SCHEDULER && Target_java_lang_Thread.currentCarrierThread() instanceof CarrierThread ct) {
             try {
                 ct.getPool().externalSubmit(ForkJoinTask.adapt(runContinuation));

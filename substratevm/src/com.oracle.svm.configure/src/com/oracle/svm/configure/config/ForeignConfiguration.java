@@ -52,21 +52,14 @@ public final class ForeignConfiguration extends ConfigurationBase<ForeignConfigu
     public record ConfigurationFunctionDescriptor(String returnType, List<String> parameterTypes) implements JsonPrintable {
         @Override
         public void printJson(JsonWriter writer) throws IOException {
-            writer.appendKeyValue("returnType", returnType).appendSeparator()
-                            .quote("parameterTypes").appendFieldSeparator().print(parameterTypes);
+            ForeignConfigurationWriter.printDescriptor(writer, returnType, parameterTypes);
         }
     }
 
     public record StubDesc(UnresolvedAccessCondition condition, ConfigurationFunctionDescriptor desc, Map<String, Object> linkerOptions) implements JsonPrintable {
         @Override
         public void printJson(JsonWriter writer) throws IOException {
-            writer.appendObjectStart();
-            AccessConditionPrintable.printConditionAttribute(condition, writer, true);
-            desc.printJson(writer);
-            if (!linkerOptions.isEmpty()) {
-                writer.appendSeparator().quote("options").appendFieldSeparator().print(linkerOptions);
-            }
-            writer.appendObjectEnd();
+            ForeignConfigurationWriter.printStub(writer, condition, desc.returnType(), desc.parameterTypes(), linkerOptions);
         }
     }
 

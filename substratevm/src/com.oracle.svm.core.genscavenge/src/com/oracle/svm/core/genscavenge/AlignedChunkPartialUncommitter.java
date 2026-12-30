@@ -32,6 +32,7 @@ import org.graalvm.word.UnsignedWord;
 import com.oracle.svm.core.genscavenge.compacting.CompactingAlignedChunkAccess;
 import com.oracle.svm.core.genscavenge.compacting.ObjectMoveInfo;
 import com.oracle.svm.core.util.PointerUtils;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -59,7 +60,7 @@ public final class AlignedChunkPartialUncommitter {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void maybeUncommitOrFillDeadObjectGap(AlignedHeapChunk.AlignedHeader chunk, Pointer start, Pointer nextLiveObject) {
+    public static void maybeUncommitOrFillDeadObjectGap(AlignedHeader chunk, Pointer start, Pointer nextLiveObject) {
         /*
          * The next compacting GC may store ObjectMoveInfo directly before the next live object,
          * so that part of the gap must stay committed (and it may be filled below).
@@ -74,12 +75,12 @@ public final class AlignedChunkPartialUncommitter {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void maybeUncommitUnusedTail(AlignedHeapChunk.AlignedHeader chunk) {
+    public static void maybeUncommitUnusedTail(AlignedHeader chunk) {
         maybeUncommitPages(chunk, HeapChunk.getTopPointer(chunk), HeapChunk.getEndPointer(chunk));
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static void maybeUncommitPages(AlignedHeapChunk.AlignedHeader chunk, Pointer unalignedStart, Pointer unalignedEnd) {
+    private static void maybeUncommitPages(AlignedHeader chunk, Pointer unalignedStart, Pointer unalignedEnd) {
         assert isSupported();
         assert chunk.getAllPinned() : "only all-pinned chunks will never be used for allocation or compaction again";
         assert unalignedStart.belowOrEqual(unalignedEnd);

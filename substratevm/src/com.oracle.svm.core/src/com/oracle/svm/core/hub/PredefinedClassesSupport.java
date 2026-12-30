@@ -52,9 +52,11 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -90,7 +92,10 @@ public final class PredefinedClassesSupport {
         static final HostedOptionKey<Boolean> SupportPredefinedClasses = new HostedOptionKey<>(true);
     }
 
-    public static final String ENABLE_BYTECODES_OPTION = SubstrateOptionsParser.commandArgument(Options.SupportPredefinedClasses, "+");
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static String enableBytecodesOption() {
+        return SubstrateOptionsParser.commandArgument(Options.SupportPredefinedClasses, "+");
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class) private Consumer<Class<?>> validator = null;
 
@@ -104,7 +109,7 @@ public final class PredefinedClassesSupport {
         return supportsBytecodes() && !singleton().predefinedClassesByHash.isEmpty();
     }
 
-    @Fold
+    @GuestFold
     static PredefinedClassesSupport singleton() {
         return ImageSingletons.lookup(PredefinedClassesSupport.class);
     }
@@ -167,9 +172,13 @@ public final class PredefinedClassesSupport {
          * com.oracle.svm.hosted.reflect.serialize.SerializationFeature}, since we cannot extract
          * lambda-class information from the capturing class.
          */
-        if (Serializable.class.isAssignableFrom(lambdaClass) &&
-                        SerializationSupport.currentLayer().isLambdaCapturingClassRegistered(LambdaUtils.capturingClass(lambdaClass.getName()))) {
-            registerLambdaWriteReplaceForSerialization(lambdaClass);
+        if (Serializable.class.isAssignableFrom(lambdaClass)) {
+            GuestAccess guest = GuestAccess.get();
+            var registry = guest.lookupType(SerializationRegistry.class);
+            var isRegistered = guest.lookupMethod(registry, "isLambdaCapturingClassRegistered", String.class);
+            if (guest.invoke(isRegistered, GuestImageSingletonSupport.lookup(registry), guest.asGuestString(LambdaUtils.capturingClass(lambdaClass.getName()))).asBoolean()) {
+                registerLambdaWriteReplaceForSerialization(lambdaClass);
+            }
         }
     }
 

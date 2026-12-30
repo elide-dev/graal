@@ -35,6 +35,11 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
+
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * No-op implementation of {@link RuntimeJNIAccessSupport}.
@@ -44,7 +49,22 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
  * accessed occasionally, so an implementation is still required.
  */
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
-public class WebImageRuntimeJNIAccessSupport implements RuntimeJNIAccessSupport {
+public class WebImageRuntimeJNIAccessSupport implements RuntimeJNIAccessSupport, JVMCIRegistrationSupport {
+    @Override
+    public void register(AccessCondition condition, boolean preserved, ResolvedJavaType type) {
+        // No JNI in Web Image.
+    }
+
+    @Override
+    public void register(AccessCondition condition, boolean preserved, ResolvedJavaMethod method) {
+        // No JNI in Web Image.
+    }
+
+    @Override
+    public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, ResolvedJavaField field) {
+        // No JNI in Web Image.
+    }
+
     @Override
     public void register(AccessCondition condition, boolean preserved, Class<?> clazz) {
         // Do nothing.

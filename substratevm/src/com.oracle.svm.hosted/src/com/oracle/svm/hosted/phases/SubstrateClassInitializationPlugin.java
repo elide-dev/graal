@@ -27,10 +27,8 @@ package com.oracle.svm.hosted.phases;
 import java.util.function.Supplier;
 
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
-import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 
-import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.FrameState;
 import jdk.graal.compiler.nodes.ValueNode;
@@ -41,12 +39,6 @@ import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class SubstrateClassInitializationPlugin implements ClassInitializationPlugin {
-
-    private final SVMHost host;
-
-    public SubstrateClassInitializationPlugin(SVMHost host) {
-        this.host = host;
-    }
 
     @Override
     public boolean supportsLazyInitialization(ConstantPool cp) {
@@ -64,8 +56,7 @@ public class SubstrateClassInitializationPlugin implements ClassInitializationPl
         if (requiredForTypeReached ||
                         EnsureClassInitializedNode.needsRuntimeInitialization(builder.getMethod().getDeclaringClass(), type)) {
             assert !type.isArray() : "Array types must not have initialization nodes: " + type.getName();
-            SnippetReflectionProvider snippetReflection = builder.getSnippetReflection();
-            emitEnsureClassInitialized(builder, snippetReflection.forObject(host.dynamicHub(type)), frameState.get());
+            emitEnsureClassInitialized(builder, builder.getConstantReflection().asJavaClass(type), frameState.get());
             return true;
         }
         return false;

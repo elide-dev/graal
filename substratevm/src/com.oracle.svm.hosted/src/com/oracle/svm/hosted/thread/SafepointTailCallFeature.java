@@ -50,7 +50,7 @@ final class SafepointTailCallFeature implements InternalFeature {
          * The method used for tail calls is not invoked in a snippet, so static analysis and the
          * compile queue do not automatically see it as invoked. Register it manually as compiled.
          */
-        access.registerAsRoot((AnalysisMethod) SafepointSlowpath.ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT.findMethod(access.getMetaAccess()), true,
+        access.registerAsRoot((AnalysisMethod) SafepointSlowpath.ForeignCalls.ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT.findMethod(access.getMetaAccess()), true,
                         "Safepoint tail-call target, registered in " + SafepointTailCallFeature.class);
     }
 }

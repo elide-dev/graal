@@ -29,7 +29,7 @@ import java.lang.reflect.Modifier;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.hosted.annotation.CustomSubstitutionMethod;
 import com.oracle.svm.hosted.webimage.options.WebImageOptions;
 import com.oracle.svm.hosted.webimage.phases.WebImageHostedGraphKit;
@@ -83,7 +83,7 @@ public class WebImageWasmJNINativeCallWrapperMethod extends CustomSubstitutionMe
         WebImageHostedGraphKit kit = new WebImageHostedGraphKit(debug, providers, method, purpose);
         JavaConstant errorMessage = providers.getConstantReflection().forString(method.format("Found unsupported native method %H.%n(%P)"));
         ConstantNode errorConstant = kit.append(ConstantNode.forConstant(errorMessage, providers.getMetaAccess()));
-        kit.createInvokeWithExceptionAndUnwind(ImplicitExceptions.class, "throwLinkageError", CallTargetNode.InvokeKind.Static, errorConstant);
+        kit.createInvokeWithExceptionAndUnwind(ImplicitExceptionRuntimeCalls.class, "throwLinkageError", CallTargetNode.InvokeKind.Static, errorConstant);
         kit.append(new UnreachableControlSinkNode());
         return kit.finalizeGraph();
     }

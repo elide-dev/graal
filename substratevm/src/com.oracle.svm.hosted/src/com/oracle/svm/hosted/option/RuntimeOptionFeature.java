@@ -24,34 +24,31 @@
  */
 package com.oracle.svm.hosted.option;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
+import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CLongPointer;
 import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.nativeimage.impl.RuntimeOptionsSupport;
 
-import com.oracle.graal.pointsto.ObjectScanner;
-import com.oracle.graal.pointsto.heap.HostedValuesProvider;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
-import com.oracle.svm.guest.staging.SubstrateGuestOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.SubstrateGuestOptions;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag;
-import com.oracle.svm.guest.staging.option.RuntimeOptionParser;
-import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
+import com.oracle.svm.guest.staging.option.RuntimeOptionSetup;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.c.AppLayerCGlobalTracking;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 import com.oracle.svm.hosted.heap.ImageHeapObjectAdder;
@@ -60,16 +57,20 @@ import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.imagelayer.LayeredImageUtils;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.shared.option.CommonOptionNames;
 import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.MultiOptionValue;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.options.OptionDescriptor;
 import jdk.graal.compiler.options.OptionKey;
+import jdk.graal.compiler.options.OptionsParser;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
 
 @AutomaticallyRegisteredFeature
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
@@ -82,8 +83,6 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
     private CGlobalData<CLongPointer> defaultValues;
     private CGlobalData<CCharPointer> defaultStrings;
 
-    private RuntimeOptionParser runtimeOptionParser;
-
     @Override
     public List<Class<? extends Feature>> getRequiredFeatures() {
         return ImageLayerBuildingSupport.buildingImageLayer() ? List.of(CGlobalDataFeature.class) : List.of();
@@ -92,13 +91,8 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            /*
-             * Do not also register copies in the guest because their state could diverge. GR-77528
-             * tracks moving the sole registration into the guest once that path can be verified.
-             */
-            runtimeOptionParser = new RuntimeOptionParser();
-            ImageSingletons.add(RuntimeOptionParser.class, runtimeOptionParser);
-            ImageSingletons.add(RuntimeOptionsSupport.class, RuntimeOptionValues.createRuntimeOptionsSupport());
+            GuestAccess guest = GuestAccess.get();
+            guest.invokeStatic(guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "installParser"));
         }
 
         if (ImageLayerBuildingSupport.buildingSharedLayer()) {
@@ -116,22 +110,25 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
             defaultValues = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultValues);
             defaultStrings = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultStrings);
         }
-        ImageSingletons.add(IsolateArgumentParser.DefaultValuesProvider.class, this);
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            ImageSingletons.add(IsolateArgumentParser.DefaultValuesProvider.class, this);
+        }
     }
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
         FeatureImpl.DuringSetupAccessImpl access = (FeatureImpl.DuringSetupAccessImpl) a;
+        GuestAccess guest = GuestAccess.get();
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            access.registerObjectReachabilityHandler(this::collectOptionKeys, OptionKey.class);
+            var collect = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "collectOptionKey", OptionKey.class);
+            access.registerObjectReachabilityHandler(key -> guest.invokeStatic(collect, key), guest.elements.jdk_graal_compiler_options_OptionKey);
         } else {
-            HostedValuesProvider hostedValuesProvider = access.getUniverse().getHostedValuesProvider();
-            access.registerObjectReachableCallback((analysisAccess, object, reason) -> {
-                // JVMCI migration blocked by GR-77528: Move runtime option singleton registration
-                // into the guest context
-                OptionKey<?> optionKey = hostedValuesProvider.asObject(OptionKey.class, object);
-                collectOptionKeysExtension(analysisAccess, optionKey, reason);
-            }, GuestAccess.elements().jdk_graal_compiler_options_OptionKey);
+            access.registerObjectReachableCallback((analysisAccess, key, reason) -> {
+                if (!guest.lookupType(HostedOptionKey.class).isInstance(key)) {
+                    var constant = (ImageHeapConstant) access.getUniverse().lookup(key);
+                    VMError.guarantee(constant.isInSharedLayer(), "Newly seen key outside of base layer %s", key);
+                }
+            }, guest.elements.jdk_graal_compiler_options_OptionKey);
             if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
                 ImageHeapObjectAdder.singleton().registerObjectAdder(this::addDefaultValuesObject);
             }
@@ -144,7 +141,8 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         HostedOptionParser optionParser = accessImpl.getImageClassLoader().classLoaderSupport.getHostedOptionParser();
         boolean firstImage = ImageLayerBuildingSupport.firstImageBuild();
         if (firstImage) {
-            registerAlwaysAvailableOptions(optionParser);
+            GuestAccess guest = GuestAccess.get();
+            guest.invokeStatic(guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "registerRequiredOptions"));
         }
         for (var descriptor : optionParser.getAllRuntimeOptions().getValues()) {
             if (descriptor.getOptionKey() instanceof RuntimeOptionKey<?> runtimeOptionKey && runtimeOptionKey.shouldRegisterForIsolateArgumentParser()) {
@@ -155,7 +153,10 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
                      * should get parsed by the IsolateArgumentParser are added to this list.
                      */
                     IsolateArgumentParser.singleton().register(runtimeOptionKey);
-                    registerOptionAsRead(accessImpl, runtimeOptionKey.getDescriptor().getDeclaringClass(), runtimeOptionKey.getName());
+                    var field = registerOptionAsRead(accessImpl, descriptor.getDeclaringClass(), descriptor.getFieldName());
+                    if (GuestAccess.get().isFullyIsolated()) {
+                        registerGuestIsolateOption(field, runtimeOptionKey);
+                    }
                 } else {
                     /*
                      * All runtime options must have already been installed within the base layer.
@@ -168,6 +169,11 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
 
         if (firstImage) {
             IsolateArgumentParser.singleton().sealOptions();
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                var parserType = guest.lookupType(IsolateArgumentParser.class);
+                guest.invoke(guest.lookupMethod(parserType, "sealOptions"), GuestImageSingletonSupport.lookup(parserType));
+            }
         } else if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             /* Ensure that the default values are registered and seen by the analysis. */
             CGlobalDataFeature.singleton().registerWithGlobalSymbol(defaultValues);
@@ -178,15 +184,96 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         }
     }
 
-    /// Registers parser options that must be available independently of runtime option references.
-    /// PrintFlags options are looked up by name, while `UnlockDiagnosticVMOptions` is a no-op
-    /// compatibility flag with no other runtime consumer.
-    private static void registerAlwaysAvailableOptions(HostedOptionParser optionParser) {
-        RuntimeOptionParser parser = RuntimeOptionParser.singleton();
-        UnmodifiableEconomicMap<String, OptionDescriptor> allRuntimeOptions = optionParser.getAllRuntimeOptions();
-        parser.addDescriptor(allRuntimeOptions.get(CommonOptionNames.PrintFlags));
-        parser.addDescriptor(allRuntimeOptions.get(CommonOptionNames.PrintFlagsWithExtraHelp));
-        parser.addDescriptor(allRuntimeOptions.get(SubstrateGuestOptions.UnlockDiagnosticVMOptions.getName()));
+    /**
+     * Only the options declared by the guest are used by its hosted code. Keys are compared by
+     * identity, so translate explicit overrides through the declaring fields in the guest VM.
+     * Keeping defaults out of the map preserves HostedOptionKey.hasBeenSet().
+     */
+    public static void installGuestHostedValues(UnmodifiableEconomicMap<OptionKey<?>, Object> options, ImageClassLoader loader) {
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            return;
+        }
+        /*
+         * The private runtime archive does not publish service providers. Let the generated
+         * descriptors attach to their guest option keys before any fold reads their values.
+         * Substitution predicates also need hosted descriptors to format command-line options.
+         */
+        for (var descriptors : OptionsParser.getOptionsLoader()) {
+            if (loader.hasGuestRuntimeBytecodes(descriptors.getClass())) {
+                var type = guest.lookupType(descriptors.getClass());
+                JavaConstant provider = JVMCIReflectionUtil.newInstance(type);
+                var get = guest.lookupMethod(type, "get", String.class);
+                for (OptionDescriptor descriptor : descriptors) {
+                    JavaConstant result = guest.invoke(get, provider, guest.asGuestString(descriptor.getName()));
+                    VMError.guarantee(!result.isNull(), "Missing guest option descriptor %s", descriptor.getName());
+                }
+            }
+        }
+        List<JavaConstant> keys = new ArrayList<>();
+        List<JavaConstant> values = new ArrayList<>();
+        var stagingModule = guest.getModule(guest.lookupType(SubstrateGuestOptions.class));
+        for (OptionDescriptor descriptor : loader.classLoaderSupport.getHostedOptionParser().getAllHostedOptions().getValues()) {
+            OptionKey<?> key = descriptor.getOptionKey();
+            Class<?> holder = descriptor.getDeclaringClass();
+            // Lists of build inputs (header search paths, metadata resources, etc.) are
+            // consumed by builder features. Only scalar overrides are needed by guest folds.
+            if (options.containsKey(key) && !(options.get(key) instanceof MultiOptionValue<?>)) {
+                boolean packaged = loader.hasGuestRuntimeBytecodes(holder);
+                var guestHolder = packaged ? guest.lookupType(holder) : guest.optionalLookupType(holder);
+                if (!packaged && (guestHolder == null || !stagingModule.equals(guest.getModule(guestHolder)))) {
+                    continue;
+                }
+                guestHolder.initialize();
+                keys.add(JVMCIReflectionUtil.readStaticField(guestHolder, descriptor.getFieldName()));
+                values.add(asGuestValue(guest, options.get(key)));
+            }
+        }
+        var install = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "installHostedValues", OptionKey[].class, Object[].class);
+        guest.invokeStatic(install, guest.asArrayConstant(guest.elements.jdk_graal_compiler_options_OptionKey, keys.toArray(JavaConstant[]::new)),
+                        guest.asArrayConstant(guest.elements.java_lang_Object, values.toArray(JavaConstant[]::new)));
+    }
+
+    /**
+     * The builder keeps its own values for compilation. Copy the explicit defaults to the
+     * isolated VM using the corresponding guest option fields, so that updates to the option
+     * cache affect the same keys that the runtime parser will see.
+     */
+    public static void installGuestValues(UnmodifiableEconomicMap<OptionKey<?>, Object> options, EconomicSet<String> names) {
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            return;
+        }
+        JavaConstant[] keys = new JavaConstant[options.size()];
+        JavaConstant[] values = new JavaConstant[options.size()];
+        int index = 0;
+        var cursor = options.getEntries();
+        while (cursor.advance()) {
+            OptionKey<?> key = cursor.getKey();
+            OptionDescriptor descriptor = key.loadDescriptor();
+            VMError.guarantee(descriptor != null, "Missing descriptor for runtime option %s", key);
+            var field = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(descriptor.getDeclaringClass()), descriptor.getFieldName());
+            keys[index] = guestOptionKey(field, key);
+            values[index++] = asGuestValue(guest, cursor.getValue());
+        }
+        var install = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "installValues", String[].class, OptionKey[].class, Object[].class);
+        guest.invokeStatic(install, guest.asGuestStringArray(names.toArray(new String[names.size()])),
+                        guest.asArrayConstant(guest.elements.jdk_graal_compiler_options_OptionKey, keys), guest.asArrayConstant(guest.lookupType(Object.class), values));
+    }
+
+    private static JavaConstant asGuestValue(GuestAccess guest, Object value) {
+        if (value == null) {
+            return JavaConstant.NULL_POINTER;
+        }
+        if (value instanceof String string) {
+            return guest.asGuestString(string);
+        }
+        if (value instanceof Enum<?> constant) {
+            return JVMCIReflectionUtil.readStaticField(guest.lookupType(constant.getDeclaringClass()), constant.name());
+        }
+        JavaConstant primitive = JavaConstant.forBoxedPrimitive(value);
+        VMError.guarantee(primitive != null, "Unsupported guest option value of type %s", value.getClass());
+        return guest.boxPrimitive(primitive);
     }
 
     @Override
@@ -197,36 +284,6 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
     @Override
     public CGlobalData<CCharPointer> getDefaultStrings() {
         return Objects.requireNonNull(defaultStrings);
-    }
-
-    @SuppressWarnings("unused")
-    private void collectOptionKeys(OptionKey<?> optionKey) {
-        if (optionKey instanceof HostedOptionKey<?>) {
-            /* HostedOptionKey's are reached when building the NativeImage driver executable. */
-            return;
-        }
-        OptionDescriptor optionDescriptor = optionKey.getDescriptor();
-        if (optionDescriptor == null) {
-            throw VMError.shouldNotReachHere("No OptionDescriptor registered for an OptionKey. Often that is the result of an incomplete build. " +
-                            "The registration code is generated by an annotation processor at build time, so a clean and full rebuild often helps to solve this problem");
-        }
-
-        if (optionDescriptor.getContainer().optionsAreDiscoverable()) {
-            runtimeOptionParser.addDescriptor(optionDescriptor);
-        }
-    }
-
-    @SuppressWarnings("unused")
-    private static void collectOptionKeysExtension(DuringAnalysisAccess access, OptionKey<?> optionKey, ObjectScanner.ScanReason reason) {
-        if (optionKey instanceof HostedOptionKey<?>) {
-            /*
-             * HostedOptionKey's are reached when building the NativeImage driver executable.
-             */
-            return;
-        }
-
-        ImageHeapConstant ihc = (ImageHeapConstant) ((FeatureImpl.DuringAnalysisAccessImpl) access).getUniverse().getSnippetReflection().forObject(optionKey);
-        VMError.guarantee(ihc.isInSharedLayer(), "Newly seen key outside of base layer %s", optionKey);
     }
 
     /**
@@ -261,13 +318,32 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         heap.addObject(defaultStrings, false, addReason);
     }
 
-    public static void registerOptionAsRead(FeatureImpl.BeforeAnalysisAccessImpl accessImpl, Class<?> clazz, String fieldName) {
-        try {
-            Field javaField = clazz.getField(fieldName);
-            AnalysisField analysisField = accessImpl.getMetaAccess().lookupJavaField(javaField);
-            accessImpl.registerAsRead(analysisField, "it is a runtime option field");
-        } catch (NoSuchFieldException | SecurityException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+    public static ResolvedJavaField registerOptionAsRead(FeatureImpl.BeforeAnalysisAccessImpl access, Class<?> clazz, String fieldName) {
+        var field = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(clazz), fieldName);
+        access.registerAsRead(access.getUniverse().lookup(field), "it is a runtime option field");
+        return field;
+    }
+
+    /**
+     * The builder selects the active isolate options and emits their native defaults. The guest
+     * parser must use the same indices but its own static keys, since lookup compares by identity.
+     */
+    private static void registerGuestIsolateOption(ResolvedJavaField field, RuntimeOptionKey<?> option) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant key = guestOptionKey(field, option);
+        var type = guest.lookupType(IsolateArgumentParser.class);
+        guest.invoke(guest.lookupMethod(type, "register", RuntimeOptionKey.class), GuestImageSingletonSupport.lookup(type), key);
+        int index = guest.invokeStatic(guest.lookupMethod(type, "getOptionIndex", RuntimeOptionKey.class), key).asInt();
+        VMError.guarantee(index == IsolateArgumentParser.getOptionIndex(option), "Isolate option index mismatch for %s", option.getName());
+    }
+
+    private static JavaConstant guestOptionKey(ResolvedJavaField field, OptionKey<?> option) {
+        GuestAccess guest = GuestAccess.get();
+        field.getDeclaringClass().initialize();
+        JavaConstant key = guest.getProviders().getConstantReflection().readFieldValue(field, null);
+        var getName = guest.lookupMethod(guest.lookupType(OptionKey.class), "getName");
+        String name = guest.asHostString(guest.invoke(getName, key));
+        VMError.guarantee(option.getName().equals(name), "Guest option %s differs from %s", name, option.getName());
+        return key;
     }
 }

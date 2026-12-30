@@ -254,14 +254,15 @@ public class SourceCache {
      *
      * @param filePath a prototype path for a file to be included in the cache derived from the name
      *            of some associated class.
+     * @param moduleName name of the module that defines the type, or null for an unnamed module
      * @return a path identifying the cached file or null if the candidate cannot be found.
      */
-    public Path resolve(Path filePath, Class<?> clazz) {
+    public Path resolve(Path filePath, String moduleName) {
         File cachedFile = findCandidate(filePath);
         if (cachedFile == null) {
-            return tryCacheFile(filePath, clazz);
+            return tryCacheFile(filePath, moduleName);
         } else {
-            return checkCacheFile(filePath, clazz);
+            return checkCacheFile(filePath, moduleName);
         }
     }
 
@@ -291,16 +292,12 @@ public class SourceCache {
      *
      * @param filePath a path appended to each of the cache's source roots in turn until an
      *            acceptable source file is found and copied to the local source directory.
+     * @param moduleName name of the module that defines the type, or null for an unnamed module
      * @return the supplied path if the file has been located and copied to the local sources
      *         directory or null if it was not found or the copy failed.
      */
-    protected Path tryCacheFile(Path filePath, Class<?> clazz) {
+    protected Path tryCacheFile(Path filePath, String moduleName) {
         final Path targetPath = cachedPath(filePath);
-        String moduleName = null;
-        if (clazz != null) {
-            /* Paths require the module name as prefix */
-            moduleName = clazz.getModule().getName();
-        }
 
         if (moduleName != null) {
             for (String specialRootModule : SourceRoots.specialRootModules) {
@@ -361,16 +358,12 @@ public class SourceCache {
      *
      * @param filePath a path appended to each of the cache's source roots in turn until an matching
      *            original source is found for comparison against the local source directory.
+     * @param moduleName name of the module that defines the type, or null for an unnamed module
      * @return the supplied path if the file is up to date or if an updated version has been copied
      *         to the local sources directory or null if was not found or the copy failed.
      */
-    protected Path checkCacheFile(Path filePath, Class<?> clazz) {
+    protected Path checkCacheFile(Path filePath, String moduleName) {
         Path targetPath = cachedPath(filePath);
-        String moduleName = null;
-        if (clazz != null) {
-            /* Paths require the module name as prefix */
-            moduleName = clazz.getModule().getName();
-        }
 
         if (moduleName != null) {
             for (String specialRootModule : SourceRoots.specialRootModules) {
@@ -393,7 +386,7 @@ public class SourceCache {
                                 /* delete the target file as it is invalid */
                                 targetPath.toFile().delete();
                                 /* have another go at caching it */
-                                return tryCacheFile(filePath, clazz);
+                                return tryCacheFile(filePath, moduleName);
                             }
                         }
                     }
@@ -418,7 +411,7 @@ public class SourceCache {
                 /* delete the target file as it is invalid */
                 targetPath.toFile().delete();
                 /* have another go at caching it */
-                return tryCacheFile(filePath, clazz);
+                return tryCacheFile(filePath, moduleName);
             }
         }
         /* delete the cached file as it is invalid */

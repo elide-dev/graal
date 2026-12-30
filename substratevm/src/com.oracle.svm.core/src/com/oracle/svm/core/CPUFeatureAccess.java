@@ -26,15 +26,16 @@ package com.oracle.svm.core;
 
 import java.util.EnumSet;
 
-import com.oracle.svm.shared.Uninterruptible;
 import org.graalvm.nativeimage.ImageSingletons;
 
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
+
 import jdk.graal.compiler.nodes.spi.LoweringProvider;
 import jdk.vm.ci.code.Architecture;
 
 public interface CPUFeatureAccess {
-    @Fold
+    @GuestFold
     static CPUFeatureAccess singleton() {
         return ImageSingletons.lookup(CPUFeatureAccess.class);
     }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,16 +27,19 @@ package com.oracle.svm.core.image;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+
 import jdk.vm.ci.meta.ResolvedJavaType;
 
-public interface ImageHeapObject {
+public interface ImageHeapObject extends ObjectHeader.PartitionedObject {
     long getSize();
 
     Object getWrapped();
 
     Object getObject();
 
-    Class<?> getObjectClass();
+    /** Whether this object holds class metadata, independent of the VM that owns it. */
+    boolean isDynamicHub();
 
     @Platforms(Platform.HOSTED_ONLY.class)
     ResolvedJavaType getObjectType();
@@ -48,6 +51,7 @@ public interface ImageHeapObject {
     /** Returns the heap-base relative offset of this object. */
     long getOffset();
 
+    @Override
     ImageHeapPartition getPartition();
 
     /**
@@ -55,6 +59,7 @@ public interface ImageHeapObject {
      * identity hash code is derived from its immutable value at run time (see
      * {@code ObjectHeader#hasIdentityHashFromValue}).
      */
+    @Override
     default boolean isIdentityHashCodeFromValue() {
         return false;
     }

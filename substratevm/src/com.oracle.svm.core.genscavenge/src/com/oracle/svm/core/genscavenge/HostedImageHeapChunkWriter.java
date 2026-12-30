@@ -27,7 +27,6 @@ package com.oracle.svm.core.genscavenge;
 import java.nio.ByteBuffer;
 import java.util.List;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.struct.SizeOf;
@@ -36,7 +35,9 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.c.struct.OffsetOf;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.image.ImageHeapObject;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
 import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.NumUtil;
@@ -59,12 +60,12 @@ final class HostedImageHeapChunkWriter implements ImageHeapChunkWriter {
         buffer = heapBuffer;
         layoutToBufferAddend = NumUtil.safeToInt(layoutToBufferOffsetAddend);
 
-        headerSize = SizeOf.get(HeapChunk.Header.class);
-        topOffsetAt = OffsetOf.get(HeapChunk.Header.class, "TopOffset");
-        endOffsetAt = OffsetOf.get(HeapChunk.Header.class, "EndOffset");
-        spaceOffsetAt = OffsetOf.get(HeapChunk.Header.class, "Space");
-        offsetToPreviousChunkAt = OffsetOf.get(HeapChunk.Header.class, "OffsetToPreviousChunk");
-        offsetToNextChunkAt = OffsetOf.get(HeapChunk.Header.class, "OffsetToNextChunk");
+        headerSize = SizeOf.get(Header.class);
+        topOffsetAt = OffsetOf.get(Header.class, "TopOffset");
+        endOffsetAt = OffsetOf.get(Header.class, "EndOffset");
+        spaceOffsetAt = OffsetOf.get(Header.class, "Space");
+        offsetToPreviousChunkAt = OffsetOf.get(Header.class, "OffsetToPreviousChunk");
+        offsetToNextChunkAt = OffsetOf.get(Header.class, "OffsetToNextChunk");
     }
 
     private int getChunkOffsetInBuffer(int chunkPosition) {

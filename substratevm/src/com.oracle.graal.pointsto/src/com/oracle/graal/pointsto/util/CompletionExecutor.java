@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
 
 import com.oracle.graal.pointsto.BigBang;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Activation;
@@ -170,7 +171,8 @@ public class CompletionExecutor {
             startTime = System.nanoTime();
         }
         Throwable thrown = null;
-        try (DebugContext localDebug = command.getDebug(bb.getOptions(), bb.getDebugHandlerFactories());
+        try (var guestScope = GuestAccess.get().enterGuestScope();
+                        DebugContext localDebug = command.getDebug(bb.getOptions(), bb.getDebugHandlerFactories());
                         Scope s = localDebug.scope("Operation");
                         Activation a = localDebug.activate()) {
             bb.getHostVM().recordActivity();

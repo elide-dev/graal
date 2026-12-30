@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,6 +27,8 @@ package com.oracle.svm.core.methodhandles;
 import static com.oracle.svm.core.annotate.TargetElement.CONSTRUCTOR_NAME;
 import static com.oracle.svm.shared.util.VMError.unsupportedFeature;
 
+import jdk.vm.ci.meta.JavaConstant;
+import com.oracle.svm.util.GuestAccess;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.AccessibleObject;
@@ -49,16 +51,16 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
-import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
-import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.RuntimeClassLoading.NoRuntimeClassLoading;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.invoke.MethodHandleUtils;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
-import com.oracle.svm.core.reflect.SubstrateAccessor;
-import com.oracle.svm.core.reflect.SubstrateConstructorAccessor;
-import com.oracle.svm.core.reflect.SubstrateMethodAccessor;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.reflect.SubstrateAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateMethodAccessor;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Constructor;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Field;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Method;
@@ -95,7 +97,7 @@ final class Target_java_lang_invoke_MethodHandle {
      * builder computes the value for the handles in the image heap and {@link #bindTo} derives it
      * for the handles it creates from them.
      */
-    @Inject @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = LinkInfoComputer.class) //
+    @Inject @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.methodhandles.LinkInfoComputer") //
     MethodHandleLinkInfo linkInfo;
 
     @Alias
@@ -410,7 +412,7 @@ final class Target_java_lang_invoke_DirectMethodHandle {
     @Substitute
     void ensureInitialized() {
         // This method is also intrinsified to avoid initialization altogether whenever possible.
-        EnsureClassInitializedNode.ensureClassInitialized(member.getDeclaringClass());
+        KnownIntrinsics.ensureClassInitialized(member.getDeclaringClass());
     }
 }
 
@@ -441,14 +443,19 @@ final class Target_java_lang_invoke_MethodHandleImpl_WrappedMember {
  * run during the analysis, and a handle may be scanned before the task that registers it runs.
  */
 @Platforms(Platform.HOSTED_ONLY.class)
-final class LinkInfoComputer implements FieldValueTransformerWithAvailability {
+final class LinkInfoComputer implements JVMCIFieldValueTransformerWithAvailability {
     @Override
     public boolean isAvailable() {
         return BuildPhaseProvider.isAnalysisFinished();
     }
 
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        return RuntimeMethodHandleLinker.isAvailable() ? RuntimeMethodHandleLinker.singleton().hostedLinkInfo(receiver) : null;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        if (!RuntimeMethodHandleLinker.isAvailable()) {
+            return JavaConstant.NULL_POINTER;
+        }
+        GuestAccess guest = GuestAccess.get();
+        MethodHandle handle = guest.asHostObject(MethodHandle.class, receiver);
+        return guest.getSnippetReflection().forObject(RuntimeMethodHandleLinker.singleton().hostedLinkInfo(handle));
     }
 }

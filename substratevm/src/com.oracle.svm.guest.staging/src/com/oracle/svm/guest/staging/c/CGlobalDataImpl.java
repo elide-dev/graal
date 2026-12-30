@@ -116,6 +116,15 @@ public final class CGlobalDataImpl<T extends PointerBase> extends CGlobalData<T>
         return bytesSupplier == null && sizeSupplier == null;
     }
 
+    /**
+     * Create the builder's layout description for an isolated guest global. The suppliers read
+     * the guest-owned value at layout or write time, just as they do in a shared VM.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static CGlobalDataImpl<?> forImageLayout(String symbolName, Supplier<byte[]> bytes, IntSupplier size, boolean nonConstant, boolean deferred, boolean forwardReference) {
+        return new CGlobalDataImpl<>(symbolName, bytes, size, nonConstant, deferred, forwardReference);
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     private CGlobalDataImpl(String symbolName, Supplier<byte[]> bytesSupplier, IntSupplier sizeSupplier, boolean nonConstant, boolean deferred, boolean appLayerForwardReference) {
         assert deferred && bytesSupplier != null && sizeSupplier != null ||

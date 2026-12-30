@@ -30,22 +30,20 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
-import com.oracle.svm.core.BuilderUtil;
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
-import com.oracle.svm.core.code.IsolateLeaveStub;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.BuilderUtil;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.core.code.IsolateLeaveStub;
+import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -53,9 +51,8 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * This singleton is made layer aware automatically by the matching of
- * {@link CEntryPointCallStubMethod} across layers with their analysis id. However, the
- * {@link CEntryPointCallStubSupport#cFunctionPointerCache} is currently duplicated across layers as
- * we cannot reload the {@link BoxedRelocatedPointer} across layers.
+ * {@link CEntryPointCallStubMethod} across layers with their analysis id. The boxed target
+ * held by each Java stub is specific to its image layer.
  */
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public final class CEntryPointCallStubSupport {
@@ -66,12 +63,6 @@ public final class CEntryPointCallStubSupport {
     private final BigBang bb;
     private final Map<AnalysisMethod, AnalysisMethod> methodToStub = new ConcurrentHashMap<>();
     private final Map<AnalysisMethod, AnalysisMethod> methodToJavaStub = new ConcurrentHashMap<>();
-
-    /**
-     * Cache the BoxedRelocatedPointer objects to ensure that the same constant is seen during
-     * analysis and compilation.
-     */
-    private final ConcurrentHashMap<CFunctionPointer, BoxedRelocatedPointer> cFunctionPointerCache = new ConcurrentHashMap<>();
 
     CEntryPointCallStubSupport(BigBang bb) {
         this.bb = bb;
@@ -120,7 +111,7 @@ public final class CEntryPointCallStubSupport {
             if (value == null) {
                 assert !bb.getUniverse().sealed();
                 AnalysisMethod nativeStub = registerStubForMethod(method, () -> CEntryPointData.create(method));
-                CFunctionPointer nativeStubAddress = MethodRefSupport.createMethodPointer(nativeStub);
+                var nativeStubAddress = MethodRefSupport.createMethodPointer(nativeStub);
                 String stubName = BuilderUtil.uniqueStubName(method);
                 ResolvedJavaType holderClass = bb.getMetaAccess().lookupJavaType(IsolateLeaveStub.class).getWrapped();
                 CEntryPointJavaCallStubMethod stub = new CEntryPointJavaCallStubMethod(method.getWrapped(), stubName, holderClass, nativeStubAddress);
@@ -128,10 +119,6 @@ public final class CEntryPointCallStubSupport {
             }
             return value;
         });
-    }
-
-    public BoxedRelocatedPointer getBoxedRelocatedPointer(CFunctionPointer cFunctionPointer) {
-        return cFunctionPointerCache.computeIfAbsent(cFunctionPointer, BoxedRelocatedPointer::new);
     }
 }
 

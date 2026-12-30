@@ -24,25 +24,26 @@
  */
 package com.oracle.svm.hosted.reflect.proxy;
 
-import com.oracle.svm.configure.ConfigurationFile;
-import com.oracle.svm.configure.ProxyConfigurationParser;
-import com.oracle.svm.configure.config.conditional.AccessConditionResolver;
-import com.oracle.svm.core.configure.ConfigurationFiles;
-import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
-import com.oracle.svm.hosted.config.ConfigurationParserUtils;
-import com.oracle.svm.hosted.reflect.NativeImageConditionResolver;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.impl.RuntimeProxyCreationSupport;
 import org.graalvm.nativeimage.impl.RuntimeProxyRegistrySupport;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.configure.ConfigurationFile;
+import com.oracle.svm.configure.ProxyConfigurationParser;
+import com.oracle.svm.configure.config.conditional.AccessConditionResolver;
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.configure.ConfigurationFiles;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
 import com.oracle.svm.core.reflect.proxy.DynamicProxySupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.ImageClassLoader;
+import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
+import com.oracle.svm.hosted.config.ConfigurationParserUtils;
+import com.oracle.svm.hosted.reflect.NativeImageConditionResolver;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 
 @AutomaticallyRegisteredFeature
 public final class DynamicProxyFeature implements InternalFeature {
@@ -55,6 +56,7 @@ public final class DynamicProxyFeature implements InternalFeature {
         DynamicProxySupport dynamicProxySupport = new DynamicProxySupport(imageClassLoader::getDynamicHubClassLoader);
         ImageSingletons.add(DynamicProxyRegistry.class, dynamicProxySupport);
         ImageSingletons.add(RuntimeProxyCreationSupport.class, dynamicProxySupport);
+        GuestImageSingletonSupport.installRuntimeInstance(DynamicProxySupport.class, DynamicProxyRegistry.class, RuntimeProxyCreationSupport.class);
         proxyRegistry = new ProxyRegistry(dynamicProxySupport, imageClassLoader);
         /*
          * ImageSingletons registration has to happen after registration to be available for

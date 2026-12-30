@@ -1,0 +1,354 @@
+/*
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.guest.staging.core.identityhashcode;
+
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+
+import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import java.util.SplittableRandom;
+
+import org.graalvm.word.Pointer;
+import org.graalvm.word.SignedWord;
+import org.graalvm.word.impl.Word;
+
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.shared.SharedIntrinsics;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.util.VMError;
+
+import jdk.internal.misc.Unsafe;
+
+/**
+ * Runtime targets and field encoding shared by the identity hash code snippets, GC and image heap
+ * writer. The compiler owns the memory location identity. {@code SubstrateIdentityHashCodeFeature}
+ * uses that same identity for these reads and for the snippet's foreign call.
+ */
+public final class IdentityHashCodeRuntime {
+    private static final FastThreadLocalObject<SplittableRandom> hashCodeGeneratorTL = FastThreadLocalFactory.createObject(SplittableRandom.class, "IdentityHashCodeSupport.hashCodeGeneratorTL");
+
+    private IdentityHashCodeRuntime() {
+    }
+
+    private static native int readInt(Object obj, SignedWord offset);
+
+    private static native long readLong(Object obj, SignedWord offset);
+
+    @SubstrateForeignCallTarget(stubCallingConvention = false)
+    @Uninterruptible(reason = "Prevent a GC interfering with the object's identity hash state.")
+    public static int computeAbsentIdentityHashCode(Object obj) {
+        assert ObjectLayout.singleton().isIdentityHashFieldOptional();
+
+        /*
+         * This code must not be inlined into the snippet because it could be used in an
+         * interruptible method: the individual reads and writes of the object header and hash salt
+         * could be independently spread across a safepoint check where a GC could happen, during
+         * which addresses, header or salt can change. This could cause inconsistent hash values,
+         * corrupted object headers (when modified by GC), or memory corruption and crashes (when
+         * writing the object header to the object's previous location after it has been moved).
+         */
+        ObjectHeader oh = ObjectHeader.singleton();
+        Word objPtr = Word.objectToUntrackedWord(obj);
+        Word header = oh.readHeaderFromPointer(objPtr);
+        if (oh.hasOptionalIdentityHashField(header)) {
+            /*
+             * Between the snippet and execution of this method, another thread could have set the
+             * header bit and a GC could have triggered and added the field.
+             */
+            return readIdentityHashCodeFromField(obj);
+        }
+        if (oh.hasIdentityHashFromValue(header)) {
+            return computeIdentityHashCodeFromValue(obj);
+        }
+        if (!oh.hasIdentityHashFromAddress(header)) {
+            oh.setIdentityHashFromAddress(objPtr, header);
+        }
+        return computeHashCodeFromAddress(obj);
+    }
+
+    @Uninterruptible(reason = "Prevent a GC interfering with the object's identity hash state.")
+    public static int computeHashCodeFromAddress(Object obj) {
+        Word address = Word.objectToUntrackedWord(obj);
+        long salt = Heap.getHeap().getIdentityHashSalt(obj);
+        SignedWord salted = Word.signed(salt).xor(address);
+        int hash = mix32(salted.rawValue()) >>> 1; // shift: ensure positive, same as on HotSpot
+        return (hash == 0) ? 1 : hash; // ensure nonzero
+    }
+
+    /**
+     * Computes the identity hash code of an image heap object that has no identity hash code slot
+     * because its identity hash code is derived from its value. The image builder ensures that the
+     * object's build-time identity hash code is the same value (see
+     * {@link #identityHashCodeFromValueHash}), and that the value it is derived from does not change
+     * at run time.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static int computeIdentityHashCodeFromValue(Object obj) {
+        if (obj instanceof String string) {
+            /* The builder only uses this state for strings with a precomputed non-zero hash. */
+            int valueHash = GuestStagingDependencyBridge.singleton().storedStringHash(string);
+            return identityHashCodeFromValueHash(valueHash);
+        }
+        if (obj instanceof byte[] array) {
+            /* The builder only uses this state for byte arrays in read-only image heap partitions. */
+            return identityHashCodeFromValueHash(byteArrayValueHash(array));
+        }
+        throw VMError.shouldNotReachHere("Unexpected object with a value-derived identity hash code");
+    }
+
+    /**
+     * Number of leading and of trailing elements that {@link #byteArrayValueHash} reads, so that
+     * the cost does not depend on the length of the array.
+     */
+    private static final int BYTE_ARRAY_VALUE_HASH_ELEMENTS = 32;
+
+    /**
+     * A hash of the length and of up to {@link #BYTE_ARRAY_VALUE_HASH_ELEMENTS} leading and trailing
+     * elements of a byte array. Used by the image builder and at run time for byte arrays in
+     * read-only image heap partitions, whose contents never change. Arrays that differ only in
+     * their middle elements collide, which is allowed for identity hash codes.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static int byteArrayValueHash(byte[] array) {
+        int length = array.length;
+        int head = length < BYTE_ARRAY_VALUE_HASH_ELEMENTS ? length : BYTE_ARRAY_VALUE_HASH_ELEMENTS;
+        int tailStart = length - BYTE_ARRAY_VALUE_HASH_ELEMENTS > head ? length - BYTE_ARRAY_VALUE_HASH_ELEMENTS : head;
+        int hash = length ^ BYTE_ARRAY_HASH_SEED;
+        for (int i = 0; i < head; i++) {
+            hash = 31 * hash + array[i];
+        }
+        for (int i = tailStart; i < length; i++) {
+            hash = 31 * hash + array[i];
+        }
+        return hash;
+    }
+
+    /** Separates byte array value hashes from string hashes of the same characters. */
+    private static final int BYTE_ARRAY_HASH_SEED = 0x6A09E667;
+
+    /**
+     * Returns true if the object is an image heap object without an identity hash code slot whose
+     * identity hash code is derived from its value. For tests and diagnostics.
+     */
+    public static boolean hasIdentityHashCodeFromValue(Object obj) {
+        ObjectHeader oh = Heap.getHeap().getObjectHeader();
+        return oh.hasIdentityHashFromValue(oh.readHeaderFromObject(obj));
+    }
+
+    /**
+     * Maps a value-based hash code (such as {@link String#hashCode()}) to an identity hash code.
+     * The result is in the same range as HotSpot identity hash codes (positive and non-zero, at
+     * most 31 bits), so the image builder can install it as the identity hash code of the hosted
+     * object.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static int identityHashCodeFromValueHash(int valueHash) {
+        int hash = mix32(valueHash ^ VALUE_HASH_SALT) >>> 1;
+        return (hash == 0) ? 1 : hash;
+    }
+
+    /** Separates value-derived identity hash codes from the plain value hash codes. */
+    private static final long VALUE_HASH_SALT = 0x5DEECE66DL;
+
+    /** Avalanching bit mixer, from {@link SplittableRandom}. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static int mix32(long a) {
+        long z = a;
+        z = (z ^ (z >>> 33)) * 0x62a9d9ed799705f5L;
+        return (int) (((z ^ (z >>> 28)) * 0xcb24d0a5c88c35b3L) >>> 32);
+    }
+
+    public static int generateRandomHashCode() {
+        SplittableRandom hashCodeGenerator = hashCodeGeneratorTL.get();
+        if (hashCodeGenerator == null) {
+            /*
+             * Create a new thread-local random number generator. SplittableRandom ensures that
+             * values created by different random number generator instances are random as a whole.
+             */
+            hashCodeGenerator = new SplittableRandom();
+            hashCodeGeneratorTL.set(hashCodeGenerator);
+        }
+
+        /*
+         * The range of nextInt(MAX_INT) includes 0 and excludes MAX_INT, so adding 1 gives us the
+         * range [1, MAX_INT] that we want.
+         */
+        int hashCode = hashCodeGenerator.nextInt(Integer.MAX_VALUE) + 1;
+
+        assert hashCode != 0 : "Must not return 0 because it means 'hash code not computed yet' in the field that stores the hash code";
+        assert hashCode > 0 : "The Java HotSpot VM only returns positive numbers for the identity hash code, so we want to have the same restriction on Substrate VM in order to not surprise users";
+
+        return hashCode;
+    }
+
+    /**
+     * Reads the identity hashcode from the identity hashcode field. Returns zero if the object
+     * doesn't have an identity hashcode yet. Note that this method must not be called for objects
+     * that do not have an identity hashcode field (e.g., objects where the identity hashcode is
+     * computed from the address).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static int readIdentityHashCodeFromField(Object obj) {
+        assertHasIdentityHashField(obj);
+
+        ObjectLayout ol = ObjectLayout.singleton();
+        int numBits = ol.getIdentityHashCodeNumBits();
+        int shift = ol.getIdentityHashCodeShift();
+        int offset = LayoutEncoding.getIdentityHashOffset(obj);
+
+        int totalBits = numBits + shift;
+        if (totalBits <= Integer.SIZE) {
+            int value = readInt(obj, Word.signed(offset));
+            return extractIdentityHashCode(value, numBits, shift);
+        }
+
+        long value = readLong(obj, Word.signed(offset));
+        return extractIdentityHashCode(value, numBits, shift);
+    }
+
+    @SubstrateForeignCallTarget(stubCallingConvention = false)
+    public static int generateIdentityHashCode(Object obj) {
+        /* The guarantee makes the code a bit smaller as obj is non-null afterward. */
+        VMError.guarantee(obj != null);
+
+        ObjectLayout ol = ObjectLayout.singleton();
+        assert !ol.isIdentityHashFieldOptional();
+
+        int numBits = ol.getIdentityHashCodeNumBits();
+        int shift = ol.getIdentityHashCodeShift();
+        int offset = LayoutEncoding.getIdentityHashOffset(obj);
+
+        int newHash = generateRandomHashCode();
+        int totalBits = numBits + shift;
+        if (numBits == Integer.SIZE && shift == 0) {
+            /* There is a dedicated int field for the identity hashcode. */
+            if (!Unsafe.getUnsafe().compareAndSetInt(obj, offset, 0, newHash)) {
+                return readInt(obj, Word.signed(offset));
+            }
+        } else if (totalBits <= Integer.SIZE) {
+            int existingValue;
+            int newValue;
+            do {
+                existingValue = Unsafe.getUnsafe().getIntOpaque(obj, offset);
+                int existingHash = extractIdentityHashCode(existingValue, numBits, shift);
+                if (existingHash != 0) {
+                    return existingHash;
+                }
+                newValue = encodeIdentityHashCode(existingValue, newHash, shift);
+            } while (!Unsafe.getUnsafe().compareAndSetInt(obj, offset, existingValue, newValue));
+        } else {
+            assert totalBits <= Long.SIZE;
+            long existingValue;
+            long newValue;
+            do {
+                existingValue = Unsafe.getUnsafe().getLongOpaque(obj, offset);
+                int existingHash = extractIdentityHashCode(existingValue, numBits, shift);
+                if (existingHash != 0) {
+                    return existingHash;
+                }
+                newValue = encodeIdentityHashCode(existingValue, newHash, shift);
+            } while (!Unsafe.getUnsafe().compareAndSetLong(obj, offset, existingValue, newValue));
+        }
+
+        assert readIdentityHashCodeFromField(obj) == newHash;
+        return newHash;
+    }
+
+    /** This method may only be called after the hub pointer was already written. */
+    public static void writeIdentityHashCodeToImageHeap(Pointer hashCodePtr, int value) {
+        ObjectLayout ol = ObjectLayout.singleton();
+        int numBits = ol.getIdentityHashCodeNumBits();
+        int shift = ol.getIdentityHashCodeShift();
+        long mask = ol.getIdentityHashCodeMask();
+
+        int totalBits = numBits + shift;
+        if (totalBits <= Integer.SIZE) {
+            int oldValue = hashCodePtr.readInt(0);
+            assertIdentityHashCodeZero(oldValue, mask);
+            hashCodePtr.writeInt(0, encodeIdentityHashCode(oldValue, value, shift));
+        } else {
+            assert totalBits <= Long.SIZE;
+            long oldValue = hashCodePtr.readLong(0);
+            assertIdentityHashCodeZero(oldValue, mask);
+            hashCodePtr.writeLong(0, encodeIdentityHashCode(oldValue, value, shift));
+        }
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int extractIdentityHashCode(int value, int numBits, int shift) {
+        int left = Integer.SIZE - numBits - shift;
+        int right = Integer.SIZE - numBits;
+        return (value << left) >>> right;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int extractIdentityHashCode(long value, int numBits, int shift) {
+        int left = Long.SIZE - numBits - shift;
+        int right = Long.SIZE - numBits;
+        return (int) ((value << left) >>> right);
+    }
+
+    private static int encodeIdentityHashCode(int existingValue, int newHash, int shift) {
+        return existingValue | (newHash << shift);
+    }
+
+    private static long encodeIdentityHashCode(long existingValue, long newHash, int shift) {
+        return existingValue | (newHash << shift);
+    }
+
+    private static void assertIdentityHashCodeZero(int oldValue, long mask) {
+        assert (oldValue & mask) == 0 : "hashcode bits must be 0";
+    }
+
+    private static void assertIdentityHashCodeZero(long oldValue, long mask) {
+        assert (oldValue & mask) == 0L : "hashcode bits must be 0";
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void assertHasIdentityHashField(Object obj) {
+        if (SharedIntrinsics.inIntrinsic()) {
+            SharedIntrinsics.dynamicAssert(hasIdentityHashField(obj), "must have an identity hashcode field");
+        } else {
+            assert hasIdentityHashField(obj) : "must have an identity hashcode field";
+        }
+    }
+
+    /**
+     * Note that the result of this method is prone to race conditions. All races that can happen
+     * don't matter for the current callers though (we only want to know if the given object
+     * definitely has an identity hash code field - once it has one, it won't be taken away).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean hasIdentityHashField(Object obj) {
+        ObjectLayout ol = ObjectLayout.singleton();
+        ObjectHeader oh = ObjectHeader.singleton();
+        return !ol.isIdentityHashFieldOptional() || oh.hasOptionalIdentityHashField(oh.readHeaderFromObject(obj));
+    }
+}

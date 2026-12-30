@@ -28,12 +28,12 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
@@ -84,16 +84,6 @@ import com.oracle.svm.shared.util.UnsignedUtils;
  */
 public final class UnalignedHeapChunk {
     private UnalignedHeapChunk() { // all static
-    }
-
-    /**
-     * Additional fields beyond what is in {@link HeapChunk.Header}.
-     *
-     * This does <em>not</em> include the card table or the object start offset. See the comment on
-     * the class level above. Those fields are accessed via Pointers that are computed below.
-     */
-    @RawStructure
-    public interface UnalignedHeader extends HeapChunk.Header<UnalignedHeader> {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

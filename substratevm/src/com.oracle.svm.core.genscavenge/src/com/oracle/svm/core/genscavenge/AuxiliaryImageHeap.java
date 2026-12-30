@@ -34,6 +34,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
+import com.oracle.svm.shared.meta.GuestFold;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -55,7 +56,7 @@ public interface AuxiliaryImageHeap {
         return ImageSingletons.contains(AuxiliaryImageHeap.class);
     }
 
-    @Fold
+    @GuestFold
     static AuxiliaryImageHeap singleton() {
         return ImageSingletons.lookup(AuxiliaryImageHeap.class);
     }

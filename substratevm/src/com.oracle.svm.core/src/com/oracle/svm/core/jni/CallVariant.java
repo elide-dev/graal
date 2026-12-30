@@ -27,9 +27,46 @@ package com.oracle.svm.core.jni;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.shared.util.VMError;
+
 @Platforms(Platform.HOSTED_ONLY.class)
 public enum CallVariant {
     VARARGS,
     ARRAY,
-    VA_LIST,
+    VA_LIST;
+
+    public String getTrampolineName(boolean nonVirtual) {
+        StringBuilder name = new StringBuilder(48);
+        if (this == VARARGS) {
+            name.append("varargs");
+        } else if (this == ARRAY) {
+            name.append("array");
+        } else if (this == VA_LIST) {
+            name.append("valist");
+        } else {
+            throw VMError.shouldNotReachHereUnexpectedInput(this); // ExcludeFromJacocoGeneratedReport
+        }
+        if (nonVirtual) {
+            name.append("Nonvirtual");
+        }
+        name.append("JavaCallTrampoline");
+        return name.toString();
+    }
+
+    public static boolean isNonVirtual(String trampolineName) {
+        return trampolineName.endsWith("NonvirtualJavaCallTrampoline");
+    }
+
+    public static CallVariant fromTrampolineName(String trampolineName) {
+        if (trampolineName.startsWith("varargs")) {
+            return CallVariant.VARARGS;
+        }
+        if (trampolineName.startsWith("array")) {
+            return CallVariant.ARRAY;
+        }
+        if (trampolineName.startsWith("valist")) {
+            return CallVariant.VA_LIST;
+        }
+        throw VMError.shouldNotReachHereUnexpectedInput(trampolineName); // ExcludeFromJacocoGeneratedReport
+    }
 }

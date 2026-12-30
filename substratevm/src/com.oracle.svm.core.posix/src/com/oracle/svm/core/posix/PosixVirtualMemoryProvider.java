@@ -50,6 +50,7 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.RuntimeRandomness;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -78,6 +79,7 @@ class PosixVirtualMemoryProviderFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(VirtualMemoryProvider.class)) {
             ImageSingletons.add(VirtualMemoryProvider.class, new PosixVirtualMemoryProvider());
+            GuestImageSingletonSupport.installRuntimeInstance(PosixVirtualMemoryProvider.class, VirtualMemoryProvider.class);
         }
     }
 }

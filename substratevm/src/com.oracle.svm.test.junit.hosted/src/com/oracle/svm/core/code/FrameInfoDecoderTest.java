@@ -92,7 +92,7 @@ public class FrameInfoDecoderTest {
             frame.setSourceFields(Object.class, "method", "()V", 0);
             frame.sourceLineNumber = 42;
             frame.encodedBci = FrameInfoEncoder.encodeBci(0, FrameState.StackState.BeforePop);
-            slice.add(metadata.canonicalize(new CompressedFrameData(methods[i], null, Object.class, "method", "()V", 0, 42, frame.encodedBci, end)));
+            slice.add(metadata.canonicalize(new CompressedFrameData(methods[i], null, "method", "()V", 0, 42, frame.encodedBci, end)));
             if (!end) {
                 frame.caller = new FrameInfoQueryResult();
                 frame = frame.caller;

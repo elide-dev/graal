@@ -26,8 +26,8 @@
 package com.oracle.svm.guest.staging.configure;
 
 import java.util.Arrays;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.Platform;
@@ -37,6 +37,7 @@ import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.shared.meta.GuestTypeReachabilityCondition;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 
@@ -48,7 +49,7 @@ import com.oracle.svm.shared.util.VMError;
  * If any of the {@link #conditions} is satisfied then the whole set becomes also
  * {@link #satisfied}. {@link RuntimeDynamicAccessMetadata}s can be created at build time
  * {@link #createHosted(AccessCondition,boolean)} and stored to the image heap, or it can be encoded
- * ({@link #getTypesForEncoding()} and later decoded at run time
+ * ({@link #getTypesForEncoding(Function, Function)} and later decoded at run time
  * ({@link #createDecoded(Object[], boolean)}. The current implementation does not cache
  * {@link #conditions}, although this will be implemented in the future (GR-49526)
  */
@@ -82,13 +83,11 @@ public class RuntimeDynamicAccessMetadata {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     public static RuntimeDynamicAccessMetadata addCondition(RuntimeDynamicAccessMetadata current, AccessCondition cnd, boolean preserved) {
-        VMError.guarantee(cnd instanceof TypeReachabilityCondition, "Only TypeReachabilityCondition conditions can be used in RuntimeConditionSet.");
-        TypeReachabilityCondition reachabilityCondition = (TypeReachabilityCondition) cnd;
+        VMError.guarantee(cnd instanceof TypeReachabilityCondition || cnd instanceof GuestTypeReachabilityCondition, "Invalid type reachability condition.");
         boolean mergedPreserved = current == null ? preserved : current.preserved && preserved;
-        if (reachabilityCondition.isAlwaysTrue() || current != null && current.isAlwaysAvailable()) {
+        if (cnd == AccessCondition.unconditional() || current != null && current.isAlwaysAvailable()) {
             return alwaysAvailable(mergedPreserved);
         }
-        VMError.guarantee(reachabilityCondition.isRuntimeChecked(), "Only runtime conditions can be added to the ConditionalRuntimeValue.");
         Object newRuntimeCondition = createRuntimeCondition(cnd);
         Object[] mergedConditions;
         if (current == null || current.conditions == null || current.conditions.length == 0) {
@@ -148,16 +147,15 @@ public class RuntimeDynamicAccessMetadata {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public EconomicSet<Class<?>> getTypesForEncoding() {
+    public <T> EconomicSet<T> getTypesForEncoding(Function<Class<?>, T> fromClass, Function<GuestTypeReachabilityCondition, T> fromGuest) {
         if (conditions == null || satisfied) {
             return EconomicSet.emptySet();
-        } else {
-            EconomicSet<Class<?>> types = EconomicSet.create();
-            for (Object condition : conditions) {
-                types.addAll(getTypesForEncoding(condition));
-            }
-            return types;
         }
+        EconomicSet<T> types = EconomicSet.create();
+        for (Object condition : conditions) {
+            types.add(condition instanceof Class<?> type ? fromClass.apply(type) : fromGuest.apply((GuestTypeReachabilityCondition) condition));
+        }
+        return types;
     }
 
     public static RuntimeDynamicAccessMetadata unmodifiableEmptyMetadata() {
@@ -168,7 +166,7 @@ public class RuntimeDynamicAccessMetadata {
         if (conditions == null || conditions.length == 0) {
             return alwaysAvailable(preserved);
         }
-        return new RuntimeDynamicAccessMetadata(conditions, preserved);
+        return new RuntimeDynamicAccessMetadata(canonicalConditions(conditions), preserved);
     }
 
     /**
@@ -259,14 +257,15 @@ public class RuntimeDynamicAccessMetadata {
     }
 
     private RuntimeDynamicAccessMetadata(Object[] conditions, boolean preserved) {
-        this.conditions = conditions == null || conditions.length == 0 ? null : canonicalConditions(conditions);
+        this.conditions = conditions == null || conditions.length == 0 ? null : conditions;
         this.satisfied = this.conditions == null;
         this.preserved = preserved;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private static RuntimeDynamicAccessMetadata intern(Object[] conditions, boolean preserved) {
-        Object[] canonicalConditions = canonicalConditions(conditions);
+        Object[] canonicalConditions = Arrays.copyOf(conditions, conditions.length);
+        Arrays.sort(canonicalConditions, (a, b) -> conditionName(a).compareTo(conditionName(b)));
         MetadataKey key = new MetadataKey(canonicalConditions, preserved);
         return INTERNED.computeIfAbsent(key, unused -> new RuntimeDynamicAccessMetadata(canonicalConditions, preserved));
     }
@@ -289,26 +288,25 @@ public class RuntimeDynamicAccessMetadata {
         }
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static String conditionName(Object condition) {
+        return condition instanceof Class<?> type ? type.getName() : ((GuestTypeReachabilityCondition) condition).typeName();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     private static Object createRuntimeCondition(AccessCondition cnd) {
-        VMError.guarantee(cnd instanceof TypeReachabilityCondition, "Only TypeReachabilityCondition conditions can be used in RuntimeConditionSet.");
-        TypeReachabilityCondition reachabilityCondition = (TypeReachabilityCondition) cnd;
-        if (reachabilityCondition.isAlwaysTrue() || !reachabilityCondition.isRuntimeChecked()) {
-            throw VMError.shouldNotReachHere("We should never create run-time conditions from conditions that are always true at build time. Condition: " + cnd);
+        if (cnd instanceof GuestTypeReachabilityCondition resolved) {
+            VMError.guarantee(resolved.runtimeChecked(), "A build-time condition must be resolved before encoding.");
+            return resolved;
         }
-        return reachabilityCondition.getType();
+        TypeReachabilityCondition condition = (TypeReachabilityCondition) cnd;
+        VMError.guarantee(!condition.isAlwaysTrue() && condition.isRuntimeChecked(), "Expected a runtime condition.");
+        return condition.getType();
     }
 
     private static boolean isSatisfied(Object condition) {
         if (condition instanceof Class<?> typeReachedCondition) {
             return DynamicHub.fromClass(typeReachedCondition).isReached();
-        } else {
-            throw VMError.shouldNotReachHere("Only typeReached condition is supported.");
-        }
-    }
-
-    private static Set<Class<?>> getTypesForEncoding(Object condition) {
-        if (condition instanceof Class<?> res) {
-            return Set.of(res);
         } else {
             throw VMError.shouldNotReachHere("Only typeReached condition is supported.");
         }

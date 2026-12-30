@@ -50,6 +50,8 @@ import com.oracle.svm.shared.util.ReflectionUtil;
  */
 @Platforms(Platform.HOSTED_ONLY.class)
 public final class PreallocatedExceptions {
+    public static final String NO_STACK_MSG = "[no exception stack trace available because exception is thrown from code that must be allocation free]";
+
     private PreallocatedExceptions() {
     }
 

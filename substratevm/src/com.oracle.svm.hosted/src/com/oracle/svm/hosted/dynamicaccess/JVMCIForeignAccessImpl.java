@@ -28,8 +28,12 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.invoke.MethodHandle;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
+import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.hosted.DynamicAccessSupport;
 import com.oracle.svm.hosted.ForeignAccessImpl;
+import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.GuestType;
@@ -43,24 +47,29 @@ import jdk.vm.ci.meta.JavaConstant;
  */
 public final class JVMCIForeignAccessImpl implements JVMCIForeignAccess {
 
-    private ForeignAccessImpl foreignInstance;
-    private static JVMCIForeignAccess instance;
+    private static final JVMCIForeignAccess INSTANCE = new JVMCIForeignAccessImpl(null);
+    private final RuntimeForeignAccessSupport runtimeSupport;
 
-    private JVMCIForeignAccessImpl() {
+    private JVMCIForeignAccessImpl(RuntimeForeignAccessSupport runtimeSupport) {
+        this.runtimeSupport = runtimeSupport;
     }
 
     public static JVMCIForeignAccess singleton() {
-        if (instance == null) {
-            instance = new JVMCIForeignAccessImpl();
-        }
-        return instance;
+        return INSTANCE;
     }
 
-    private ForeignAccessImpl foreignInstance() {
-        if (foreignInstance == null) {
-            foreignInstance = ForeignAccessImpl.singleton();
-        }
-        return foreignInstance;
+    /**
+     * RuntimeForeignAccess uses the original registration window, which includes duringSetup.
+     * The newer ForeignAccess API still checks the end of afterRegistration in ForeignAccessImpl.
+     */
+    public static void installGuestRuntimeSupport(RuntimeForeignAccessSupport support) {
+        GuestAccess guest = GuestAccess.get();
+        var key = guest.lookupType(RuntimeForeignAccessSupport.class);
+        GuestImageSingletonSupport.add(key, guest.createHostProxy(new JVMCIForeignAccessImpl(support), key));
+    }
+
+    private RuntimeForeignAccessSupport foreignInstance() {
+        return runtimeSupport != null ? runtimeSupport : ForeignAccessImpl.singleton();
     }
 
     /**
@@ -76,12 +85,12 @@ public final class JVMCIForeignAccessImpl implements JVMCIForeignAccess {
     @GuestInvoked
     public void registerForDowncall(@GuestType(AccessCondition.class) JavaConstant condition, @GuestType(FunctionDescriptor.class) JavaConstant desc,
                     @GuestType(Object[].class) JavaConstant options) {
-        foreignInstance().registerForDowncall(JVMCIAccessCondition.guestAccessCondition(condition), asObject(desc), asObjects(options));
+        foreignInstance().registerForDowncall(JVMCIAccessCondition.guestAccessCondition(condition), asDescriptor(desc), asOptions(options));
     }
 
     @Override
     public void registerForDowncall(AccessCondition condition, @GuestType(FunctionDescriptor.class) JavaConstant desc, JavaConstant... options) {
-        foreignInstance().registerForDowncall(condition, asObject(desc), asObjects(options));
+        foreignInstance().registerForDowncall(condition, asDescriptor(desc), asOptions(options));
     }
 
     /**
@@ -97,12 +106,12 @@ public final class JVMCIForeignAccessImpl implements JVMCIForeignAccess {
     @GuestInvoked
     public void registerForUpcall(@GuestType(AccessCondition.class) JavaConstant condition, @GuestType(FunctionDescriptor.class) JavaConstant desc,
                     @GuestType(Object[].class) JavaConstant options) {
-        foreignInstance().registerForUpcall(JVMCIAccessCondition.guestAccessCondition(condition), asObject(desc), asObjects(options));
+        foreignInstance().registerForUpcall(JVMCIAccessCondition.guestAccessCondition(condition), asDescriptor(desc), asOptions(options));
     }
 
     @Override
     public void registerForUpcall(AccessCondition condition, @GuestType(FunctionDescriptor.class) JavaConstant desc, JavaConstant... options) {
-        foreignInstance().registerForUpcall(condition, asObject(desc), asObjects(options));
+        foreignInstance().registerForUpcall(condition, asDescriptor(desc), asOptions(options));
     }
 
     /**
@@ -119,36 +128,56 @@ public final class JVMCIForeignAccessImpl implements JVMCIForeignAccess {
     @GuestInvoked
     public void registerForDirectUpcall(@GuestType(AccessCondition.class) JavaConstant condition, @GuestType(MethodHandle.class) JavaConstant target,
                     @GuestType(FunctionDescriptor.class) JavaConstant desc, @GuestType(Object[].class) JavaConstant options) {
-        foreignInstance().registerForDirectUpcall(JVMCIAccessCondition.guestAccessCondition(condition), asObject(MethodHandle.class, target), asObject(desc), asObjects(options));
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant[] arguments = options == null || options.isNull() ? null : guest.asGuestArrayElementsAllowingNull(options, guest.lookupType(Object.class)).toArray(JavaConstant[]::new);
+        registerForDirectUpcall(JVMCIAccessCondition.guestAccessCondition(condition), target, desc, arguments);
     }
 
     @Override
     public void registerForDirectUpcall(AccessCondition condition, @GuestType(MethodHandle.class) JavaConstant target,
                     @GuestType(FunctionDescriptor.class) JavaConstant desc, JavaConstant... options) {
-        foreignInstance().registerForDirectUpcall(condition, asObject(MethodHandle.class, target), asObject(desc), asObjects(options));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            if (runtimeSupport == null) {
+                DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following method handle as a fast upcall target: " + target);
+            }
+            ForeignHostedSupport.singleton().registerGuestDirectUpcall(condition, target, desc, options);
+        } else {
+            foreignInstance().registerForDirectUpcall(condition, guest.asHostObject(MethodHandle.class, target), asDescriptor(desc), asOptions(options));
+        }
     }
 
-    private static Object asObject(JavaConstant constant) {
-        return asObject(Object.class, constant);
+    private static Object asDescriptor(JavaConstant desc) {
+        if (desc == null || desc.isNull()) {
+            return null;
+        }
+        GuestAccess guest = GuestAccess.get();
+        return guest.isFullyIsolated() ? GuestForeignDescriptors.descriptor(guest, desc) : guest.getSnippetReflection().asObject(Object.class, desc);
     }
 
-    private static <T> T asObject(Class<T> type, JavaConstant constant) {
-        // This operation is not implemented yet (GR-78760).
-        return constant == null || constant.isNull() ? null : GuestAccess.get().getSnippetReflection().asObject(type, constant);
+    private static Object[] asOptions(JavaConstant array) {
+        if (array == null || array.isNull()) {
+            return null;
+        }
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            return guest.getSnippetReflection().asObject(Object[].class, array);
+        }
+        return asOptions(guest.asGuestArrayElementsAllowingNull(array, guest.lookupType(Object.class)).toArray(JavaConstant[]::new));
     }
 
-    private static Object[] asObjects(JavaConstant array) {
-        return asObject(Object[].class, array);
-    }
-
-    private static Object[] asObjects(JavaConstant[] constants) {
+    private static Object[] asOptions(JavaConstant[] constants) {
         if (constants == null) {
             return null;
         }
-        Object[] objects = new Object[constants.length];
+        GuestAccess guest = GuestAccess.get();
+        Object[] options = new Object[constants.length];
         for (int i = 0; i < constants.length; i++) {
-            objects[i] = asObject(constants[i]);
+            JavaConstant option = constants[i];
+            if (option != null && !option.isNull()) {
+                options[i] = guest.isFullyIsolated() ? GuestForeignDescriptors.option(guest, option) : guest.getSnippetReflection().asObject(Object.class, option);
+            }
         }
-        return objects;
+        return options;
     }
 }

@@ -40,10 +40,10 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.MissingReflectionRegistrationError;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.nativeimage.impl.RuntimeStateTrimConfig;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
@@ -125,22 +125,6 @@ public interface GuestStagingDependencyBridge {
     boolean useShenandoahGC();
 
     /**
-     * Delegates to
-     * {@code com.oracle.svm.core.heap.ReferenceAccess.singleton().getMaxAddressSpaceSize()}.
-     * <p>
-     * Remove this method when reference layout information becomes guest-owned.
-     */
-    UnsignedWord getMaxHeapAddressSpaceSize();
-
-    /**
-     * Delegates to
-     * {@code com.oracle.svm.core.heap.ReferenceAccess.singleton().getCompressionShift()}.
-     * <p>
-     * Remove this method when reference layout information becomes guest-owned.
-     */
-    int getHeapCompressionShift();
-
-    /**
      * Returns the exact canonical {@code NamedLocationIdentity.OFF_HEAP_LOCATION} used by the
      * compiler.
      * <p>
@@ -214,16 +198,6 @@ public interface GuestStagingDependencyBridge {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     boolean shouldParseRuntimeOptions(boolean isCompilationIsolate);
-
-    /**
-     * Returns whether the POSIX math library declarations are required by JFR or the execution
-     * sampler.
-     * <p>
-     * GR-81616: Remove this method after GR-78934 enables guest-context directive execution and
-     * guest staging owns immutable JFR and execution-sampler capability state.
-     */
-    @Platforms(Platform.HOSTED_ONLY.class)
-    boolean isPosixLibMInConfiguration();
 
     /// Returns whether strict runtime Java option handling is enabled.
     ///
@@ -316,6 +290,18 @@ public interface GuestStagingDependencyBridge {
     /** Delegates {@code MissingReflectionRegistrationUtils.reportMethodQuery}; remove when reporting is guest-accessible. */
     void reportMethodQuery(Class<?> declaringClass, String methodName, Class<?>[] parameterTypes);
 
+    /** Remove when missing-reflection-registration reporting moves to guest/staging. */
+    MissingReflectionRegistrationError reportUnsafeAllocation(Class<?> clazz);
+
+    /** Remove when missing-reflection-registration reporting moves to guest/staging. */
+    MissingReflectionRegistrationError reportArrayInstantiation(Class<?> elementClass, int dimension);
+
+    /** Remove when the guest can obtain the legacy reflection file name from {@code ConfigurationFile}. */
+    String getReflectionConfigurationFileName();
+
+    /** Remove when {@code MetadataTracer.traceUnsafeAllocatedType} moves to guest/staging. */
+    void traceUnsafeAllocatedType(Class<?> clazz);
+
     /** Delegates {@code MetadataTracer.traceReflectionType}; remove when MetadataTracer is guest-accessible. */
     void traceReflectionType(Class<?> clazz);
 
@@ -333,20 +319,6 @@ public interface GuestStagingDependencyBridge {
      * before the receiver type. Remove when this tracing path and its dependencies are guest-accessible.
      */
     void traceReflectionMethodLookup(Class<?> receiverClass, String methodName, Class<?>[] parameterTypes, Executable executable, boolean publicOnly, boolean negative);
-
-    /**
-     * Computes the compressed offset for a reference map during hosted initialization.
-     * Remove when the reference-map encoder is directly accessible to guest code.
-     */
-    @Platforms(Platform.HOSTED_ONLY.class)
-    int computeReferenceMapCompressedOffset(long currentLayerRefMapDataStart, int referenceMapIndex);
-
-    /**
-     * Returns the existing build-time class-loader resource policy.
-     * Remove when the option authority is directly accessible to the moved predicates.
-     */
-    @Platforms(Platform.HOSTED_ONLY.class)
-    boolean respectClassLoader();
 
     /**
      * Delegates to {@code com.oracle.svm.core.jdk.StackTraceUtils.getCallerClass(startSP, false)}.
@@ -439,6 +411,44 @@ public interface GuestStagingDependencyBridge {
     /// runtime class-loading implementation.
     void setVerifyMode(String mode);
 
+    /** Remove when the thread status and transition actions are guest-owned. */
+    @Uninterruptible(reason = "Must not contain safepoint checks.")
+    void runPendingTransitionActions();
+
+    /** Remove when the interrupt substitutions are guest-owned. */
+    void restoreCurrentThreadInterrupt();
+
+    /** Remove when the String substitution is guest-owned. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    int storedStringHash(String string);
+
+    /** Remove when safepoint coordination and recurring callbacks move to the guest. */
+    @Uninterruptible(reason = "Must not contain safepoint checks.")
+    void slowPathSafepointCheck(Pointer callerSP, CodePointer callerIP) throws Throwable;
+
+    /** Remove when native thread transitions and frame anchors move to the guest. */
+    @Uninterruptible(reason = "Must not contain safepoint checks.")
+    void transitionFromNative(int newStatus, boolean popFrameAnchor) throws Throwable;
+
+    /** Remove when the fatal diagnostic state is guest-owned. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    boolean isFatalErrorHandlingThread();
+
+    /** Remove when VM thread status moves to guest staging. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    boolean isThreadInJava();
+
+    /** Remove once custom exception handlers and the Java stack walker are guest-owned. */
+    @Uninterruptible(reason = "Stack unwinding must not be interrupted.")
+    void unwindStack(Pointer callerSP, boolean fromMethodWithCalleeSavedRegisters, boolean skipCaller);
+
+    /** Remove once the diagnostics options and exception unwind state are available in the guest. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    void checkImplicitException(boolean cachedException, boolean implicitExceptionsAreFatal);
+
+    /** Remove when the option for reducing exception stack traces is guest-owned. */
+    String impreciseStackTraceMessage();
+
     /**
      * Prevents safepoints and disables stack-overflow checks before an unrecoverable low-level
      * runtime failure is reported.
@@ -448,6 +458,9 @@ public interface GuestStagingDependencyBridge {
      */
     @Uninterruptible(reason = "Prepares low-level fatal error handling.")
     void prepareForFatalError();
+
+    /** Remove when CoreLogSupport and SubstrateDiagnostics move to guest staging. */
+    void reportInvalidMethodPointer(Pointer callerSP, CodePointer callerIP, String message);
 
     /**
      * This method is called at the end of runtime options parsing.

@@ -30,6 +30,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
 
 @AutomaticallyRegisteredFeature
 public final class GraalOSPropertiesFeature implements InternalFeature {
@@ -38,7 +39,7 @@ public final class GraalOSPropertiesFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         /* Truffle includes language resources duringSetup, so publish the target before then. */
-        System.setProperty(GRAALOS_PROPERTY, Boolean.toString(SubstrateOptions.GraalOS.getValue()));
+        GuestAccess.get().setBuildTimeProperty(GRAALOS_PROPERTY, Boolean.toString(SubstrateOptions.GraalOS.getValue()));
     }
 
     @Override

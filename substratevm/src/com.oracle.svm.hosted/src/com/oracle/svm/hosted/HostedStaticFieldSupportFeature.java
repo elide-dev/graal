@@ -29,7 +29,6 @@ import org.graalvm.nativeimage.ImageSingletons;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
-import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.StaticFieldsSupport.HostedStaticFieldSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -44,7 +43,6 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupport;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedUniverse;
-import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
@@ -102,12 +100,7 @@ final class HostedStaticFieldSupportFeature extends HostedStaticFieldSupport imp
     @Override
     protected JavaConstant getStaticFieldBaseTransformation(int layerNum, boolean primitive) {
         return switch (determineState(layerNum)) {
-            case UNUSED, CURRENT_LAYER ->
-                /*
-                 * Eventually, `getCurrentLayerStatic*Fields` need to change to JavaConstant
-                 * (GR-72049, GR-72050).
-                 */
-                GuestAccess.get().getSnippetReflection().forObject(primitive ? StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields() : StaticFieldsSupport.getCurrentLayerStaticObjectFields());
+            case UNUSED, CURRENT_LAYER -> hUniverse.getStaticFieldsBase(primitive).getHostedObject();
             case PRIOR_LAYER ->
                 LayeredStaticFieldSupport.singleton().getPriorStaticFields(layerNum, primitive);
             case FUTURE_APP_LAYER ->
@@ -118,11 +111,7 @@ final class HostedStaticFieldSupportFeature extends HostedStaticFieldSupport imp
     @Override
     protected FloatingNode getStaticFieldsBaseReplacement(int layerNum, boolean primitive, LoweringTool tool, StructuredGraph graph) {
         return switch (determineState(layerNum)) {
-            case UNUSED, CURRENT_LAYER -> {
-                Object hostedObject = primitive ? StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields() : StaticFieldsSupport.getCurrentLayerStaticObjectFields();
-                JavaConstant constant = tool.getSnippetReflection().forObject(hostedObject);
-                yield ConstantNode.forConstant(constant, tool.getMetaAccess(), graph);
-            }
+            case UNUSED, CURRENT_LAYER -> ConstantNode.forConstant(hUniverse.getStaticFieldsBase(primitive), tool.getMetaAccess(), graph);
             case PRIOR_LAYER -> {
                 var constant = LayeredStaticFieldSupport.singleton().getPriorStaticFields(layerNum, primitive);
                 yield ConstantNode.forConstant(constant, tool.getMetaAccess(), graph);

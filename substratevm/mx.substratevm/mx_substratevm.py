@@ -33,6 +33,7 @@ import re
 import shutil
 import tempfile
 import textwrap
+import zipfile
 import zlib
 from glob import glob
 from contextlib import contextmanager
@@ -72,6 +73,7 @@ importlib.import_module('mx_substratevm_benchmark')
 importlib.import_module('mx_substratevm_namespace')
 import mx_substratevm_graalos_support # pylint: disable=unused-import
 from mx_sdk_shaded import ShadedLibraryProject # pylint: disable=unused-import
+from mx_substratevm_myna import MynaJavaProject, myna_inputs # pylint: disable=unused-import
 suite = mx.suite('substratevm')
 svmSuites = [suite]
 
@@ -713,6 +715,9 @@ def svm_gate_body(args, tasks):
         if t:
             with native_image_context(IMAGE_ASSERTION_FLAGS):
                 native_unittests_task(args.extra_image_builder_arguments)
+                # This subclass runs the compression tests with the recorder enabled. Their
+                # hosted fixture lives in a separate image, outside the default test group.
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.HeapBlobProfileRecordingTest', '--build-args'] + args.extra_image_builder_arguments)
                 # Ristretto requires runtime compilation, which no feature configures for the
                 # analysis without Truffle. Downcalls registered at build time must then not be
                 # specialized for runtime compilation (elide-dev/graal#198).
@@ -883,103 +888,121 @@ def svm_gate_body(args, tasks):
             java_agent_test(args.extra_image_builder_arguments)
 
 
-# THIS IS THE EXPECTED FAILURE STACK TRACE FOR TERMINUS HELLO WORLD MVP (GR-72797).
-# Whitespaces are stripped and line numbers are replaced with a placeholder to account for line changes.
-TERMINUS_HELLO_WORLD_EXPECTED_FAILURE = """
-    Internal exception: com.oracle.svm.core.util.UserError$UserException: Class parameter com.oracle.svm.guest.staging.core.code.CodeInfoImpl of call to SizeOf is not an annotated C interface type
-    at org.graalvm.nativeimage.builder/com.oracle.svm.core.util.UserError.abort(UserError.java:55)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.c.SizeOfSupportImpl.sizeof(SizeOfSupportImpl.java:63)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.c.SizeOfSupportImpl.sizeof(SizeOfSupportImpl.java:52)
-    at org.graalvm.nativeimage/org.graalvm.nativeimage.c.struct.SizeOf.get(SizeOf.java:68)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.core.code.ImageCodeInfoStorage.<init>(ImageCodeInfoStorage.java:63)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.core.code.ImageCodeInfoStorageFeature.duringSetup(ImageCodeInfoStorage.java:87)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.lambda$setupNativeImage$2(NativeImageGenerator.java:1273)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.FeatureHandler.forEachFeature(FeatureHandler.java:94)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.setupNativeImage(NativeImageGenerator.java:1273)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.doRun(NativeImageGenerator.java:668)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.run(NativeImageGenerator.java:621)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner.buildImage(NativeImageGeneratorRunner.java:657)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner.build(NativeImageGeneratorRunner.java:845)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner.start(NativeImageGeneratorRunner.java:185)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner.main(NativeImageGeneratorRunner.java:131)
-"""
+def _verify_guest_runtime_bytecodes():
+    """Check the private guest archive before launching the isolated VM."""
+    runtime = mx.distribution('substratevm:SVM_GUEST_SNIPPETS')
+    archive = join(_vm_home(None), 'lib', 'svm', 'builder', 'guest', 'svm-snippets.jar')
+    with zipfile.ZipFile(archive) as guest:
+        files = [name for name in guest.namelist() if not name.endswith('/')]
+        if len(files) != len(set(files)):
+            mx.abort('Duplicate entries in the Native Image guest archive.')
+        classes = {name for name in files if name.endswith('.class')}
+        if classes != runtime.guest_classes:
+            mx.abort(f'Unexpected or missing guest class files: {sorted(classes ^ runtime.guest_classes)}')
+        if set(files) - classes != {'META-INF/MANIFEST.MF', 'graal_isolate.preamble'}:
+            mx.abort('Unexpected metadata in the Native Image guest archive.')
+        for name in classes:
+            if 'PluginFactory_' in name or name.endswith(('Feature.class', '_ServiceRegistration.class', 'TestingBackdoor.class')):
+                mx.abort(f'Builder implementation leaked into the Native Image guest archive: {name}')
+        with zipfile.ZipFile(mx.distribution('substratevm:SVM').path) as builder:
+            if guest.read('graal_isolate.preamble') != builder.read('graal_isolate.preamble'):
+                mx.abort('The guest and builder disagree on the isolate header preamble.')
+            for name in builder.namelist():
+                if name.endswith('.class') and name not in classes and b'Ljdk/graal/compiler/api/replacements/Snippet;' in builder.read(name):
+                    mx.abort(f'Snippet class missing from the Native Image guest archive: {name}')
+
+
+@mx.command(suite.name, 'terminus-myna', usage_msg='[--host] [posix|loader|binding|generic|callbacks ...]')
+def terminus_myna(args):
+    """Exercise the pinned Myna generator and Linux AMD64 FFI bindings in Native Image."""
+    if not mx.is_linux() or mx.get_arch() != 'amd64':
+        mx.abort('The Terminus Myna checks require Linux AMD64 with glibc.')
+    parser = ArgumentParser(prog='mx terminus-myna')
+    parser.add_argument('--host', action='store_true', help='Use the default VMAccess implementation.')
+    cases = ['posix', 'loader', 'binding', 'generic', 'callbacks']
+    parser.add_argument('cases', nargs='*', metavar='CASE', help=', '.join(cases))
+    options = parser.parse_args(args)
+    for case in options.cases:
+        if case not in cases:
+            parser.error(f'Unknown case {case}. Choose from {", ".join(cases)}.')
+    source, jspecify = myna_inputs()
+    script = join(suite.dir, 'src', 'native-image-tests', 'terminus', 'myna', 'run.py')
+    mx.run([sys.executable, script, _vm_home(None), source, jspecify, 'host' if options.host else 'espresso', *(options.cases or cases)])
+
+
+def _run_terminus_headers(native_image, image_args, src, work, vm_bin):
+    """Exercise guest entry points, user-defined C headers and the exported isolate API."""
+    classes = join(work, 'header-classes')
+    mx.run([join(vm_bin, 'javac'), '-g:none', '-parameters', '--add-modules', 'org.graalvm.nativeimage',
+            '-d', classes, join(src, 'headers', 'GuestExports.java')])
+    native_image(image_args + svm_experimental_options(['-H:CStandard=C11']) + [
+        '--shared', '-cp', classes, '-o', join(work, 'libguest'),
+    ])
+    # The static declarations and the function pointer typedefs have the same include guards.
+    # Compile each variant in its own translation unit.
+    flags = ['cc', '-std=c11', '-Wall', '-Werror', '-I', work]
+    mx.run(flags + ['-x', 'c', '-fsyntax-only', join(work, 'guest_api_dynamic.h')])
+    executable = join(work, 'check-headers')
+    mx.run(flags + [join(src, 'headers', 'guest.c'), '-L', work, '-lguest', '-Wl,-rpath,$ORIGIN', '-o', executable])
+    mx.run([executable])
 
 
 def _run_terminus_gate(args):
     # check for the espresso compiler stub suite
     espresso_compiler_stub = 'espresso-compiler-stub'
     if not mx.suite(espresso_compiler_stub, fatalIfMissing=False):
-        mx.abort(f'The {espresso_compiler_stub} suite is require for running terminus.\n' +
+        mx.abort(f'The {espresso_compiler_stub} suite is required for running terminus.\n' +
                  f'Use `mx --dy /{espresso_compiler_stub}` to dynamically import it.')
 
-    # we need to wrap the native_image command to inject the output capture and ignore non-zero return values
-    out = mx.LinesOutputCapture()
-    def _native_image_wrapper(native_image_func):
-        def _native_image_with_out(*args, **kwargs):
-            kwargs.update(out=mx.TeeOutputCapture(out), nonZeroIsFatal=False)
-            native_image_func(*args, **kwargs)
-        return _native_image_with_out
+    _verify_guest_runtime_bytecodes()
+    image_args = svm_experimental_options(['-H:+RunMainInNewThread', '-H:+ValidateUniqueThreadLocalNames']) + [
+        '-J-ea', '-J-esa', '-Dorg.graalvm.nativeimage.vmaccess.name=espresso',
+    ] + args.extra_image_builder_arguments
 
-    # running with --build-only since for now there won't be anything to execute
-    run_helloworld_command(
-        ['--build-only'] + svm_experimental_options(['-H:+RunMainInNewThread']) + [
-            '-Dorg.graalvm.nativeimage.vmaccess.name=espresso',
-        ] + args.extra_image_builder_arguments,
-        config=None, command_name="helloworld", native_image_wrapper=_native_image_wrapper
-    )
+    # The application and its feature are visible only in the guest. Check the C layout
+    # cache produced by the same build that uses those layouts in the executable.
+    with tempfile.TemporaryDirectory(prefix='terminus-cap-') as work:
+        src = join(suite.dir, 'src', 'native-image-tests', 'terminus')
+        classes = join(work, 'classes')
+        probe = join(work, 'probe.jar')
+        cache = join(work, 'cache')
+        shutdown = pathlib.Path(work) / 'shutdown.log'
+        vm_bin = join(_vm_home(None), 'bin')
+        mx.run([join(vm_bin, mx.exe_suffix('javac')), '-d', classes, join(src, 'module-info.java'),
+                join(src, 'probe', 'GuestLayouts.java'), join(src, 'probe', 'GuestRegistrations.java'),
+                join(src, 'probe', 'GuestLoader.java'), join(src, 'probe', 'GuestAliases.java'),
+                join(src, 'probe', 'GuestApplication.java')])
+        os.remove(join(classes, 'probe', 'GuestApplication$OptionalPlugin.class'))
+        with open(join(classes, 'probe', 'message.txt'), 'w', encoding='utf-8') as message:
+            message.write('from the guest module')
+        mx.run([join(vm_bin, mx.exe_suffix('jar')), '--create', '--file', probe, '-C', classes, '.', '-C', src, 'META-INF'])
+        cache_args = svm_experimental_options(['-H:+NewCAPCache', '-H:CAPCacheDir=' + cache])
+        with native_image_context() as native_image:
+            executable = native_image(image_args + cache_args + [
+                '-Dterminus.test.flag', '-Dterminus.test.value=first', '-Dterminus.test.value=second = last',
+                '-J-Dterminus.test.private=builder', '-Dterminus.test.shutdown=' + str(shutdown),
+                '--module-path=' + probe, '--initialize-at-build-time=probe.GuestApplication,probe.GuestLoader',
+                '--initialize-at-run-time=probe.GuestApplication$Trigger', '--exact-reachability-metadata=probe',
+                '--features=probe.GuestApplication$Registration', '--enable-native-access=terminus.probe',
+                '-o', join(work, 'guestapp'),
+                '-m', 'terminus.probe/probe.GuestApplication',
+            ])
+            if mx.is_linux() and mx.get_arch() == 'amd64':
+                _run_terminus_headers(native_image, image_args, src, work, vm_bin)
+        if not shutdown.is_file() or shutdown.read_text(encoding='utf-8') != 'closed':
+            mx.abort('Expected the guest feature shutdown hook to run exactly once.')
+        with open(join(cache, 'GuestLayouts_Headers.cap'), encoding='utf-8') as cap:
+            key = 'NativeCodeInfo:GuestLayouts_Headers:ConstantInfo:TERMINUS_MODULE_PROBE:PropertyInfo:value='
+            if not any(line.startswith(key) and int(line[len(key):], 16) == 731 for line in cap):
+                mx.abort('Missing or incorrect C constant from the guest module.')
+        # Keep the lookups dynamic so the builder cannot infer a registration.
+        mx.run([executable, 'probe.GuestApplication$ConditionalTarget', 'probe.GuestApplication$PluginFactory',
+                'probe.GuestRegistrations$Operation', 'probe.GuestRegistrations$Configured',
+                'probe.GuestApplication$OptionalPlugin', 'probe.GuestApplication$BrokenPlugin', 'message.txt',
+                'probe.GuestRegistrations$Messages'])
 
-    # pattern to remove line number from the end of the stack trace
-    line_number_pattern = re.compile(r':\d+\)$')
-    def _strip_line_numbers(lines):
-        return [line_number_pattern.sub(':xxx)', s.strip()) for s in lines if s.strip()]
-
-    # split and strip
-    expected_lines = _strip_line_numbers(TERMINUS_HELLO_WORLD_EXPECTED_FAILURE.splitlines())
-    actual_lines = _strip_line_numbers(out.lines)
-
-    # sanity check
-    if len(actual_lines) < len(expected_lines):
-        mx.log_error(f"Actual output too short. Expected {len(expected_lines)} lines, got {len(actual_lines)}.")
-        mx.log_error("Expected output:")
-        mx.log_error("\n".join(expected_lines))
-        mx.abort("Truncated output.")
-
-    # Anchor at the bottom of the expected stack so appended diagnostics do not affect the match.
-    try:
-        actual_idx = actual_lines.index(expected_lines[-1])
-    except ValueError:
-        mx.abort(f"Could not find the bottom of the expected stack trace:\n{expected_lines[-1]}")
-
-    if actual_idx < len(expected_lines) - 1:
-        mx.abort(
-            f"Not enough output before the bottom of the expected stack trace. Expected at least {len(expected_lines) - 1} lines, got {actual_idx}."
-        )
-
-    # Compare expected and actual from bottom to top.
-    for expected_idx in range(len(expected_lines) - 1, -1, -1):
-        expected_line = expected_lines[expected_idx]
-        actual_line = actual_lines[actual_idx]
-
-        if expected_line != actual_line:
-            mx.log_error("Actual output does not match expected:")
-
-            # print lines before mismatch
-            for s in expected_lines[:expected_idx]:
-                mx.log_error(" " + s)
-
-            # print mismatching line in diff style
-            mx.log_error(mx.colorize(f"+{actual_line}", color="green"))
-            mx.log_error(mx.colorize(f"-{expected_line}", color="red"))
-
-            # print lines after mismatch
-            for s in expected_lines[expected_idx + 1:]:
-                mx.log_error(" " + s)
-
-            mx.abort("Please update TERMINUS_HELLO_WORLD_EXPECTED_FAILURE in mx_substrate.py")
-
-        actual_idx -= 1
-
-    mx.log(mx.colorize("Detected the expected failure pattern!", color="green"))
+    # Require a linked executable with the expected output under the isolated VMAccess.
+    run_helloworld_command(image_args, config=None, command_name='helloworld')
 
 
 def _native_unittest_resource_args():
@@ -3412,7 +3435,7 @@ mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVmJreComponent(
 ))
 
 
-def run_helloworld_command(args, config, command_name, native_image_wrapper=None):
+def run_helloworld_command(args, config, command_name):
     parser = ArgumentParser(prog='mx ' + command_name)
     all_args = ['--output-path', '--javac-command', '--build-only', '--variant', '--list']
     masked_args = [_mask(arg, all_args) for arg in args]
@@ -3433,7 +3456,7 @@ def run_helloworld_command(args, config, command_name, native_image_wrapper=None
         return
     native_image_context_run(
         lambda native_image, a:
-        _helloworld(native_image_wrapper(native_image) if native_image_wrapper else native_image, javac_command, output_path, build_only, a, variant=parsed.variant), unmask(image_args),
+        _helloworld(native_image, javac_command, output_path, build_only, a, variant=parsed.variant), unmask(image_args),
         config=config,
     )
 
@@ -4753,6 +4776,49 @@ LDFLAGS=
     layout = {'toolchain.ninja': {'source_type': 'string', 'value': toolchain}}
     return mx.LayoutDirDistribution(suite, 'SVM_LTO_MUSL_NINJA_TOOLCHAIN', ['mx:GCC_NINJA_TOOLCHAIN'], layout, None, True, None,
                                     native_toolchain={'kind': 'ninja', 'compiler': 'svm-lto', 'target': {'libc': 'musl'}})
+
+
+class GuestRuntimeBytecodes(mx.LayoutJARDistribution):
+    """Keep the guest's class list separate from the builder's module and service metadata."""
+
+    def __init__(self, suite, name, deps, excluded_libs, platform_dependent, the_license, layout, path, guestClasses, **kwargs):
+        # Keep the class lists in the layout so mx tracks their changes as well as the inputs.
+        # A separate extracted-dependency per class would rescan the entire JAR for every entry.
+        layout = dict(layout)
+        sources = layout['./'] = []
+        self.guest_classes = set()
+        for dist, packages in guestClasses.items():
+            entries = []
+            for package, class_names in packages.items():
+                directory = 'com/oracle/svm/' + package.replace('.', '/') + '/'
+                for class_name in class_names:
+                    entry = directory + class_name.replace('.', '$') + '.class'
+                    if entry in self.guest_classes:
+                        mx.abort(f'Duplicate class in {name}: {entry}')
+                    self.guest_classes.add(entry)
+                    entries.append(entry)
+            # Let mx track the dependency but leave extraction to the selective reader below.
+            sources.append({'source_type': 'skip', 'dependency': f'substratevm:{dist}', 'classes': entries})
+        # Espresso may ask for a type's simple name during VMAccess lookup. Resolving that
+        # name can load the enclosing class even if none of its methods are called.
+        for entry in sorted(self.guest_classes):
+            if '$' in entry:
+                enclosing = entry.rsplit('$', 1)[0] + '.class'
+                if enclosing not in self.guest_classes:
+                    mx.abort(f'{name}: {entry} requires its enclosing class {enclosing}')
+        super().__init__(suite, name, deps, layout, path, platform_dependent, the_license, excludedLibs=excluded_libs, **kwargs)
+
+    def _install_source(self, source, output, destination, archiver):
+        if 'classes' not in source:
+            return super()._install_source(source, output, destination, archiver)
+        dist = mx.distribution(source['dependency'])
+        with zipfile.ZipFile(dist.path) as jar:
+            for entry in source['classes']:
+                try:
+                    extracted = jar.extract(entry, output)
+                except KeyError:
+                    mx.abort(f'Missing guest class {entry} in {dist.name}. Update the class list in {self.name}.')
+                archiver.add(extracted, entry, dist.name)
 
 
 class JDKLayoutTARDistribution(mx.LayoutTARDistribution):

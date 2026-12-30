@@ -37,6 +37,8 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.type.CompressibleConstant;
 import jdk.vm.ci.meta.JavaConstant;
@@ -56,6 +58,8 @@ import jdk.vm.ci.meta.JavaConstant;
 public final class UnbackedObjectConstants {
 
     private final Map<ImageHeapConstant, Placeholder> canonicalPlaceholders = new ConcurrentHashMap<>();
+
+    private final Map<JavaConstant, ImageHeapConstant> guestPlaceholders = new ConcurrentHashMap<>();
 
     UnbackedObjectConstants() {
     }
@@ -83,6 +87,21 @@ public final class UnbackedObjectConstants {
         return ImageSingletons.lookup(UnbackedObjectConstants.class).canonicalPlaceholders.computeIfAbsent(uncompressed, Placeholder::new);
     }
 
+    /**
+     * A guest Object[] cannot hold a builder-side Placeholder. Use a fresh guest Object as a token
+     * until the heap scanner replaces it with the original unbacked constant.
+     */
+    static JavaConstant guestPlaceholderFor(ImageHeapConstant constant) {
+        VMError.guarantee(!constant.isBackedByHostedObject(), "Constant is backed by a hosted object: %s", constant);
+        JavaConstant token = JVMCIReflectionUtil.newInstance(GuestAccess.get().elements.java_lang_Object);
+        ImageSingletons.lookup(UnbackedObjectConstants.class).guestPlaceholders.put(token, (ImageHeapConstant) CompressibleConstant.uncompress(constant));
+        return token;
+    }
+
+    ImageHeapConstant replaceGuest(JavaConstant constant) {
+        return guestPlaceholders.isEmpty() ? null : guestPlaceholders.get(CompressibleConstant.uncompress(constant));
+    }
+
     static ImageHeapConstant replace(Object object) {
         return (object instanceof Placeholder placeholder) ? placeholder.constant() : null;
     }
@@ -92,8 +111,13 @@ public final class UnbackedObjectConstants {
 final class UnbackedObjectConstantsFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess a) {
-        ImageSingletons.add(UnbackedObjectConstants.class, new UnbackedObjectConstants());
+        var support = new UnbackedObjectConstants();
+        ImageSingletons.add(UnbackedObjectConstants.class, support);
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
+        if (GuestAccess.get().isFullyIsolated()) {
+            access.registerJVMCIObjectToConstantReplacer(support::replaceGuest);
+            return;
+        }
         var hostedValuesProvider = access.getUniverse().getHostedValuesProvider();
         access.registerJVMCIObjectToConstantReplacer(constant -> UnbackedObjectConstants.replace(hostedValuesProvider.asObject(Object.class, constant)));
     }

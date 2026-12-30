@@ -63,7 +63,4 @@ public final class NewStoredContinuationNode extends AbstractNewArrayNode {
     public ResolvedJavaType elementType() {
         return elementType;
     }
-
-    @NodeIntrinsic
-    public static native Object allocate(@ConstantNodeParameter Class<?> instanceType, @ConstantNodeParameter Class<?> elementType, int arrayLength);
 }

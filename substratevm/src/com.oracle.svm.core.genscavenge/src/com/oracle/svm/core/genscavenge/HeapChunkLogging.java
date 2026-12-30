@@ -29,14 +29,17 @@ import static com.oracle.svm.guest.staging.log.Log.RIGHT_ALIGN;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.guest.staging.log.Log;
 
 class HeapChunkLogging {
     private static final int MAX_CHUNKS_TO_PRINT = 64 * 1024;
 
-    public static void logChunks(Log log, AlignedHeapChunk.AlignedHeader firstChunk, String shortSpaceName, boolean isToSpace) {
+    public static void logChunks(Log log, AlignedHeader firstChunk, String shortSpaceName, boolean isToSpace) {
         int i = 0;
-        AlignedHeapChunk.AlignedHeader chunk = firstChunk;
+        AlignedHeader chunk = firstChunk;
         while (chunk.isNonNull() && i < MAX_CHUNKS_TO_PRINT) {
             Pointer bottom = AlignedHeapChunk.getObjectsStart(chunk);
             Pointer top = HeapChunk.getTopPointer(chunk);
@@ -53,9 +56,9 @@ class HeapChunkLogging {
         }
     }
 
-    public static void logChunks(Log log, UnalignedHeapChunk.UnalignedHeader firstChunk, String shortSpaceName, boolean isToSpace) {
+    public static void logChunks(Log log, UnalignedHeader firstChunk, String shortSpaceName, boolean isToSpace) {
         int i = 0;
-        UnalignedHeapChunk.UnalignedHeader chunk = firstChunk;
+        UnalignedHeader chunk = firstChunk;
         while (chunk.isNonNull() && i < MAX_CHUNKS_TO_PRINT) {
             Pointer bottom = UnalignedHeapChunk.getObjectStart(chunk);
             Pointer top = HeapChunk.getTopPointer(chunk);
@@ -72,7 +75,7 @@ class HeapChunkLogging {
         }
     }
 
-    public static void logChunk(Log log, HeapChunk.Header<?> chunk, Pointer bottom, Pointer top, Pointer end, boolean isAligned, String shortSpaceName, boolean isToSpace) {
+    public static void logChunk(Log log, Header<?> chunk, Pointer bottom, Pointer top, Pointer end, boolean isAligned, String shortSpaceName, boolean isToSpace) {
         log.string("|").zhex(chunk).string("|").zhex(bottom).string(", ").zhex(top).string(", ").zhex(end);
         log.string("|");
         if (top.isNonNull()) {
@@ -88,7 +91,7 @@ class HeapChunkLogging {
         log.string("|").string(isToSpace ? "T" : " ");
         log.string("|");
         if (isAligned) {
-            AlignedHeapChunk.AlignedHeader aChunk = (AlignedHeapChunk.AlignedHeader) chunk;
+            AlignedHeader aChunk = (AlignedHeader) chunk;
             if (aChunk.getAllPinned()) {
                 log.character('*');
 

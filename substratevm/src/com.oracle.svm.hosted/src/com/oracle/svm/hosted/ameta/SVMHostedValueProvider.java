@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,9 +25,12 @@
 package com.oracle.svm.hosted.ameta;
 
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.nativeimage.c.function.RelocatedPointer;
+import org.graalvm.nativeimage.impl.CEntryPointLiteralCodePointer;
 import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
@@ -38,26 +41,34 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.meta.SubstrateObjectConstant;
+import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodRef;
-import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.hosted.classinitialization.SimulateClassInitializerSupport;
+import com.oracle.svm.hosted.code.CEntryPointLiteralFeature;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.common.JVMCIError;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
-import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.PrimitiveConstant;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class SVMHostedValueProvider extends HostedValuesProvider {
 
     private final FieldValueInterceptionSupport fieldValueInterceptionSupport = FieldValueInterceptionSupport.singleton();
+    private final ResolvedJavaMethod guestWordRawValue;
+    private final ConcurrentHashMap<JavaConstant, PatchedWordConstant> entryPointLiterals = new ConcurrentHashMap<>();
 
     public SVMHostedValueProvider(AnalysisMetaAccess metaAccess, AnalysisUniverse universe) {
         super(metaAccess, universe);
+        GuestAccess guest = GuestAccess.get();
+        guestWordRawValue = guest.isFullyIsolated() ? guest.lookupMethod(guest.lookupType(Word.class), "rawValue") : null;
     }
 
     /**
@@ -100,12 +111,7 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
      */
     @Override
     public JavaConstant readArrayElement(JavaConstant array, int index) {
-        /*
-         * GR-79043: Keep ordinary array elements constant-native and avoid materializing them
-         * to detect values that require provider-specific word canonicalization.
-         */
-        JavaConstant element = super.readArrayElement(array, index);
-        return interceptWordType(super.asObject(Object.class, element)).orElse(element);
+        return canonicalizeConstant(super.readArrayElement(array, index));
     }
 
     /**
@@ -115,12 +121,36 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
      */
     @Override
     public JavaConstant canonicalizeConstant(JavaConstant value) {
-        if (value == null || value.isNull() || value instanceof ImageHeapConstant || value instanceof PatchedWordConstant || !isWord(value)) {
+        if (!isRawObject(value)) {
             return value;
+        }
+        GuestAccess guest = GuestAccess.get();
+        var valueType = guest.getProviders().getMetaAccess().lookupJavaType(value);
+        if (valueType == null || !GuestAccess.elements().WordBase.isAssignableFrom(valueType)) {
+            return value;
+        }
+        if (guestWordRawValue != null) {
+            // The symbolic base pointer is unique within a layer. Never read its raw bits.
+            if (valueType.equals(guest.lookupType(CGlobalDataBasePointer.class))) {
+                VMError.guarantee(value.equals(JVMCIReflectionUtil.readStaticField(valueType, "INSTANCE")));
+                return new PatchedWordConstant(CGlobalDataBasePointer.INSTANCE, metaAccess.getUniverse().lookup(valueType));
+            }
+            if (valueType.equals(guest.lookupType(CEntryPointLiteralCodePointer.class))) {
+                return entryPointLiterals.computeIfAbsent(value, key -> new PatchedWordConstant(new CEntryPointLiteralFeature.GuestLiteral(key), metaAccess.getUniverse().lookup(valueType)));
+            }
+            if (guest.lookupType(MethodRef.class).isAssignableFrom(valueType)) {
+                return new PatchedWordConstant(MethodRefSupport.getRelocation(value), metaAccess.getUniverse().lookup(valueType));
+            }
+            // Only the SDK's concrete Word stores raw bits. Symbolic pointers require relocation.
+            if (!valueType.equals(guestWordRawValue.getDeclaringClass())) {
+                throw new UnsupportedFeatureException("Cannot canonicalize isolated guest word of type " + valueType.toJavaName());
+            }
+            long rawValue = guest.invoke(guestWordRawValue, value).asLong();
+            return JavaConstant.forIntegerKind(SubstrateTarget.getWordKind(), rawValue);
         }
         WordBase word;
         try {
-            word = GuestAccess.get().asHostObject(WordBase.class, value);
+            word = guest.asHostObject(WordBase.class, value);
         } catch (JVMCIError | RuntimeException e) {
             throw new UnsupportedFeatureException("Cannot extract guest WordBase constant for Native Image canonicalization: " + value, e);
         }
@@ -128,17 +158,12 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
             throw new UnsupportedFeatureException("Cannot extract guest WordBase constant for Native Image canonicalization: " + value);
         }
         JavaConstant canonicalValue = interceptWordType(word).orElse(value);
-        VMError.guarantee(canonicalValue instanceof PatchedWordConstant || !isWord(canonicalValue));
+        VMError.guarantee(canonicalValue instanceof PatchedWordConstant || canonicalValue.getJavaKind() == SubstrateTarget.getWordKind());
         return canonicalValue;
     }
 
-    /** Returns whether {@code value} represents a guest {@link WordBase}. */
-    private static boolean isWord(JavaConstant value) {
-        if (value.getJavaKind() != JavaKind.Object || value.isNull()) {
-            return false;
-        }
-        var valueType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(value);
-        return valueType != null && GuestAccess.elements().WordBase.isAssignableFrom(valueType);
+    private static boolean isRawObject(JavaConstant value) {
+        return value != null && value.getJavaKind().isObject() && !value.isNull() && !(value instanceof ImageHeapConstant) && !(value instanceof PatchedWordConstant);
     }
 
     /**
@@ -150,7 +175,7 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
     public JavaConstant forObject(Object object) {
         /* The raw object may never be an ImageHeapConstant. */
         AnalysisError.guarantee(!(object instanceof ImageHeapConstant), "Unexpected ImageHeapConstant %s", object);
-        return interceptWordType(object).orElse(super.forObject(object));
+        return interceptWordType(object).orElseGet(() -> super.forObject(object));
     }
 
     /**
@@ -194,20 +219,14 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
      */
     @Override
     public JavaConstant interceptHosted(JavaConstant constant) {
-        if (constant != null && constant.getJavaKind().isObject() && !constant.isNull()) {
-            /*
-             * GR-79043: Avoid materializing ordinary guest constants solely to detect values that
-             * require provider-specific word canonicalization. Existing hosted data structures
-             * still require the ImageHeapConstant unwrapping performed here.
-             */
-            Object original = super.asObject(Object.class, constant);
-            if (original instanceof ImageHeapConstant heapConstant) {
-                return heapConstant;
+        if (isRawObject(constant)) {
+            // Only a shared VM can wrap a builder-side ImageHeapConstant in a guest constant.
+            GuestAccess guest = GuestAccess.get();
+            if (!guest.isFullyIsolated() && guest.lookupType(ImageHeapConstant.class).isInstance(constant)) {
+                return guest.asHostObject(ImageHeapConstant.class, constant);
             }
-            /* Intercept WordBase and RelocatedPointer objects, otherwise return input constant. */
-            return interceptWordType(original).orElse(constant);
         }
-        return constant;
+        return canonicalizeConstant(constant);
     }
 
     /**

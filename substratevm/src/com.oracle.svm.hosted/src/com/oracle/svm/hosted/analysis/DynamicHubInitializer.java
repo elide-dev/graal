@@ -31,9 +31,6 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.crema.CremaSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.BigBang;
@@ -46,13 +43,19 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.encoder.IdentitySymbolEncoder;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.core.hub.crema.CremaSupport;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
+import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo.InitState;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.BootLoaderSupport;
 import com.oracle.svm.hosted.ClassLoaderFeature;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
@@ -73,6 +76,7 @@ import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class DynamicHubInitializer {
@@ -83,7 +87,16 @@ public class DynamicHubInitializer {
     private final ConstantReflectionProvider constantReflection;
     private final SymbolEncoder symbolEncoder;
 
-    private final Map<InterfacesEncodingKey, DynamicHub[]> interfacesEncodings;
+    private final Map<InterfacesEncodingKey, JavaConstant> interfacesEncodings;
+    private final GuestAccess guest = GuestAccess.get();
+    private final ResolvedJavaType hubType = guest.lookupType(DynamicHub.class);
+    private final ResolvedJavaField companionField = JVMCIReflectionUtil.getUniqueDeclaredField(hubType, "companion");
+    private final ResolvedJavaMethod getPackageName = guest.lookupMethod(hubType, "getPackageName");
+    private final ResolvedJavaMethod setArrayHub = guest.lookupMethod(hubType, "setArrayHub", DynamicHub.class);
+    private final ResolvedJavaMethod setInterfaces = guest.lookupMethod(hubType, "setInterfacesEncoding", Object.class);
+    private final ResolvedJavaMethod setInitializationInfo = guest.lookupMethod(hubType, "setClassInitializationInfo", ClassInitializationInfo.class);
+    private final ResolvedJavaMethod buildTimeInfo = guest.lookupMethod(guest.lookupType(ClassInitializationInfo.class), "forBuildTimeInitializedClass", InitState.class, boolean.class, boolean.class);
+    private final ResolvedJavaMethod runtimeInfo = guest.lookupMethod(guest.lookupType(ClassInitializationInfo.class), "forRuntimeTimeInitializedClass", CFunctionPointer.class, boolean.class);
 
     private final ResolvedJavaField hubCompanionArrayHubField;
     private final ResolvedJavaField hubCompanionClassInitializationInfo;
@@ -96,16 +109,16 @@ public class DynamicHubInitializer {
         private static final String PREFIX = "Metadata initialization for ";
         private static final String SUFFIX = " triggered from class com.oracle.svm.hosted.analysis.DynamicHubInitializer";
 
-        private final DynamicHub hub;
+        private final AnalysisType type;
 
-        private MetadataInitializationReason(DynamicHub hub) {
+        private MetadataInitializationReason(AnalysisType type) {
             super(null, null);
-            this.hub = hub;
+            this.type = type;
         }
 
         @Override
         public String toString() {
-            return PREFIX + hub.getName() + SUFFIX;
+            return PREFIX + type.toJavaName() + SUFFIX;
         }
     }
 
@@ -131,16 +144,20 @@ public class DynamicHubInitializer {
 
         AnalysisError.guarantee(!BuildPhaseProvider.isAnalysisFinished(), "Initializing type metadata after analysis for %s.", type.toJavaName(true));
 
-        Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-        DynamicHub hub = hostVM.dynamicHub(type);
-
-        ScanReason reason = new MetadataInitializationReason(hub);
+        JavaConstant hub = hostVM.dynamicHubConstant(type);
+        JavaConstant companion = companion(hub);
+        ScanReason reason = new MetadataInitializationReason(type);
         /*
          * Since the javaClass is java.lang.Object for BaseLayerTypes, the java.lang package would
          * be registered in the wrong class loader.
          */
-        if (!(type.getWrapped() instanceof BaseLayerType)) {
-            registerPackage(heapScanner, javaClass, hub, reason);
+        if (!(type.getWrapped() instanceof BaseLayerType) && !type.isArray() && !type.isPrimitive()) {
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                registerLayerPackage(heapScanner, OriginalClassProvider.getJavaClass(type), hostVM.dynamicHub(type), reason);
+            } else {
+                JavaConstant packageName = guest.invoke(getPackageName, hub);
+                HostedClassLoaderPackageManagement.singleton().registerGuestPackage(OriginalClassProvider.getOriginalType(type), packageName, map -> heapScanner.rescanConstant(map, reason));
+            }
         }
 
         boolean rescan = shouldRescanHub(heapScanner, hub, reason);
@@ -150,45 +167,57 @@ public class DynamicHubInitializer {
          * the first time we see this hub.
          */
         if (rescan) {
-            heapScanner.rescanObject(hub, reason);
+            heapScanner.rescanConstant(hub, reason);
         }
 
-        buildClassInitializationInfo(heapScanner, type, hub, rescan, reason);
+        buildClassInitializationInfo(heapScanner, type, hub, companion, rescan, reason);
 
         if (type.getJavaKind() == JavaKind.Object) {
             if (type.isArray()) {
-                AnalysisError.guarantee(hub.getComponentHub().getArrayHub() == null, "Array hub already initialized for %s.", type.getComponentType().toJavaName(true));
-                hub.getComponentHub().setArrayHub(hub);
-                if (shouldRescanHub(heapScanner, hub.getComponentHub(), reason)) {
-                    heapScanner.rescanField(hub.getComponentHub().getCompanion(), hubCompanionArrayHubField, reason);
+                JavaConstant componentHub = hostVM.dynamicHubConstant(type.getComponentType());
+                JavaConstant componentCompanion = companion(componentHub);
+                AnalysisError.guarantee(read(componentCompanion, hubCompanionArrayHubField).isNull(), "Array hub already initialized for %s.", type.getComponentType().toJavaName(true));
+                guest.invoke(setArrayHub, componentHub, hub);
+                if (shouldRescanHub(heapScanner, componentHub, reason)) {
+                    heapScanner.rescanFieldConstant(componentCompanion, hubCompanionArrayHubField, reason);
                 }
             }
 
             fillInterfaces(type, hub);
             if (rescan) {
-                heapScanner.rescanField(hub.getCompanion(), hubCompanionInterfacesEncoding, reason);
+                heapScanner.rescanFieldConstant(companion, hubCompanionInterfacesEncoding, reason);
             }
 
             /* Support for Java enumerations. */
             if (type.isEnum()) {
-                AnalysisError.guarantee(hub.shouldInitEnumConstants(), "Enum constants already initialized for %s.", type.toJavaName(true));
+                AnalysisError.guarantee(read(companion, hubCompanionAnnotationsEnumConstantsReference).isNull(), "Enum constants already initialized for %s.", type.toJavaName(true));
+                JavaConstant javaClass = guest.getProviders().getConstantReflection().asJavaClass(OriginalClassProvider.getOriginalType(type));
                 if (!hostVM.getClassInitializationSupport().maybeInitializeAtBuildTime(type)) {
-                    hub.initEnumConstantsAtRuntime(javaClass);
+                    guest.invoke(guest.lookupMethod(hubType, "initEnumConstantsAtRuntime", Class.class), hub, javaClass);
                 } else {
-                    hub.initEnumConstants(retrieveEnumConstantArray(type, javaClass));
+                    guest.invoke(guest.lookupMethod(hubType, "initEnumConstants", Enum[].class), hub, retrieveEnumConstantArray(type, javaClass));
                 }
                 if (rescan) {
-                    heapScanner.rescanField(hub.getCompanion(), hubCompanionAnnotationsEnumConstantsReference, reason);
+                    heapScanner.rescanFieldConstant(companion, hubCompanionAnnotationsEnumConstantsReference, reason);
                 }
             }
         }
 
         if (RuntimeClassLoading.isSupported()) {
-            ResolvedJavaType interpreterType = InterpreterHostedSupport.singleton().createInterpreterType(hub, type);
-            DynamicHubUtils.setInterpreterType(hub, interpreterType);
-            heapScanner.rescanField(hub.getCompanion(), hubCompanionInterpreterType, reason);
+            DynamicHub interpreterHub = hostVM.dynamicHub(type);
+            ResolvedJavaType interpreterType = InterpreterHostedSupport.singleton().createInterpreterType(interpreterHub, type);
+            DynamicHubUtils.setInterpreterType(interpreterHub, interpreterType);
+            heapScanner.rescanFieldConstant(companion, hubCompanionInterpreterType, reason);
             heapScanner.rescanObject(CremaSupport.singleton().getAllDeclaredMethods(interpreterType), reason);
         }
+    }
+
+    private JavaConstant read(JavaConstant receiver, ResolvedJavaField field) {
+        return guest.getProviders().getConstantReflection().readFieldValue(field, receiver);
+    }
+
+    private JavaConstant companion(JavaConstant hub) {
+        return read(hub, companionField);
     }
 
     /**
@@ -197,10 +226,9 @@ public class DynamicHubInitializer {
      * has to be rescanned after the initialization is finished. This will be simplified by
      * GR-60254.
      */
-    private boolean shouldRescanHub(ImageHeapScanner heapScanner, DynamicHub hub, ScanReason reason) {
+    private boolean shouldRescanHub(ImageHeapScanner heapScanner, JavaConstant hub, ScanReason reason) {
         if (hostVM.buildingExtensionLayer()) {
-            JavaConstant hubConst = GuestAccess.get().getSnippetReflection().forObject(hub);
-            ImageHeapConstant hubConstant = (ImageHeapConstant) heapScanner.createImageHeapConstant(hubConst, reason);
+            ImageHeapConstant hubConstant = (ImageHeapConstant) heapScanner.createImageHeapConstant(hub, reason);
             return hubConstant == null || !hubConstant.isInSharedLayer();
         }
         return true;
@@ -209,7 +237,7 @@ public class DynamicHubInitializer {
     /**
      * For reachable classes, register class's package in appropriate class loader.
      */
-    private void registerPackage(ImageHeapScanner heapScanner, Class<?> javaClass, DynamicHub hub, ScanReason reason) {
+    private void registerLayerPackage(ImageHeapScanner heapScanner, Class<?> javaClass, DynamicHub hub, ScanReason reason) {
         /*
          * Due to using {@link NativeImageSystemClassLoader}, a class's ClassLoader during runtime
          * may be different from the class used to load it during native-image generation.
@@ -231,7 +259,7 @@ public class DynamicHubInitializer {
         }
     }
 
-    private Enum<?>[] retrieveEnumConstantArray(AnalysisType type, Class<?> javaClass) {
+    private JavaConstant retrieveEnumConstantArray(AnalysisType type, JavaConstant javaClass) {
         /*
          * We want to retrieve the enum constant array that is maintained as a private static field
          * in the enumeration class. We do not want a copy because that would mean we have the array
@@ -254,7 +282,6 @@ public class DynamicHubInitializer {
                 found = f;
             }
         }
-        Enum<?>[] enumConstants;
         if (found == null) {
             /*
              * We could not find a unique $VALUES field, so we use the value returned by
@@ -262,38 +289,49 @@ public class DynamicHubInitializer {
              * copy of the array, so we will have two arrays with the same content in the image
              * heap, but it is better than failing image generation.
              */
-            enumConstants = (Enum<?>[]) javaClass.getEnumConstants();
-        } else {
-            enumConstants = bb.getSnippetReflectionProvider().asObject(Enum[].class, constantReflection.readFieldValue(found, null));
-            assert enumConstants != null;
+            return guest.invoke(guest.lookupMethod(guest.elements.java_lang_Class, "getEnumConstants"), javaClass);
         }
-        return enumConstants;
+        JavaConstant array = constantReflection.readFieldValue(found, null);
+        JavaConstant values = array instanceof ImageHeapConstant heap ? heap.getHostedObject() : array;
+        assert values != null && values.isNonNull();
+        return values;
     }
 
-    private void buildClassInitializationInfo(ImageHeapScanner heapScanner, AnalysisType type, DynamicHub hub, boolean rescan, ScanReason reason) {
-        AnalysisError.guarantee(hub.getClassInitializationInfo() == null, "Class initialization info already computed for %s.", type.toJavaName(true));
-        ClassInitializationInfo info;
+    private void buildClassInitializationInfo(ImageHeapScanner heapScanner, AnalysisType type, JavaConstant hub, JavaConstant companion, boolean rescan, ScanReason reason) {
+        AnalysisError.guarantee(read(companion, hubCompanionClassInitializationInfo).isNull(), "Class initialization info already computed for %s.", type.toJavaName(true));
+        JavaConstant info;
         if (type.getWrapped() instanceof BaseLayerType) {
-            info = layerLoader.getClassInitializationInfo(type);
+            info = guest.getSnippetReflection().forObject(layerLoader.getClassInitializationInfo(type));
         } else {
             boolean hasInitializer = type.getClassInitializer() != null;
             boolean typeReachedTracked = ClassInitializationSupport.singleton().requiresInitializationNodeForTypeReached(type);
             boolean initializedOrSimulated = SimulateClassInitializerSupport.singleton().trySimulateClassInitializer(bb, type);
 
             if (initializedOrSimulated) {
-                info = ClassInitializationInfo.forBuildTimeInitializedClass(FullyInitialized, hasInitializer, typeReachedTracked);
+                info = buildTimeInitializationInfo(FullyInitialized, hasInitializer, typeReachedTracked);
             } else {
                 info = buildRuntimeInitializationInfo(type, hasInitializer, typeReachedTracked);
             }
-            VMError.guarantee(!type.isInSharedLayer() || layerLoader.isInitializationInfoStable(type, info));
+            VMError.guarantee(!type.isInSharedLayer() || layerLoader.isInitializationInfoStable(type, guest.asHostObject(ClassInitializationInfo.class, info)));
         }
-        hub.setClassInitializationInfo(info);
+        guest.invoke(setInitializationInfo, hub, info);
         if (rescan) {
-            heapScanner.rescanField(hub.getCompanion(), hubCompanionClassInitializationInfo, reason);
+            heapScanner.rescanFieldConstant(companion, hubCompanionClassInitializationInfo, reason);
         }
     }
 
-    private ClassInitializationInfo buildRuntimeInitializationInfo(AnalysisType type, boolean hasInitializer, boolean typeReachedTracked) {
+    private JavaConstant buildTimeInitializationInfo(InitState state, boolean hasInitializer, boolean tracked) {
+        ResolvedJavaType stateType = guest.lookupType(InitState.class);
+        stateType.initialize();
+        JavaConstant initState = JVMCIReflectionUtil.readStaticField(stateType, state.name());
+        return guest.invokeStatic(buildTimeInfo, initState, JavaConstant.forBoolean(hasInitializer), JavaConstant.forBoolean(tracked));
+    }
+
+    private JavaConstant runtimeInitializationInfo(MethodPointer initializer, boolean tracked) {
+        return guest.invokeStatic(runtimeInfo, MethodRefSupport.asGuestReference(initializer), JavaConstant.forBoolean(tracked));
+    }
+
+    private JavaConstant buildRuntimeInitializationInfo(AnalysisType type, boolean hasInitializer, boolean typeReachedTracked) {
         assert !type.isInitialized();
         try {
             /*
@@ -305,13 +343,13 @@ public class DynamicHubInitializer {
             /* Synthesize a VerifyError to be thrown at run time. */
             AnalysisMethod throwVerifyError = metaAccess.lookupJavaMethod(ExceptionSynthesizer.throwExceptionMethod(VerifyError.class));
             bb.addRootMethod(throwVerifyError, true, "Class initialization error, registered in " + DynamicHubInitializer.class);
-            return ClassInitializationInfo.forRuntimeTimeInitializedClass(MethodRefSupport.createMethodPointer(throwVerifyError), typeReachedTracked);
+            return runtimeInitializationInfo(MethodRefSupport.createMethodPointer(throwVerifyError), typeReachedTracked);
         } catch (Throwable t) {
             /*
              * All other linking errors will be reported as NoClassDefFoundError when initialization
              * is attempted at run time.
              */
-            return ClassInitializationInfo.forBuildTimeInitializedClass(InitializationError, hasInitializer, typeReachedTracked);
+            return buildTimeInitializationInfo(InitializationError, hasInitializer, typeReachedTracked);
         }
 
         /*
@@ -319,14 +357,14 @@ public class DynamicHubInitializer {
          * information.
          */
         assert type.isLinked();
-        CFunctionPointer classInitializerFunction = null;
+        MethodPointer classInitializerFunction = null;
         AnalysisMethod classInitializer = type.getClassInitializer();
         if (classInitializer != null) {
             assert classInitializer.getCode() != null;
             bb.addRootMethod(classInitializer, true, "Class initialization, registered in " + DynamicHubInitializer.class);
             classInitializerFunction = MethodRefSupport.createMethodPointer(classInitializer);
         }
-        return ClassInitializationInfo.forRuntimeTimeInitializedClass(classInitializerFunction, typeReachedTracked);
+        return runtimeInitializationInfo(classInitializerFunction, typeReachedTracked);
     }
 
     class InterfacesEncodingKey {
@@ -336,12 +374,12 @@ public class DynamicHubInitializer {
             this.aInterfaces = aInterfaces;
         }
 
-        DynamicHub[] createHubs() {
-            DynamicHub[] hubs = new DynamicHub[aInterfaces.length];
+        JavaConstant createHubs() {
+            JavaConstant[] hubs = new JavaConstant[aInterfaces.length];
             for (int i = 0; i < hubs.length; i++) {
-                hubs[i] = hostVM.dynamicHub(aInterfaces[i]);
+                hubs[i] = hostVM.dynamicHubConstant(aInterfaces[i]);
             }
-            return hubs;
+            return guest.asArrayConstant(hubType, hubs);
         }
 
         @Override
@@ -358,20 +396,20 @@ public class DynamicHubInitializer {
     /**
      * Fill array returned by Class.getInterfaces().
      */
-    private void fillInterfaces(AnalysisType type, DynamicHub hub) {
-        AnalysisError.guarantee(hub.getInterfacesEncoding() == null, "Interfaces already computed for %s.", type.toJavaName(true));
+    private void fillInterfaces(AnalysisType type, JavaConstant hub) {
+        AnalysisError.guarantee(read(companion(hub), hubCompanionInterfacesEncoding).isNull(), "Interfaces already computed for %s.", type.toJavaName(true));
         AnalysisType[] aInterfaces = type.getInterfaces();
         if (aInterfaces.length == 0) {
-            hub.setInterfacesEncoding(null);
+            guest.invoke(setInterfaces, hub, JavaConstant.NULL_POINTER);
         } else if (aInterfaces.length == 1) {
-            hub.setInterfacesEncoding(hostVM.dynamicHub(aInterfaces[0]));
+            guest.invoke(setInterfaces, hub, hostVM.dynamicHubConstant(aInterfaces[0]));
         } else {
             /*
              * Many interfaces arrays are the same, e.g., all arrays implement the same two
              * interfaces. We want to avoid duplicate arrays with the same content in the native
              * image heap.
              */
-            hub.setInterfacesEncoding(interfacesEncodings.computeIfAbsent(new InterfacesEncodingKey(aInterfaces), InterfacesEncodingKey::createHubs));
+            guest.invoke(setInterfaces, hub, interfacesEncodings.computeIfAbsent(new InterfacesEncodingKey(aInterfaces), InterfacesEncodingKey::createHubs));
         }
     }
 

@@ -64,6 +64,7 @@ import com.oracle.truffle.espresso.jdwp.api.FieldRef;
 import com.oracle.truffle.espresso.jdwp.api.TagConstants;
 import com.oracle.truffle.espresso.meta.EspressoError;
 import com.oracle.truffle.espresso.meta.Meta;
+import com.oracle.truffle.espresso.ref.EspressoReference;
 import com.oracle.truffle.espresso.runtime.EspressoException;
 import com.oracle.truffle.espresso.runtime.staticobject.FieldStorageObject;
 import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
@@ -494,6 +495,23 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
     public StaticObject getObject(StaticObject obj, boolean forceVolatile) {
         assert !isHidden() : this + " is hidden, use getHiddenObject";
         return (StaticObject) getObjectHelper(obj, forceVolatile);
+    }
+
+    /**
+     * JVMCI constant reflection needs the logical field value. Non-strong references keep their
+     * referent in a host reference so that a guest field does not pin it. Read that reference
+     * directly, without dispatching to a guest override of Reference.get().
+     */
+    public final StaticObject getObjectForJVMCI(StaticObject receiver) {
+        Meta meta = getDeclaringKlass().getMeta();
+        if (this == meta.java_lang_ref_Reference_referent) {
+            EspressoReference reference = (EspressoReference) meta.java_lang_ref_Reference_0hostReference.getHiddenObject(receiver);
+            if (reference != null) {
+                StaticObject referent = reference.get();
+                return referent == null ? StaticObject.NULL : referent;
+            }
+        }
+        return getObject(receiver);
     }
 
     public final void setObject(StaticObject obj, Object value) {
@@ -1223,7 +1241,7 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
                 typeError.enter(node);
                 throw UnsupportedTypeException.create(arguments, "Expected an espresso object");
             }
-            return field.get(receiver);
+            return field.getKind() == JavaKind.Object ? field.getObjectForJVMCI(receiver) : field.get(receiver);
         }
 
         @Fallback

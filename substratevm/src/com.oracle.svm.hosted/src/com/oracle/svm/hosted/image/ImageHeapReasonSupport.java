@@ -24,20 +24,20 @@
  */
 package com.oracle.svm.hosted.image;
 
-import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
+import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
+import com.oracle.svm.hosted.meta.HostedField;
+import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
-import com.oracle.svm.hosted.meta.HostedField;
-import com.oracle.svm.hosted.meta.HostedMetaAccess;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.code.CompilationResult;
@@ -214,7 +214,7 @@ public class ImageHeapReasonSupport {
     /**
      * Provides the inclusion reason for filler objects, i.e., objects used to ensure the alignment.
      *
-     * @see com.oracle.svm.core.heap.FillerObject
+     * @see com.oracle.svm.guest.staging.core.heap.FillerObject
      */
     public Object fillerObject() {
         return HeapInclusionReason.FillerObject;

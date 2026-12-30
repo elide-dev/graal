@@ -32,7 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.core.allocationprofile.AllocationCounter;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
@@ -95,6 +97,11 @@ public final class AllocationSite {
         this.siteName = siteName;
         this.className = className;
         this.firstCounter = new AtomicReference<>();
+    }
+
+    /** Creates a counter in the same VM as the registry read by the teardown hook. */
+    public static AllocationCounter createCounter(String siteName, String className, String counterName) {
+        return lookup(siteName, className).createCounter(counterName);
     }
 
     public AllocationCounter createCounter(String counterName) {
@@ -161,10 +168,11 @@ public final class AllocationSite {
         return sortedSites;
     }
 
-    public static RuntimeSupport.Hook getTeardownHook() {
-        return _ -> {
+    static final class TeardownHook implements RuntimeSupport.Hook {
+        @Override
+        public void execute(boolean isFirstIsolate) {
             dumpProfilingResults();
-        };
+        }
     }
 
     public static void dumpProfilingResults() {
@@ -215,7 +223,7 @@ class AllocationProfilingFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         if (AllocationSite.Options.AllocationProfiling.getValue()) {
-            RuntimeSupport.getRuntimeSupport().addTearDownHook(AllocationSite.getTeardownHook());
+            GuestRuntimeHooks.addTearDownHook(AllocationSite.TeardownHook.class);
         }
     }
 }

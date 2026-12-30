@@ -33,6 +33,7 @@ import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatArrayNode;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatObjectNode;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
@@ -121,7 +122,7 @@ class MetaspaceObjectAllocator {
 
     @Uninterruptible(reason = "Prevent GCs until first object table is updated.")
     private static void enableRememberedSetTracking(Object result, UnsignedWord size) {
-        AlignedHeapChunk.AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(result);
+        AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(result);
         /* This updates the first object table as well. */
         RememberedSet.get().enableRememberedSetForObject(chunk, result, size);
     }

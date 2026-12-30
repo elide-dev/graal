@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,11 +25,7 @@
 package com.oracle.svm.core;
 
 import static com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess.Access.NO_ALLOCATION;
-import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RegisterForIsolateArgumentParser;
 
-import java.lang.reflect.Field;
-
-import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Isolate;
@@ -45,13 +41,14 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.IsolateListenerSupport.IsolateListener;
 import com.oracle.svm.core.SubstrateSegfaultHandler.SingleIsolateSegfaultSetup;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.graal.nodes.WriteCurrentVMThreadNode;
 import com.oracle.svm.core.graal.snippets.CEntryPointSnippets;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.log.CoreLogSupport;
+import com.oracle.svm.guest.staging.core.IsolateHeapMarker;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.thread.VMThreads.SafepointBehavior;
@@ -62,27 +59,26 @@ import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
-import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
-import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.guest.staging.core.RegisterContext;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
-import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.NumUtil;
-import jdk.graal.compiler.options.Option;
-import jdk.graal.compiler.options.OptionKey;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
 
 @AutomaticallyRegisteredFeature
 class SubstrateSegfaultHandlerFeature implements InternalFeature {
@@ -98,14 +94,16 @@ class SubstrateSegfaultHandlerFeature implements InternalFeature {
         }
 
         /* Register the marker as accessed so that we have a field with a well-known value. */
-        access.registerAsUnsafeAccessed(getStaticFieldWithWellKnownValue());
+        var jvmci = (JVMCIFeatureAccess.BeforeAnalysisAccess) access;
+        jvmci.registerAsUnsafeAccessed(getMarkerField(jvmci));
 
         SingleIsolateSegfaultSetup singleIsolateSegfaultSetup = new SingleIsolateSegfaultSetup();
         ImageSingletons.add(SingleIsolateSegfaultSetup.class, singleIsolateSegfaultSetup);
-        IsolateListenerSupport.singleton().register(singleIsolateSegfaultSetup);
+        GuestImageSingletonSupport.installRuntimeInstance(SingleIsolateSegfaultSetup.class, SingleIsolateSegfaultSetup.class);
+        IsolateListenerSupport.registerSingleton(SingleIsolateSegfaultSetup.class, singleIsolateSegfaultSetup);
 
         if (!SubstrateGuestOptions.installSignalHandlersEarly()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new SubstrateSegfaultHandlerStartupHook());
+            GuestRuntimeHooks.addStartupHook(SubstrateSegfaultHandlerStartupHook.class);
         }
     }
 
@@ -115,11 +113,13 @@ class SubstrateSegfaultHandlerFeature implements InternalFeature {
             return;
         }
 
-        SubstrateSegfaultHandler.offsetOfStaticFieldWithWellKnownValue = access.objectFieldOffset(getStaticFieldWithWellKnownValue());
+        var jvmci = (JVMCIFeatureAccess.BeforeCompilationAccess) access;
+        long offset = jvmci.objectFieldOffset(getMarkerField(jvmci));
+        JVMCIReflectionUtil.writeStaticField(GuestAccess.get().lookupType(IsolateHeapMarker.class), "offset", JavaConstant.forLong(offset));
     }
 
-    private static Field getStaticFieldWithWellKnownValue() {
-        return ReflectionUtil.lookupField(SubstrateSegfaultHandler.class, "staticFieldWithWellKnownValue");
+    private static ResolvedJavaField getMarkerField(JVMCIFeatureAccess.FeatureAccess access) {
+        return JVMCIReflectionUtil.getUniqueDeclaredField(access.getMetaAccess(), IsolateHeapMarker.class, "marker");
     }
 }
 
@@ -135,31 +135,10 @@ public abstract class SubstrateSegfaultHandler {
     private static final CGlobalData<Pointer> SEGFAULT_HANDLER_INSTALLED = CGlobalDataFactory.createWord();
 
     public static class ConcealedOptions {
-        @Option(help = "Install segfault handler that prints register contents and full Java stacktrace. Default: enabled for an executable, disabled for a shared library, disabled when EnableSignalHandling is disabled.")//
-        public static final RuntimeOptionKey<Boolean> InstallSegfaultHandler = new RuntimeOptionKey<>(null, RegisterForIsolateArgumentParser) {
-            @Override
-            protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
-                if (!SubstrateUtil.HOSTED && !SubstrateGuestOptions.installSignalHandlersEarly()) {
-                    /*
-                     * If the segfault handler is not installed during early VM startup, then it is
-                     * fine if this option value changes after early startup. We need to copy the
-                     * new value to the isolate argument parser though to ensure that the values
-                     * there are up-to-date as well.
-                     */
-                    int optionIndex = IsolateArgumentParser.getOptionIndex(InstallSegfaultHandler);
-                    IsolateArgumentParser.singleton().setBooleanOptionValue(optionIndex, newValue);
-                }
-                super.onValueUpdate(values, oldValue, newValue);
-            }
-        };
+        public static final RuntimeOptionKey<Boolean> InstallSegfaultHandler = SubstrateGuestOptions.ConcealedOptions.InstallSegfaultHandler;
     }
 
-    private static final long MARKER_VALUE = 0x0123456789ABCDEFL;
-    @UnknownPrimitiveField(availability = ReadyForCompilation.class) //
-    static long offsetOfStaticFieldWithWellKnownValue;
-    @SuppressWarnings("unused") private static long staticFieldWithWellKnownValue = MARKER_VALUE;
-
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static SubstrateSegfaultHandler singleton() {
         return ImageSingletons.lookup(SubstrateSegfaultHandler.class);
     }
@@ -278,9 +257,9 @@ public abstract class SubstrateSegfaultHandler {
          */
         UnsignedWord staticFieldsOffsets = ReferenceAccess.singleton()
                         .getCompressedRepresentation(StaticFieldsSupport.getStaticPrimitiveFieldsAtRuntime(MultiLayeredImageSingleton.UNKNOWN_LAYER_NUMBER));
-        UnsignedWord wellKnownFieldOffset = staticFieldsOffsets.shiftLeft(ReferenceAccess.singleton().getCompressionShift()).add(Word.unsigned(offsetOfStaticFieldWithWellKnownValue));
+        UnsignedWord wellKnownFieldOffset = staticFieldsOffsets.shiftLeft(ReferenceAccess.singleton().getCompressionShift()).add(Word.unsigned(IsolateHeapMarker.getOffset()));
         Pointer wellKnownField = ((Pointer) isolate).add(wellKnownFieldOffset);
-        return wellKnownField.readLong(0) == MARKER_VALUE;
+        return wellKnownField.readLong(0) == IsolateHeapMarker.VALUE;
     }
 
     /** Called in certain embedding use-cases. */
@@ -347,7 +326,7 @@ public abstract class SubstrateSegfaultHandler {
          */
         private static final CGlobalData<Pointer> baseIsolate = CGlobalDataFactory.createWord();
 
-        @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+        @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
         public static SingleIsolateSegfaultSetup singleton() {
             return ImageSingletons.lookup(SingleIsolateSegfaultSetup.class);
         }

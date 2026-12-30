@@ -25,6 +25,7 @@
 package com.oracle.svm.hosted;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
 import com.oracle.svm.common.meta.MethodVariant;
 
@@ -57,4 +58,6 @@ public interface ForeignHostedSupport {
     MethodHandleWithExceptionPlugin createHandleWithExceptionPlugin(MethodHandleAccessProvider methodHandleAccess);
 
     ResolvedJavaMethod resolveDowncallStub(JavaConstant nativeEntryPoint);
+
+    void registerGuestDirectUpcall(AccessCondition condition, JavaConstant target, JavaConstant descriptor, JavaConstant[] options);
 }

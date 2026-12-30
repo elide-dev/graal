@@ -233,7 +233,7 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
                         @Cached @Shared InlinedBranchProfile arityError) throws ArityException, UnsupportedTypeException {
             assert receiver != null;
             ObjectKlass klass = getSingleKlassArgument(arguments, node, typeError, arityError);
-            return klass.getType().toString();
+            return klass.isHidden() ? JVMCIUtils.hiddenClassDescriptor(klass.getType()) : klass.getType().toString();
         }
 
         @Specialization(guards = "GET_INSTANCE_FIELDS.equals(member)")
@@ -732,7 +732,8 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
                         @Cached @Shared InlinedBranchProfile arityError) throws ArityException, UnsupportedTypeException {
             assert receiver != null;
             ObjectKlass klass = getSingleKlassArgument(arguments, node, typeError, arityError);
-            return klass.getSourceFile();
+            String sourceFile = klass.getSourceFile();
+            return sourceFile == null ? StaticObject.NULL : sourceFile;
         }
 
         @Specialization(guards = "ESPRESSO_SINGLE_IMPLEMENTOR.equals(member)")
@@ -1426,6 +1427,7 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
         @Specialization(guards = "WRITE_FIELD.equals(member)")
         static Object writeField(JVMCIInteropHelper receiver, @SuppressWarnings("unused") String member, Object[] arguments,
                         @Bind Node node,
+                        @CachedLibrary(limit = "1") @Exclusive InteropLibrary valueInterop,
                         @Cached @Exclusive InlinedBranchProfile typeError,
                         @Cached @Exclusive InlinedBranchProfile arityError,
                         @Cached @Exclusive InlinedConditionProfile isStatic) throws ArityException, UnsupportedTypeException {
@@ -1465,6 +1467,11 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
                 case Float -> field.setFloat(receiverObj, (float) valueObj);
                 case Double -> field.setDouble(receiverObj, (double) valueObj);
                 case Object -> {
+                    /* A null JavaConstant arrives as an interop null, not a guest reference. */
+                    if (valueInterop.isNull(valueObj)) {
+                        field.setObject(receiverObj, StaticObject.NULL);
+                        return receiverObj;
+                    }
                     if (!(valueObj instanceof StaticObject valueStaticObject)) {
                         typeError.enter(node);
                         throw UnsupportedTypeException.create(arguments, "Expected a com.oracle.truffle.espresso.runtime.staticobject.StaticObject value");

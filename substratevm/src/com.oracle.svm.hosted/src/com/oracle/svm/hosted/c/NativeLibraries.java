@@ -93,16 +93,15 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
-import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.hotspot.JVMCIVersionCheck;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.internal.vm.annotation.Stable;
 import jdk.vm.ci.code.TargetDescription;
@@ -125,7 +124,8 @@ public final class NativeLibraries {
     private final ClassInitializationSupport classInitializationSupport;
 
     private final Map<Object, ElementInfo> elementToInfo;
-    private final Map<Class<? extends CContext.Directives>, NativeCodeContext> compilationUnitToContext;
+    /** Guest directives types are the keys. The null key denotes the builder's built-in context. */
+    private final Map<ResolvedJavaType, NativeCodeContext> compilationUnitToContext;
 
     private final ResolvedJavaType wordBaseType;
     private final ResolvedJavaType signedWordType;
@@ -435,8 +435,7 @@ public final class NativeLibraries {
     }
 
     public void loadJavaMethod(ResolvedJavaMethod method) {
-        Class<? extends CContext.Directives> directives = getDirectives(method);
-        NativeCodeContext context = makeContext(directives);
+        NativeCodeContext context = makeContext(getDirectives(method));
 
         if (!context.isInConfiguration()) {
             /* Nothing to do, all elements in context are ignored. */
@@ -615,20 +614,25 @@ public final class NativeLibraries {
         return libraryPaths;
     }
 
-    private NativeCodeContext makeContext(Class<? extends CContext.Directives> compilationUnit) {
+    private NativeCodeContext makeContext(ResolvedJavaType compilationUnit) {
         NativeCodeContext result = compilationUnitToContext.get(compilationUnit);
         if (result == null) {
             CContext.Directives unit;
-            try {
-                unit = ReflectionUtil.newInstance(compilationUnit);
-            } catch (ReflectionUtilError ex) {
-                throw UserError.abort(ex.getCause(), "Cannot construct compilation unit %s", compilationUnit.getCanonicalName());
+            if (compilationUnit == null) {
+                /* BuiltinDirectives supplies the builder's own C header and has no guest type. */
+                unit = new BuiltinDirectives();
+            } else {
+                try {
+                    unit = NativeCodeContext.createDirectives(JVMCIReflectionUtil.newInstance(compilationUnit));
+                } catch (NoSuchMethodError | InvocationException | IllegalArgumentException ex) {
+                    throw UserError.abort(ex, "Cannot construct compilation unit %s", compilationUnit.toJavaName());
+                }
+                if (classInitializationSupport != null) {
+                    classInitializationSupport.initializeAtBuildTime(compilationUnit, "CContext.Directives must be eagerly initialized");
+                }
             }
-
-            if (classInitializationSupport != null) {
-                classInitializationSupport.initializeAtBuildTime(GuestAccess.get().lookupType(unit.getClass()), "CContext.Directives must be eagerly initialized");
-            }
-            result = new NativeCodeContext(unit);
+            String name = compilationUnit == null ? BuiltinDirectives.class.getSimpleName() : compilationUnit.toJavaName(false);
+            result = new NativeCodeContext(name, unit);
             compilationUnitToContext.put(compilationUnit, result);
         }
         return result;
@@ -659,27 +663,18 @@ public final class NativeLibraries {
         return result;
     }
 
-    /*
-     * GR-78934: NativeCodeContext still instantiates and caches builder CContext.Directives. Remove
-     * this conversion when directives execute in the guest context.
-     */
-    @SuppressWarnings("unchecked")
-    private static Class<? extends CContext.Directives> getDirectives(CContextGuestValue useUnit) {
-        return (Class<? extends CContext.Directives>) OriginalClassProvider.getJavaClass(useUnit.value());
-    }
-
-    private Class<? extends CContext.Directives> getDirectives(ResolvedJavaMethod method) {
+    private static ResolvedJavaType getDirectives(ResolvedJavaMethod method) {
         return getDirectives(method.getDeclaringClass());
     }
 
-    private Class<? extends CContext.Directives> getDirectives(ResolvedJavaType type) {
+    private static ResolvedJavaType getDirectives(ResolvedJavaType type) {
         CContextGuestValue useUnit = CContextGuestValue.get(type);
         if (useUnit != null) {
-            return getDirectives(useUnit);
+            return OriginalClassProvider.getOriginalType(useUnit.value());
         } else if (type.getEnclosingType() != null) {
             return getDirectives(type.getEnclosingType());
         } else {
-            return BuiltinDirectives.class;
+            return null;
         }
     }
 

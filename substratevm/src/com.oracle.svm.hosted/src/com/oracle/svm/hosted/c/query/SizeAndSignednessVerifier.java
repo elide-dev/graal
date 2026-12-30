@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,7 +25,6 @@
 package com.oracle.svm.hosted.c.query;
 
 import java.lang.annotation.Annotation;
-import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,11 +35,8 @@ import org.graalvm.nativeimage.c.struct.AllowNarrowingCast;
 import org.graalvm.nativeimage.c.struct.AllowWideningCast;
 import org.graalvm.nativeimage.c.struct.UniqueLocationIdentity;
 
-import com.oracle.svm.core.c.enums.CEnumArrayLookup;
-import com.oracle.svm.core.c.enums.CEnumMapLookup;
-import com.oracle.svm.core.c.enums.CEnumNoLookup;
-import com.oracle.svm.core.c.enums.CEnumRuntimeData;
 import com.oracle.svm.core.c.struct.CInterfaceLocationIdentity;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumRuntimeData;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.AccessorInfo;
@@ -54,12 +50,13 @@ import com.oracle.svm.hosted.c.info.SizableInfo.ElementKind;
 import com.oracle.svm.hosted.c.info.StructBitfieldInfo;
 import com.oracle.svm.hosted.c.info.StructFieldInfo;
 import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
-import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
 import jdk.vm.ci.code.CodeUtil;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -153,75 +150,51 @@ public final class SizeAndSignednessVerifier extends NativeInfoTreeVisitor {
         verifyCEnumValueMethodReturnTypes(enumInfo);
         verifyCEnumLookupMethodArguments(enumInfo);
 
-        CEnumRuntimeData runtimeData = createCEnumRuntimeData(enumInfo);
-        enumInfo.setRuntimeData(runtimeData);
+        createCEnumRuntimeData(enumInfo);
 
         super.visitEnumInfo(enumInfo);
     }
 
-    private CEnumRuntimeData createCEnumRuntimeData(EnumInfo enumInfo) {
-        Map<Enum<?>, Long> javaToC = new HashMap<>();
-        Map<Long, Enum<?>> cToJava = new HashMap<>();
-
-        long minLookupValue = Long.MAX_VALUE;
-        long maxLookupValue = Long.MIN_VALUE;
+    private void createCEnumRuntimeData(EnumInfo enumInfo) {
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaMethod ordinal = access.lookupMethod(access.elements.java_lang_Enum, "ordinal");
+        Map<Integer, Long> javaToC = new HashMap<>();
+        Map<Long, EnumConstantInfo> cToJava = new HashMap<>();
 
         /* Collect all the CEnumConstants. */
         for (ElementInfo child : enumInfo.getChildren()) {
             if (child instanceof EnumConstantInfo valueInfo) {
                 long cValue = limitValueToEnumBytes(enumInfo, valueInfo);
-                Enum<?> javaValue = valueInfo.getEnumValue();
-                assert !javaToC.containsKey(javaValue);
-                javaToC.put(javaValue, cValue);
+                int index = access.invoke(ordinal, valueInfo.getEnumValue()).asInt();
+                assert !javaToC.containsKey(index);
+                javaToC.put(index, cValue);
 
                 if (enumInfo.hasCEnumLookupMethods() && valueInfo.getIncludeInLookup()) {
-                    if (cToJava.containsKey(cValue)) {
-                        addError("C value is not unique, so reverse lookup from C to Java is not possible: " + cToJava.get(cValue) + " and " + javaValue + " have the same C value " + cValue + ". " +
+                    EnumConstantInfo previous = cToJava.putIfAbsent(cValue, valueInfo);
+                    if (previous != null) {
+                        addError("C value is not unique, so reverse lookup from C to Java is not possible: " + previous.getAnnotatedElement().getName() + " and " +
+                                        valueInfo.getAnnotatedElement().getName() + " have the same C value " + cValue + ". " +
                                         "Please exclude one of the values from the lookup (see @" + CEnumConstant.class.getSimpleName() + " for more details).", valueInfo.getAnnotatedElement());
                     }
-                    cToJava.put(cValue, javaValue);
-                    minLookupValue = Math.min(minLookupValue, cValue);
-                    maxLookupValue = Math.max(maxLookupValue, cValue);
                 }
             }
         }
 
         /* Create a long[] that contains the values for the C enum constants. */
         long[] javaToCArray = new long[javaToC.size()];
-        for (Map.Entry<Enum<?>, Long> entry : javaToC.entrySet()) {
-            int idx = entry.getKey().ordinal();
+        for (Map.Entry<Integer, Long> entry : javaToC.entrySet()) {
+            int idx = entry.getKey();
             assert idx < javaToCArray.length && javaToCArray[idx] == 0 : "ordinal values are defined as unique and consecutive";
             javaToCArray[idx] = entry.getValue();
         }
 
-        int enumBytesInC = enumInfo.getSizeInBytes();
-        boolean isCEnumUnsigned = enumInfo.isUnsigned();
-        if (cToJava.isEmpty()) {
-            return new CEnumNoLookup(javaToCArray, enumBytesInC, isCEnumUnsigned);
+        JavaConstant values = access.createPrimitiveArray(JavaKind.Long, javaToCArray.length);
+        for (int i = 0; i < javaToCArray.length; i++) {
+            access.writeArrayElement(values, i, JavaConstant.forLong(javaToCArray[i]));
         }
-
-        /* Compute how spread out the C enum values are. */
-        assert minLookupValue <= maxLookupValue;
-        BigInteger bigIntSpread = BigInteger.valueOf(maxLookupValue).subtract(BigInteger.valueOf(minLookupValue));
-        assert bigIntSpread.compareTo(BigInteger.valueOf(cToJava.size() - 1)) >= 0;
-        long spread = bigIntSpread.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0 ? Long.MAX_VALUE : bigIntSpread.longValue();
-
-        /*
-         * Decide between array- and hash-map-based lookup. A hash map has a high memory footprint,
-         * so an array is more compact even if most elements are null.
-         */
-        if (spread < cToJava.size() * 5L && spread < Integer.MAX_VALUE - 10) {
-            int arraySize = NumUtil.safeToInt(spread + 1);
-            Enum<?>[] cToJavaArray = new Enum<?>[arraySize];
-            for (Map.Entry<Long, Enum<?>> entry : cToJava.entrySet()) {
-                int idx = NumUtil.safeToInt(entry.getKey() - minLookupValue);
-                assert idx >= 0 && idx < cToJavaArray.length;
-                assert cToJavaArray[idx] == null;
-                cToJavaArray[idx] = entry.getValue();
-            }
-            return new CEnumArrayLookup(javaToCArray, enumBytesInC, isCEnumUnsigned, minLookupValue, cToJavaArray);
-        }
-        return new CEnumMapLookup(javaToCArray, enumBytesInC, isCEnumUnsigned, Map.copyOf(cToJava));
+        JavaConstant lookup = access.asArrayConstant(access.elements.java_lang_Enum, cToJava.values().stream().map(EnumConstantInfo::getEnumValue).toArray(JavaConstant[]::new));
+        ResolvedJavaMethod create = access.lookupMethod(access.lookupType(CEnumRuntimeData.class), "create", long[].class, int.class, boolean.class, Enum[].class);
+        enumInfo.setRuntimeData(javaToCArray, access.invokeStatic(create, values, JavaConstant.forInt(enumInfo.getSizeInBytes()), JavaConstant.forBoolean(enumInfo.isUnsigned()), lookup));
     }
 
     private void verifyCEnumValueMethodReturnTypes(EnumInfo enumInfo) {

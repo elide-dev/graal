@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,6 +26,7 @@ package com.oracle.svm.guest.staging.core.heap;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
@@ -56,6 +57,23 @@ public abstract class ObjectHeader {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     protected ObjectHeader() {
+    }
+
+    /**
+     * Snippets can access the collector's header before the rest of the heap is guest-accessible.
+     * Collectors without a separate header singleton continue to provide it through their heap.
+     */
+    @GuestFold
+    public static ObjectHeader singleton() {
+        return ImageSingletons.contains(ObjectHeader.class) ? ImageSingletons.lookup(ObjectHeader.class) : Heap.getHeap().getObjectHeader();
+    }
+
+    /** The image heap object exposes its partition until the full interface moves (GR-78110). */
+    public interface PartitionedObject {
+        @ShouldBe(typeName = "com.oracle.svm.core.image.ImageHeapPartition")
+        Object getPartition();
+
+        boolean isIdentityHashCodeFromValue();
     }
 
     /**

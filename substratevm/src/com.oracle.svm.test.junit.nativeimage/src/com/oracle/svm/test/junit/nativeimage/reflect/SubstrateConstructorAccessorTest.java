@@ -27,7 +27,7 @@ package com.oracle.svm.test.junit.nativeimage.reflect;
 import org.junit.Assert;
 import org.junit.Test;
 
-import com.oracle.svm.core.reflect.SubstrateConstructorAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
 
 public class SubstrateConstructorAccessorTest {
 

@@ -28,8 +28,8 @@ import java.util.Objects;
 
 import jdk.graal.compiler.hotspot.HotSpotBackendFactoryDecorators;
 import jdk.graal.compiler.hotspot.HotSpotSnippetMetaAccessProvider;
-import jdk.graal.compiler.hotspot.SnippetObjectConstant;
 import jdk.graal.compiler.hotspot.meta.HotSpotHostForeignCallsProvider;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.vm.ci.hotspot.HotSpotCodeCacheProvider;
 import jdk.vm.ci.hotspot.HotSpotConstantReflectionProvider;
 import jdk.vm.ci.hotspot.HotSpotJVMCIRuntime;

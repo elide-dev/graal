@@ -25,42 +25,18 @@
 
 package com.oracle.svm.core.jdk;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.security.Provider;
-import java.util.Properties;
 
-import org.graalvm.nativeimage.ImageSingletons;
-
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
-import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
-import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.guest.staging.core.jdk.RuntimeSecurityProviderConfiguration;
 
 import sun.security.util.Debug;
 
-/** Holds the final application-layer state needed by security providers at run time. */
-@SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = ApplicationLayerOnly.class)
+/** Selects the built-in providers requested across image layers. */
 public final class RuntimeSecurityProvidersSupport {
-    /* These values describe the complete runtime configuration rather than per-layer additions. */
-    private final Properties savedInitialSecurityProperties;
-    private final Constructor<?> sunECConstructor;
-
-    public RuntimeSecurityProvidersSupport(Constructor<?> sunECConstructor, Properties savedInitialSecurityProperties) {
-        this.sunECConstructor = sunECConstructor;
-        this.savedInitialSecurityProperties = savedInitialSecurityProperties;
+    private RuntimeSecurityProvidersSupport() {
     }
 
-    public static RuntimeSecurityProvidersSupport singleton() {
-        return ImageSingletons.lookup(RuntimeSecurityProvidersSupport.class);
-    }
-
-    public Properties getSavedInitialSecurityProperties() {
-        return savedInitialSecurityProperties;
-    }
-
-    public Provider loadBuiltInProvider(String provName, Debug debug) {
+    public static Provider loadBuiltInProvider(String provName, Debug debug) {
         return switch (provName) {
             case "SUN", "sun.security.provider.Sun" ->
                 LayeredSecurityProvidersSupport.isSecurityProviderRequested("SUN", "sun.security.provider.Sun") ? new sun.security.provider.Sun() : null;
@@ -71,7 +47,7 @@ public final class RuntimeSecurityProvidersSupport {
             case "SunJSSE", "sun.security.ssl.SunJSSE" ->
                 LayeredSecurityProvidersSupport.isSecurityProviderRequested("SunJSSE", "sun.security.ssl.SunJSSE") ? new sun.security.ssl.SunJSSE() : null;
             case "SunEC", "sun.security.ec.SunEC" ->
-                LayeredSecurityProvidersSupport.isSecurityProviderRequested("SunEC", "sun.security.ec.SunEC") ? allocateSunECProvider() : null;
+                LayeredSecurityProvidersSupport.isSecurityProviderRequested("SunEC", "sun.security.ec.SunEC") ? RuntimeSecurityProviderConfiguration.singleton().allocateSunECProvider() : null;
             case "Apple", "apple.security.AppleProvider" -> {
                 try {
                     Class<?> c = Class.forName("apple.security.AppleProvider");
@@ -90,13 +66,5 @@ public final class RuntimeSecurityProvidersSupport {
             }
             default -> null;
         };
-    }
-
-    private Provider allocateSunECProvider() {
-        try {
-            return (Provider) sunECConstructor.newInstance();
-        } catch (InstantiationException | IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere("The SunEC constructor is not present.", e);
-        }
     }
 }

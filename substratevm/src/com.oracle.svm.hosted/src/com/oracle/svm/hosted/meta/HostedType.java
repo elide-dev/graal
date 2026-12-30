@@ -28,10 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
-import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
-import com.oracle.svm.util.GuestAnnotationAccess;
 import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaType;
@@ -39,8 +35,12 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
+import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.debug.Assertions;
@@ -61,6 +61,8 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
 
     protected final HostedUniverse universe;
     protected final AnalysisType wrapped;
+    private final ClassLoader namingLoader;
+    final boolean proxyClass;
 
     private final JavaKind kind;
     private final JavaKind storageKind;
@@ -83,6 +85,7 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
 
     boolean loadedFromPriorLayer;
     protected int typeID;
+    private int layoutEncoding;
     protected HostedMethod[] allDeclaredMethods;
 
     // region closed-world only fields
@@ -190,6 +193,8 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
     public HostedType(HostedUniverse universe, AnalysisType wrapped, JavaKind kind, JavaKind storageKind, HostedClass superClass, HostedInterface[] interfaces) {
         this.universe = universe;
         this.wrapped = wrapped;
+        this.namingLoader = universe.hostVM().hostedLoader(wrapped);
+        this.proxyClass = universe.hubs.isProxyClass(universe.hostVM().dynamicHubConstant(wrapped));
         this.kind = kind;
         this.storageKind = storageKind;
         this.superClass = superClass;
@@ -365,6 +370,16 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
         this.loadedFromPriorLayer = true;
     }
 
+    /** The guest hub before wrapping by the image heap scanner. */
+    public JavaConstant getHubConstant() {
+        return universe.hostVM().dynamicHubConstant(wrapped);
+    }
+
+    @Override
+    public ClassLoader getNamingLoader() {
+        return namingLoader;
+    }
+
     @Override
     public DynamicHub getHub() {
         return universe.hostVM().dynamicHub(wrapped);
@@ -375,6 +390,16 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
         return wrapped;
     }
 
+    void setLayoutEncoding(int encoding) {
+        this.layoutEncoding = encoding;
+    }
+
+    @Override
+    public int getLayoutEncoding() {
+        return layoutEncoding;
+    }
+
+    @Override
     public boolean isInstantiated() {
         return wrapped.isInstantiated();
     }
@@ -444,7 +469,7 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
          * DynamicHub.isInitialized returns true. We want to treat such classes as initialized
          * during AOT compilation.
          */
-        return getHub().isInitialized();
+        return universe.hubs.isInitialized(getHubConstant());
     }
 
     @Override

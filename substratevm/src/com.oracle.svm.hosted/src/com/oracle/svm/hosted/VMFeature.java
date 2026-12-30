@@ -36,6 +36,7 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.reports.ReportUtils;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.VM;
 import com.oracle.svm.shared.c.libc.LibCBase;
@@ -50,6 +51,8 @@ import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
@@ -67,7 +70,16 @@ public class VMFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        ImageSingletons.add(VM.class, new VM(determineVMInfo()));
+        VM vm = new VM(determineVMInfo());
+        ImageSingletons.add(VM.class, vm);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(VM.class);
+            var string = guest.elements.java_lang_String;
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, string, string, string, string, string);
+            GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, guest.asGuestString(vm.info), guest.asGuestString(vm.version), guest.asGuestString(vm.vendor),
+                            guest.asGuestString(vm.vendorUrl), guest.asGuestString(vm.vendorVersion)));
+        }
     }
 
     protected String determineVMInfo() {

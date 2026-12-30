@@ -47,16 +47,16 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.CGlobalDataPointerSingleton;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.c.CGlobalDataLoadPolicy;
-import com.oracle.svm.core.c.CGlobalDataNonConstantRegistry;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
+import com.oracle.svm.guest.staging.c.CGlobalDataNonConstantRegistry;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
 import com.oracle.svm.hosted.imagelayer.AccessImageSingletonFeature;
@@ -68,6 +68,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.memory.BarrierType;
@@ -124,6 +125,7 @@ public class CGlobalDataFeature implements InternalFeature {
     private final Field baseHolderPointerField = ReflectionUtil.lookupField(BoxedRelocatedPointer.class, "pointer");
 
     private final CGlobalDataNonConstantRegistry nonConstantRegistry = new CGlobalDataNonConstantRegistry();
+    private GuestCGlobalData guestData;
 
     private final Map<CGlobalDataImpl<?>, CGlobalDataInfo> map = new ConcurrentHashMap<>();
     private int totalSize = -1;
@@ -146,7 +148,19 @@ public class CGlobalDataFeature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
-        a.registerObjectReplacer(this::replaceObject);
+        var access = (FeatureImpl.DuringSetupAccessImpl) a;
+        if (GuestAccess.get().isFullyIsolated() && !ImageLayerBuildingSupport.buildingImageLayer()) {
+            guestData = new GuestCGlobalData(this);
+            var hostVM = access.getHostVM();
+            access.registerJVMCIObjectReplacer(value -> {
+                if (!hostVM.isRelocatedPointer(value)) {
+                    guestData.register(value);
+                }
+                return value;
+            });
+        } else {
+            access.registerTypedObjectReplacer(this::replaceObject, CGlobalDataImpl.class);
+        }
         ImageSingletons.add(CGlobalDataLoadPolicy.class, new CGlobalDataLoadPolicy());
     }
 
@@ -165,6 +179,9 @@ public class CGlobalDataFeature implements InternalFeature {
     @Override
     public void afterHeapLayout(AfterHeapLayoutAccess access) {
         layout();
+        if (guestData != null) {
+            guestData.finishLayout();
+        }
     }
 
     @Override
@@ -177,8 +194,12 @@ public class CGlobalDataFeature implements InternalFeature {
                 ValueNode cGlobalDataNode = receiver.get(true);
                 CGlobalDataInfo constantInfo = null;
                 if (cGlobalDataNode.isConstant()) {
-                    CGlobalDataImpl<?> data = providers.getSnippetReflection().asObject(CGlobalDataImpl.class, cGlobalDataNode.asJavaConstant());
-                    constantInfo = CGlobalDataFeature.this.map.get(data);
+                    if (guestData != null) {
+                        constantInfo = guestData.lookup(b, cGlobalDataNode.asJavaConstant());
+                    } else {
+                        CGlobalDataImpl<?> data = providers.getSnippetReflection().asObject(CGlobalDataImpl.class, cGlobalDataNode.asJavaConstant());
+                        constantInfo = CGlobalDataFeature.this.map.get(data);
+                    }
                 }
 
                 if (constantInfo != null && reason != ParsingReason.JITCompilation) {
@@ -192,11 +213,12 @@ public class CGlobalDataFeature implements InternalFeature {
                          * object on the image heap because the code can end up in an auxiliary
                          * image which is loaded in another process with a different base address.
                          */
-                        JavaConstant infoConstant = providers.getSnippetReflection().forObject(constantInfo);
+                        JavaConstant infoConstant = guestData == null ? providers.getSnippetReflection().forObject(constantInfo)
+                                        : guestData.runtimeInfo(b, cGlobalDataNode.asJavaConstant(), constantInfo);
                         info = ConstantNode.forConstant(infoConstant, b.getMetaAccess(), b.getGraph());
                     } else {
                         // Non-constant CGlobalData must be resolved at runtime through a map.
-                        JavaConstant nonConstantRegistryJavaConstant = providers.getSnippetReflection().forObject(nonConstantRegistry);
+                        JavaConstant nonConstantRegistryJavaConstant = guestData == null ? providers.getSnippetReflection().forObject(nonConstantRegistry) : guestData.registry(b);
                         ConstantNode registry = ConstantNode.forConstant(nonConstantRegistryJavaConstant, b.getMetaAccess(), b.getGraph());
 
                         info = (ValueNode) b.handleReplacedInvoke(InvokeKind.Virtual, b.getMetaAccess().lookupJavaMethod(getCGlobalDataInfoMethod),
@@ -239,7 +261,8 @@ public class CGlobalDataFeature implements InternalFeature {
                          * In standalone image, there is only one CGlobalData base pointer, so there
                          * is no need to have a custom access.
                          */
-                        JavaConstant baseHolderConstant = providers.getSnippetReflection().forObject(CGlobalDataPointerSingleton.currentLayer().getRuntimeBaseAddress());
+                        JavaConstant baseHolderConstant = guestData == null ? providers.getSnippetReflection().forObject(CGlobalDataPointerSingleton.currentLayer().getRuntimeBaseAddress())
+                                        : guestData.baseAddress(b);
                         baseHolder = ConstantNode.forConstant(baseHolderConstant, b.getMetaAccess(), b.getGraph());
                     }
 
@@ -338,7 +361,7 @@ public class CGlobalDataFeature implements InternalFeature {
                             data.codeLocation);
         }
         CGlobalDataInfo cGlobalDataInfo = new CGlobalDataInfo(data, definedAsGlobalInPriorLayer, DynamicImageLayerInfo.getCurrentLayerNumber());
-        if (data.nonConstant) {
+        if (data.nonConstant && guestData == null) {
             nonConstantRegistry.registerNonConstantSymbol(cGlobalDataInfo);
         }
         return cGlobalDataInfo;

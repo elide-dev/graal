@@ -43,8 +43,12 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredImageSingleton
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
@@ -57,6 +61,13 @@ public final class MethodRefSupport {
     private static final Constructor<MethodOffset> METHOD_OFFSET_CONSTRUCTOR = ReflectionUtil.lookupConstructor(MethodOffset.class, boolean.class);
 
     private final EconomicMap<MethodRef, ResolvedJavaMethod> methods = EconomicMap.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
+
+    /*
+     * A guest reference is a symbolic word, never a numerical address. Retain its association
+     * with the corresponding builder relocation until the image heap is written.
+     */
+    private final EconomicMap<MethodRef, JavaConstant> guestReferences = EconomicMap.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
+    private final EconomicMap<JavaConstant, MethodRef> relocations = EconomicMap.create();
 
     MethodRefSupport() {
     }
@@ -79,6 +90,40 @@ public final class MethodRefSupport {
 
     public static ResolvedJavaMethod getMethod(MethodRef methodRef) {
         return singleton().resolve(methodRef);
+    }
+
+    public static JavaConstant asGuestReference(MethodRef reference) {
+        if (reference == null) {
+            return JavaConstant.NULL_POINTER;
+        }
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            return guest.getSnippetReflection().forObject(reference);
+        }
+        return singleton().guestReference(reference, guest);
+    }
+
+    private synchronized JavaConstant guestReference(MethodRef reference, GuestAccess guest) {
+        JavaConstant existing = guestReferences.get(reference);
+        if (existing != null) {
+            return existing;
+        }
+        VMError.guarantee(methods.containsKey(reference), "Unregistered method reference");
+        ResolvedJavaType type = guest.lookupType(reference.getClass());
+        ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveBoolean);
+        JavaConstant constant = guest.invoke(constructor, null, JavaConstant.forBoolean(reference.permitsRewriteToPLT()));
+        guestReferences.put(reference, constant);
+        relocations.put(constant, reference);
+        return constant;
+    }
+
+    public static MethodRef getRelocation(JavaConstant constant) {
+        MethodRefSupport support = singleton();
+        synchronized (support) {
+            MethodRef reference = support.relocations.get(constant);
+            VMError.guarantee(reference != null, "Unregistered guest method reference");
+            return reference;
+        }
     }
 
     private static MethodRefSupport singleton() {

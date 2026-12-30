@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.core.foreign;
 
+import java.io.IOException;
 import java.lang.foreign.GroupLayout;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
@@ -41,8 +42,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.configure.UnresolvedAccessCondition;
-import com.oracle.svm.configure.config.ForeignConfiguration.ConfigurationFunctionDescriptor;
-import com.oracle.svm.configure.config.ForeignConfiguration.StubDesc;
+import com.oracle.svm.configure.config.ForeignConfigurationWriter;
 import com.oracle.svm.core.ArenaIntrinsics;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.SubstrateOptions;
@@ -56,7 +56,7 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
-import jdk.graal.compiler.util.json.JsonPrintable;
+import jdk.graal.compiler.util.json.JsonWriter;
 import jdk.internal.foreign.MemorySessionImpl;
 import jdk.internal.foreign.abi.LinkerOptions;
 import jdk.internal.foreign.layout.AbstractLayout;
@@ -149,14 +149,13 @@ public class SubstrateForeignUtil {
      * request. This method is meant to be used to generate a useful error message for the user if a
      * stub lookup failed.
      */
-    static JsonPrintable linkRequestToJsonPrintable(LinkRequest linkRequest) {
+    static void printLinkRequest(JsonWriter writer, LinkRequest linkRequest) throws IOException {
         List<String> parameterTypes = new LinkedList<>();
         for (MemoryLayout argumentLayout : linkRequest.functionDescriptor().argumentLayouts()) {
             parameterTypes.add(memoryLayoutToString(argumentLayout));
         }
         Optional<MemoryLayout> memoryLayout = linkRequest.functionDescriptor().returnLayout();
         String returnLayout = memoryLayout.map(SubstrateForeignUtil::memoryLayoutToString).orElse("void");
-        ConfigurationFunctionDescriptor desc = new ConfigurationFunctionDescriptor(returnLayout, parameterTypes);
 
         Map<String, Object> jsonOptions = Map.of();
         if (!LinkerOptions.empty().equals(linkRequest.linkerOptions())) {
@@ -172,7 +171,7 @@ public class SubstrateForeignUtil {
             }
         }
 
-        return new StubDesc(UnresolvedAccessCondition.unconditional(), desc, jsonOptions);
+        ForeignConfigurationWriter.printStub(writer, UnresolvedAccessCondition.unconditional(), returnLayout, parameterTypes, jsonOptions);
     }
 
     /**

@@ -24,10 +24,17 @@
  */
 package com.oracle.svm.guest.staging;
 
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.util.UserError;
+import com.oracle.svm.shared.meta.GuestFold;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 /**
@@ -35,6 +42,22 @@ import com.oracle.svm.shared.util.SubstrateUtil;
  * at first glance. However, those checks are needed because options don't necessarily have a value.
  */
 public final class HeapSizeVerifier {
+    /** Bounds derived from the target reference layout and the builder's address space options. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
+    public record Configuration(long maxAddressSpaceSize, int compressionShift) {
+    }
+
+    @GuestFold
+    static long maxAddressSpaceSize() {
+        return ImageSingletons.lookup(Configuration.class).maxAddressSpaceSize();
+    }
+
+    @GuestFold
+    static int compressionShift() {
+        return ImageSingletons.lookup(Configuration.class).compressionShift();
+    }
+
     private static final String MAX_HEAP_SIZE_NAME = "maximum heap size";
     private static final String MIN_HEAP_SIZE_NAME = "minimum heap size";
     private static final String MAX_NEW_SIZE_NAME = "maximum new generation size";
@@ -98,11 +121,10 @@ public final class HeapSizeVerifier {
     }
 
     private static void verifyAgainstMaxAddressSpaceSize(UnsignedWord actualValue, String actualValueName) {
-        GuestStagingDependencyBridge dependencyBridge = GuestStagingDependencyBridge.singleton();
-        UnsignedWord maxAddressSpaceSize = dependencyBridge.getMaxHeapAddressSpaceSize();
+        UnsignedWord maxAddressSpaceSize = Word.unsigned(maxAddressSpaceSize());
         if (actualValue.aboveThan(maxAddressSpaceSize)) {
             String message = formatError(actualValue, actualValueName, maxAddressSpaceSize, "largest possible heap address space");
-            if (dependencyBridge.getHeapCompressionShift() > 0) {
+            if (compressionShift() > 0) {
                 message += " To allow larger values, please disable compressed references when building the image by adding the option '-H:-UseCompressedReferences'";
             }
             throw reportError(message);

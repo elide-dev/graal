@@ -31,13 +31,12 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.c.type.WordPointer;
-import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.config.SubstrateGuestTarget;
 import com.oracle.svm.guest.staging.core.c.CIsolateData;
 import com.oracle.svm.guest.staging.core.c.CIsolateDataFactory;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
@@ -58,10 +57,6 @@ import jdk.internal.misc.Unsafe;
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class JNIFunctionTables {
-
-    public static void create() {
-        ImageSingletons.add(JNIFunctionTables.class, new JNIFunctionTables());
-    }
 
     public static JNIFunctionTables singleton() {
         return ImageSingletons.lookup(JNIFunctionTables.class);
@@ -89,7 +84,7 @@ public final class JNIFunctionTables {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private static int wordArrayLength(int sizeInBytes) {
-        int wordSize = SubstrateTarget.getWordSize();
+        int wordSize = SubstrateGuestTarget.getWordSize();
         VMError.guarantee(sizeInBytes % wordSize == 0);
         return sizeInBytes / wordSize;
     }
@@ -148,39 +143,11 @@ public final class JNIFunctionTables {
         return Word.objectToUntrackedPointer(dataArray).add(offsetOfFirstArrayElement);
     }
 
+    /** Keep the identity and size of the arrays observed during analysis. */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void initInvokeInterfaceTable(CFunctionPointer defaultValue, Feature.CompilationAccess access) {
-        initTable(invokeInterfaceDataPrototype, defaultValue, access);
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public void initInvokeInterfaceEntry(int offsetInBytes, CFunctionPointer value) {
-        int wordSize = SubstrateTarget.getWordSize();
-        VMError.guarantee(offsetInBytes % wordSize == 0);
-        invokeInterfaceDataPrototype[offsetInBytes / wordSize] = value;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public void initFunctionTable(CFunctionPointer defaultValue, Feature.CompilationAccess access) {
-        initTable(functionTableData, defaultValue, access);
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public void initFunctionEntry(int offsetInBytes, CFunctionPointer value) {
-        int wordSize = SubstrateTarget.getWordSize();
-        VMError.guarantee(offsetInBytes % wordSize == 0);
-        functionTableData[offsetInBytes / wordSize] = value;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    private static void initTable(CFunctionPointer[] table, CFunctionPointer defaultValue, Feature.CompilationAccess access) {
-        for (int i = 0; i < table.length; i++) {
-            table[i] = defaultValue;
-        }
-        /*
-         * All objects in the image heap that have function pointers, i.e., relocations, must be
-         * immutable at run time.
-         */
-        access.registerAsImmutable(table);
+    public void install(CFunctionPointer[] invocation, CFunctionPointer[] functions) {
+        VMError.guarantee(invocation.length == invokeInterfaceDataPrototype.length && functions.length == functionTableData.length, "Inconsistent JNI table layout");
+        System.arraycopy(invocation, 0, invokeInterfaceDataPrototype, 0, invocation.length);
+        System.arraycopy(functions, 0, functionTableData, 0, functions.length);
     }
 }

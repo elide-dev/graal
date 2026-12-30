@@ -34,6 +34,7 @@ import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.os.AuxiliaryImageIOProvider;
@@ -104,6 +105,7 @@ class PosixAuxiliaryImageIOProviderFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(AuxiliaryImageIOProvider.class)) {
             ImageSingletons.add(AuxiliaryImageIOProvider.class, new PosixAuxiliaryImageIOProvider());
+            GuestImageSingletonSupport.installRuntimeInstance(PosixAuxiliaryImageIOProvider.class, AuxiliaryImageIOProvider.class);
         }
     }
 }

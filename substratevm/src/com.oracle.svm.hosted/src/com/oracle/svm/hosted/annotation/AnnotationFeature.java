@@ -25,17 +25,20 @@
 package com.oracle.svm.hosted.annotation;
 
 import java.lang.annotation.Annotation;
-import java.lang.reflect.Array;
 import java.lang.reflect.Proxy;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
-
+import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.reflect.ReflectionDataBuilder;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
+
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * For annotations that are materialized at image run time, all necessary methods are registered for
@@ -48,38 +51,35 @@ import com.oracle.svm.hosted.reflect.ReflectionDataBuilder;
 @AutomaticallyRegisteredFeature
 public class AnnotationFeature implements InternalFeature {
 
-    private final Set<Class<? extends Annotation>> processedTypes = ConcurrentHashMap.newKeySet();
+    private final Set<ResolvedJavaType> processedTypes = ConcurrentHashMap.newKeySet();
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
-        access.registerObjectReachabilityHandler(this::registerDeclaredMethods, Annotation.class);
-    }
-
-    @SuppressWarnings("unused")
-    private void registerDeclaredMethods(Annotation annotation) {
-        if (Proxy.isProxyClass(annotation.getClass())) {
-            Class<? extends Annotation> annotationType = annotation.annotationType();
-            if (processedTypes.add(annotationType)) {
-                RuntimeReflection.registerAllDeclaredMethods(annotationType);
-                RuntimeReflection.register(annotationType.getDeclaredMethods());
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType annotationType = guest.lookupType(Annotation.class);
+        var getAnnotationType = guest.lookupMethod(annotationType, "annotationType");
+        access.registerObjectReachabilityHandler(annotation -> {
+            var reflection = guest.getProviders().getConstantReflection();
+            ResolvedJavaType clazz = guest.getProviders().getMetaAccess().lookupJavaType(annotation);
+            if (JVMCIReflectionUtil.isProxyClass(clazz)) {
+                ResolvedJavaType type = reflection.asJavaType(guest.invoke(getAnnotationType, annotation));
+                if (processedTypes.add(type)) {
+                    JVMCIRuntimeReflection.registerAllDeclaredMethods(type);
+                    JVMCIRuntimeReflection.register(type.getDeclaredMethods(false));
+                }
             }
-        }
+        }, annotationType);
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        access.registerSubtypeReachabilityHandler(this::registerArrayClass, Annotation.class);
-    }
-
-    /*
-     * The JDK implementation of repeatable annotations always instantiates an array of a requested
-     * annotation. We need to mark arrays of all reachable annotations as in heap.
-     */
-    private void registerArrayClass(DuringAnalysisAccess access, Class<?> subclass) {
-        if (subclass.isAnnotation()) {
-            Class<?> arrayClass = Array.newInstance(subclass, 0).getClass();
-            access.registerAsInHeap(arrayClass);
-        }
+        /* Repeatable annotation queries instantiate arrays of each reachable annotation. */
+        var config = (BeforeAnalysisAccessImpl) access;
+        config.registerSubtypeReachabilityHandler((during, type) -> {
+            if (type.isAnnotation()) {
+                during.registerAsInHeap(type.getArrayClass());
+            }
+        }, GuestAccess.get().lookupType(Annotation.class));
     }
 }

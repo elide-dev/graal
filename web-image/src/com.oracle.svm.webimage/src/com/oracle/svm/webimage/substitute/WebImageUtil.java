@@ -39,7 +39,7 @@ public class WebImageUtil {
 
     /**
      * The purpose of this method and {@link #unsafeCopyMemory} is to serve as a replacement for
-     * {@link com.oracle.svm.core.JavaMemoryUtil} which we cannot use because it does pointer
+     * {@link com.oracle.svm.guest.staging.core.JavaMemoryUtil} which we cannot use because it does pointer
      * arithmetic.
      */
     public static void unsafeSetMemory(Object destBase, long destOffset, long bytes, byte bvalue) {

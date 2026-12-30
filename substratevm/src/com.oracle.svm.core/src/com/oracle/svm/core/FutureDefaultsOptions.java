@@ -167,6 +167,11 @@ public class FutureDefaultsOptions {
         verifyOptionDescription();
         var valuesWithOrigin = FutureDefaults.getValue().getValuesWithOrigins();
         futureDefaults = computeFutureDefaults(valuesWithOrigin);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var install = guest.lookupMethod(guest.lookupType(FutureDefaultsOptions.class), "installGuestDefaults", String[].class);
+            guest.invokeStatic(install, guest.asGuestStringArray(futureDefaults.toArray(String[]::new)));
+        }
         /* Set build-time properties for user features */
         for (String futureDefault : getFutureDefaults()) {
             setSystemProperty(futureDefault);
@@ -228,8 +233,14 @@ public class FutureDefaultsOptions {
         return result;
     }
 
+    /** The builder has already expanded and validated all option groups. Keep their order. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void installGuestDefaults(String[] values) {
+        futureDefaults = new LinkedHashSet<>(List.of(values));
+    }
+
     private static void setSystemProperty(String futureDefault) {
-        System.setProperty(FutureDefaultsOptions.SYSTEM_PROPERTY_PREFIX + futureDefault, Boolean.toString(true));
+        GuestAccess.get().setBuildTimeProperty(SYSTEM_PROPERTY_PREFIX + futureDefault, Boolean.TRUE.toString());
     }
 
     public static Set<String> getFutureDefaults() {

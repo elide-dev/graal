@@ -138,9 +138,24 @@ public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnn
     }
 
     @Override
+    public int getLayoutEncoding() {
+        return hub.getLayoutEncoding();
+    }
+
+    @Override
+    public boolean isInstantiated() {
+        return hub.isInstantiated();
+    }
+
+    @Override
     public TypeCheckInfo getTypeCheckInfo() {
         DynamicHub typeHub = getHub();
         return new TypeCheckInfo(typeHub.getTypeCheckStart(), typeHub.getTypeCheckRange(), typeHub.getTypeCheckSlot());
+    }
+
+    @Override
+    public ClassLoader getNamingLoader() {
+        return hub.isLoaded() ? hub.getClassLoader() : null;
     }
 
     @Override

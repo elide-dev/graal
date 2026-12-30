@@ -34,15 +34,14 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public class GenScavengeMemoryPoolMXBeans {
@@ -59,21 +58,26 @@ public class GenScavengeMemoryPoolMXBeans {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public GenScavengeMemoryPoolMXBeans() {
-        if (SubstrateOptions.useSerialGC()) {
+        this(SubstrateOptions.useSerialGC());
+        assert SubstrateOptions.useSerialGC() || SubstrateOptions.useEpsilonGC();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    GenScavengeMemoryPoolMXBeans(boolean serialGC) {
+        if (serialGC) {
             mxBeans = new AbstractMemoryPoolMXBean[]{
                             new EdenMemoryPoolMXBean(YOUNG_GEN_SCAVENGER, COMPLETE_SCAVENGER),
                             new SurvivorMemoryPoolMXBean(YOUNG_GEN_SCAVENGER, COMPLETE_SCAVENGER),
                             new OldGenerationMemoryPoolMXBean(COMPLETE_SCAVENGER)
             };
         } else {
-            assert SubstrateOptions.useEpsilonGC();
             mxBeans = new AbstractMemoryPoolMXBean[]{
                             new EpsilonMemoryPoolMXBean(EPSILON_SCAVENGER)
             };
         }
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static GenScavengeMemoryPoolMXBeans singleton() {
         return ImageSingletons.lookup(GenScavengeMemoryPoolMXBeans.class);
     }

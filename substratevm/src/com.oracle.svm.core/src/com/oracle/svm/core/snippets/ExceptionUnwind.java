@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.snippets;
 
-import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.core.stack.JavaFrameAnchors.verifyTopFrameAnchor;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
@@ -37,8 +36,8 @@ import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
@@ -49,29 +48,25 @@ import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
-import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.thread.ContinuationShadowStack;
-import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBoolean;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
+import com.oracle.svm.guest.staging.snippets.ExceptionUnwindRuntimeCalls;
+import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.nodes.UnreachableNode;
-import org.graalvm.word.impl.Word;
 
 public abstract class ExceptionUnwind {
 
-    public static final SubstrateForeignCallDescriptor UNWIND_EXCEPTION_WITHOUT_CALLEE_SAVED_REGISTERS = SnippetRuntime.findForeignCall(ExceptionUnwind.class,
+    public static final SubstrateForeignCallDescriptor UNWIND_EXCEPTION_WITHOUT_CALLEE_SAVED_REGISTERS = SnippetRuntime.findForeignCall(ExceptionUnwindRuntimeCalls.class,
                     "unwindExceptionWithoutCalleeSavedRegisters", NO_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor UNWIND_EXCEPTION_WITH_CALLEE_SAVED_REGISTERS = SnippetRuntime.findForeignCall(ExceptionUnwind.class, "unwindExceptionWithCalleeSavedRegisters",
+    public static final SubstrateForeignCallDescriptor UNWIND_EXCEPTION_WITH_CALLEE_SAVED_REGISTERS = SnippetRuntime.findForeignCall(ExceptionUnwindRuntimeCalls.class,
+                    "unwindExceptionWithCalleeSavedRegisters",
                     NO_SIDE_EFFECT, LocationIdentity.any());
 
     public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{
@@ -79,114 +74,14 @@ public abstract class ExceptionUnwind {
                     UNWIND_EXCEPTION_WITH_CALLEE_SAVED_REGISTERS
     };
 
-    public static final FastThreadLocalObject<Throwable> currentException = FastThreadLocalFactory.createObject(Throwable.class, "ExceptionUnwind.currentException");
-    public static final FastThreadLocalBoolean lazyDeoptStubShouldReturnToExceptionHandler = FastThreadLocalFactory.createBoolean("ExceptionUnwind.lazyDeoptStubShouldReturnToExceptionHandler");
-
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void setLazyDeoptStubShouldReturnToExceptionHandler(boolean val) {
-        lazyDeoptStubShouldReturnToExceptionHandler.set(val);
-    }
-
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static boolean getLazyDeoptStubShouldReturnToExceptionHandler() {
-        return lazyDeoptStubShouldReturnToExceptionHandler.get();
-    }
-
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static boolean exceptionsAreFatal() {
-        /*
-         * If an exception is thrown while the thread is not in the Java state, most likely
-         * something went wrong in our state transition code. We cannot reliably unwind the stack,
-         * so exiting quickly is better.
-         */
-        return !VMThreads.StatusSupport.isStatusJava();
-    }
-
-    /** Foreign call: {@link #UNWIND_EXCEPTION_WITHOUT_CALLEE_SAVED_REGISTERS}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    private static void unwindExceptionWithoutCalleeSavedRegisters(Throwable exception, Pointer callerSP) {
-        unwindException(exception, callerSP, false, false);
-    }
-
-    /** Foreign call: {@link #UNWIND_EXCEPTION_WITH_CALLEE_SAVED_REGISTERS}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    private static void unwindExceptionWithCalleeSavedRegisters(Throwable exception, Pointer callerSP) {
-        unwindException(exception, callerSP, true, false);
-    }
-
-    @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    public static void unwindExceptionSkippingCaller(Throwable exception, Pointer callerSP) {
-        unwindException(exception, callerSP, true, true);
-    }
-
-    @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    private static void unwindException(Throwable exception, Pointer callerSP, boolean fromMethodWithCalleeSavedRegisters, boolean skipCaller) {
-        if (currentException.get() != null) {
-            reportRecursiveUnwind(exception);
-            return; /* Unreachable code. */
-        }
-        currentException.set(exception);
-
-        if (exceptionsAreFatal()) {
-            reportFatalUnwind(exception);
-            return; /* Unreachable code. */
-        }
-
+    @Uninterruptible(reason = "Dispatch to the platform-specific stack walker.")
+    public static void unwindStack(Pointer callerSP, boolean fromMethodWithCalleeSavedRegisters, boolean skipCaller) {
         if (ImageSingletons.contains(ExceptionUnwind.class)) {
             VMError.guarantee(!skipCaller, "Skipping the caller frame is not supported with custom exception unwind");
             ImageSingletons.lookup(ExceptionUnwind.class).customUnwindException(callerSP);
         } else {
             defaultUnwindException(callerSP, fromMethodWithCalleeSavedRegisters, skipCaller);
         }
-
-        /*
-         * The stack walker does not return if an exception handler is found, but instead performs a
-         * direct jump to the handler. So when we reach this point, we can just report an unhandled
-         * exception.
-         */
-        reportUnhandledException(exception);
-        /* Unreachable code. */
-    }
-
-    /**
-     * Exception unwinding cannot be called recursively. The most likely reason to end up here is an
-     * exception being thrown while walking the stack to find an exception handler.
-     */
-    @Uninterruptible(reason = "Does not need to be uninterruptible because it throws a fatal error.", calleeMustBe = false)
-    private static void reportRecursiveUnwind(Throwable exception) {
-        Log.log().string("Fatal error: recursion in exception handling: ").string(exception.getClass().getName());
-        Log.log().string(" thrown while unwinding ").string(currentException.get().getClass().getName()).newline().newline();
-        VMError.shouldNotReachHere("Recursion in exception handling");
-    }
-
-    /**
-     * Exception unwinding is interruptible. Otherwise a lot of code would need to be marked as
-     * uninterruptible (like all of the code metadata lookup methods), and unwinding also loops over
-     * the potentially large number of stack frames. But exceptions can be thrown from code that is
-     * truly uninterruptible, because it is impossible to write Java code that is free of implicit
-     * exception checks such as null pointer or array bounds checks. In such cases, exceptions are
-     * treated as fatal errors.
-     */
-    @Uninterruptible(reason = "Does not need to be uninterruptible because it throws a fatal error.", calleeMustBe = false)
-    private static void reportFatalUnwind(Throwable exception) {
-        Log.log().string("Fatal error: exception unwind while thread is not in Java state: ");
-        Log.log().exception(exception).newline().newline();
-        VMError.shouldNotReachHere("Exception unwind while thread is not in Java state");
-    }
-
-    /**
-     * This is the final line of defense if an entry point from C to Java does not have a proper
-     * catch-all exception handler. For the Java main method and newly started Java threads, the
-     * proper exception handling and reporting of "unhandled" user exceptions is at a higher level
-     * using a normal Java catch-all exception handler.
-     */
-    @Uninterruptible(reason = "Does not need to be uninterruptible because it throws a fatal error.", calleeMustBe = false)
-    private static void reportUnhandledException(Throwable exception) {
-        Log.log().string("Fatal error: unhandled exception in isolate ").hex(CurrentIsolate.getIsolate()).string(": ");
-        Log.log().exception(exception).newline().newline();
-        VMError.shouldNotReachHere("Unhandled exception");
     }
 
     /** Hook to allow a {@link Feature} to install custom exception unwind code. */
@@ -257,7 +152,7 @@ public abstract class ExceptionUnwind {
                     } else if (Deoptimizer.checkLazyDeoptimized(frame)) {
                         long exceptionOffset = frame.getExceptionOffset();
                         if (exceptionOffset != CodeInfoQueryResult.NO_EXCEPTION_OFFSET) {
-                            setLazyDeoptStubShouldReturnToExceptionHandler(true);
+                            ExceptionUnwindRuntimeCalls.setLazyDeoptStubShouldReturnToExceptionHandler(true);
                             Deoptimizer.prepareLazyDeoptStubForException(sp, frame.getIP());
                             /*
                              * When handling exceptions, we always jump to the "object return" lazy
@@ -340,8 +235,8 @@ public abstract class ExceptionUnwind {
     private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters, Pointer shadowEntry, int chainsCrossed) {
         verifyTopFrameAnchor(sp);
 
-        Throwable exception = currentException.get();
-        currentException.set(null);
+        Throwable exception = ExceptionUnwindRuntimeCalls.currentException.get();
+        ExceptionUnwindRuntimeCalls.currentException.set(null);
 
         if (DeoptReturnStack.enabled()) {
             /* Materialized frames below the handler frame are gone, see DeoptReturnStack. */
