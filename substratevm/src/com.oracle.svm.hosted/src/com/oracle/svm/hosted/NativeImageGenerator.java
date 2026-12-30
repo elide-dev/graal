@@ -285,6 +285,7 @@ import com.oracle.svm.shared.util.StringUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.ImageBuildStatistics;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.OriginalClassProvider;
@@ -2216,6 +2217,13 @@ public class NativeImageGenerator {
             reset(access, HostedManagement.class, "singletonDuringImageBuild");
             reset(access, GuestAccess.class, "singleton");
             reset(access, GuestAccess.class, "providersInit");
+            reset(access, GuestAnnotationAccess.class, "instanceIsSingleton");
+            reset(access, GuestAnnotationAccess.class, "builderToGuestBackend");
+            // Live JVMCI caches retain the bootstrap process's type universe and keep changing
+            // after analysis closes. Do not persist either runtime or the compiler's cached copy.
+            reset(access, jdk.vm.ci.runtime.JVMCI.class, "runtime");
+            reset(access, jdk.vm.ci.runtime.JVMCI.getRuntime().getClass(), "instance");
+            reset(access, ReflectionUtil.lookupClass("jdk.graal.compiler.hotspot.HotSpotGraalJVMCIServiceLocator$Shared"), "graalRuntime");
         }
 
         private static void reset(BeforeAnalysisAccess access, Class<?> owner, String field) {

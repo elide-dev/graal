@@ -36,6 +36,7 @@ import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.NumUtil;
@@ -169,7 +170,8 @@ public final class RelocatableBuffer {
         }
 
         static boolean isValidTarget(Object targetObject) {
-            return targetObject instanceof Reference || targetObject instanceof MethodRef || targetObject instanceof CGlobalDataBasePointer || targetObject instanceof ImageHeapConstant;
+            return targetObject instanceof Reference || targetObject instanceof MethodRef || targetObject instanceof PatchedWordConstant.MethodAddress ||
+                            targetObject == PatchedWordConstant.GlobalData.BASE || targetObject instanceof CGlobalDataBasePointer || targetObject instanceof ImageHeapConstant;
         }
 
         public int getRelocationSize() {
