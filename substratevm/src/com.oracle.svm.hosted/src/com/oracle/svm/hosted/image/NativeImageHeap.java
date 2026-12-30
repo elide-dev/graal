@@ -71,6 +71,7 @@ import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubExtension;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.image.ImageHeap;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -201,9 +202,11 @@ public final class NativeImageHeap implements ImageHeap {
     private Map<String, JavaConstant> internedStrings = new HashMap<>();
     private final ResolvedJavaMethod intern = GuestAccess.get().lookupMethod(GuestAccess.elements().java_lang_String, "intern");
 
-    // Phase variables.
-    private final ResolvedJavaMethod getInitializationInfo = GuestAccess.get().lookupMethod(GuestAccess.get().lookupType(DynamicHub.class), "getClassInitializationInfo");
+    // The compiled builder's DynamicHub.class literal already denotes java.lang.Class.
+    private final ResolvedJavaType guestHubType = DynamicHubUtils.guestType();
+    private final ResolvedJavaMethod getInitializationInfo = GuestAccess.get().lookupMethod(guestHubType, "getClassInitializationInfo");
 
+    // Phase variables.
     private final Phase addObjectsPhase = Phase.factory();
     private final Phase internStringsPhase = Phase.factory();
 
@@ -626,7 +629,7 @@ public final class NativeImageHeap implements ImageHeap {
         }
         AnalysisType type = imageHeapConstant.getType();
         if (GuestAccess.elements().java_lang_Class.isAssignableFrom(type) || hConstantReflection.asJavaType(imageHeapConstant) != null ||
-                        GuestAccess.get().lookupType(DynamicHub.class).isAssignableFrom(OriginalClassProvider.getOriginalType(type))) {
+                        guestHubType.isAssignableFrom(OriginalClassProvider.getOriginalType(type))) {
             /* Classes are handled specially, some fields of them are immutable and some are not. */
             return;
         }
@@ -730,13 +733,13 @@ public final class NativeImageHeap implements ImageHeap {
         JavaConstant refMap = aUniverse.getHeapScanner().getImageHeapConstant(DynamicHubSupportFeature.referenceMapEncoding());
         ObjectInfo refMapInfo = getConstantInfo(refMap);
         GuestAccess guest = GuestAccess.get();
-        var initializeOffset = guest.lookupMethod(guest.lookupType(DynamicHub.class), "initializeReferenceMapCompressedOffset", long.class);
+        var initializeOffset = guest.lookupMethod(guestHubType, "initializeReferenceMapCompressedOffset", long.class);
         long currentLayerRefMapDataStart = refMapInfo.getOffset() + ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte);
 
         ObjectHeader objHeader = Heap.getHeap().getObjectHeader();
         int count = 0;
         for (ObjectInfo o : getObjects()) {
-            if (!o.constant.isWrittenInPreviousLayer() && hMetaAccess.isInstanceOf(o.getConstant(), DynamicHub.class)) {
+            if (!o.constant.isWrittenInPreviousLayer() && o.isDynamicHub()) {
                 guest.invoke(initializeOffset, o.constant.getHostedObject(), JavaConstant.forLong(currentLayerRefMapDataStart));
 
                 objHeader.verifyDynamicHubOffset(o.getOffset());
