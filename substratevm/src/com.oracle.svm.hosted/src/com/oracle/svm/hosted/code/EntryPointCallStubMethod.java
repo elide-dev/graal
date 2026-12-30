@@ -47,13 +47,13 @@ public abstract class EntryPointCallStubMethod extends NonBytecodeMethod {
      * they must be uninterruptible. The method then called by the stub does not need to be
      * uninterruptible itself.
      */
-    private static final List<AnnotationValue> INJECTED_ANNOTATIONS = List.of(
+    private final List<AnnotationValue> injectedAnnotations = List.of(
                     newAnnotationValue(GuestAccess.elements().Uninterruptible,
                                     "reason", "Entry point",
                                     "calleeMustBe", false));
 
     @Override
     public List<AnnotationValue> getInjectedAnnotations() {
-        return INJECTED_ANNOTATIONS;
+        return injectedAnnotations;
     }
 }

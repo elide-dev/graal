@@ -386,7 +386,7 @@ public final class SubstrateBytecodeHandlerStub extends NonBytecodeMethod implem
                         locations.additionalReturns(), locations.additionalReturnKinds(), false, false, false);
     }
 
-    private static final List<AnnotationValue> INJECTED_ANNOTATIONS = List.of(
+    private final List<AnnotationValue> injectedAnnotations = List.of(
                     newAnnotationValue(SkipStackOverflowCheck.class),
                     newAnnotationValue(SkipEpilogueSafepointCheck.class),
                     newAnnotationValue(NeverStrengthenGraphWithConstants.class),
@@ -399,7 +399,7 @@ public final class SubstrateBytecodeHandlerStub extends NonBytecodeMethod implem
 
     @Override
     public List<AnnotationValue> getInjectedAnnotations() {
-        return INJECTED_ANNOTATIONS;
+        return injectedAnnotations;
     }
 
     @Override
