@@ -147,6 +147,8 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         FeatureImpl.BeforeAnalysisAccessImpl accessImpl = (FeatureImpl.BeforeAnalysisAccessImpl) access;
         HostedOptionParser optionParser = accessImpl.getImageClassLoader().classLoaderSupport.getHostedOptionParser();
         boolean firstImage = ImageLayerBuildingSupport.firstImageBuild();
+        // The runtime singleton accessor is folded when the builder itself is compiled.
+        var parser = firstImage ? ImageSingletons.lookup(IsolateArgumentParser.class) : null;
         if (firstImage) {
             GuestAccess guest = GuestAccess.get();
             guest.invokeStatic(guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "registerRequiredOptions"));
@@ -172,7 +174,7 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
                      * to include only options of the current configuration. Here, all options that
                      * should get parsed by the IsolateArgumentParser are added to this list.
                      */
-                    IsolateArgumentParser.singleton().register(runtimeOptionKey);
+                    parser.register(runtimeOptionKey);
                     var field = registerOptionAsRead(accessImpl, descriptor.getDeclaringClass(), descriptor.getFieldName());
                     if (GuestAccess.get().isFullyIsolated()) {
                         registerGuestIsolateOption(field, runtimeOptionKey);
@@ -188,7 +190,7 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         }
 
         if (firstImage) {
-            IsolateArgumentParser.singleton().sealOptions();
+            parser.sealOptions();
             GuestAccess guest = GuestAccess.get();
             if (guest.isFullyIsolated()) {
                 var parserType = guest.lookupType(IsolateArgumentParser.class);

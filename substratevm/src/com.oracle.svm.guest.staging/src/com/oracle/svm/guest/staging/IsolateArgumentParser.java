@@ -169,15 +169,15 @@ public final class IsolateArgumentParser {
     @Platforms(Platform.HOSTED_ONLY.class)
     public synchronized void register(RuntimeOptionKey<?> optionKey) {
         assert optionKey != null;
-        assert singleton().parsedOptionValues == null;
+        assert parsedOptionValues == null;
 
-        singleton().options.add(optionKey);
+        options.add(optionKey);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public synchronized void sealOptions() {
-        singleton().parsedOptionValues = new long[getOptionCount()];
-        singleton().parsedOptionNullFlags = new boolean[getOptionCount()];
+        parsedOptionValues = new long[options.size()];
+        parsedOptionNullFlags = new boolean[options.size()];
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -789,7 +789,8 @@ public final class IsolateArgumentParser {
     @Platforms(Platform.HOSTED_ONLY.class)
     public static int getHostedOptionIndex(RuntimeOptionKey<?> key) {
         if (BuilderImageLayerBuildingSupport.firstImageBuild()) {
-            List<RuntimeOptionKey<?>> options = getOptions();
+            // getOptions() folds to the executable's own table when compiling a native builder.
+            List<RuntimeOptionKey<?>> options = ImageSingletons.lookup(IsolateArgumentParser.class).options;
             for (int i = 0; i < options.size(); i++) {
                 if (options.get(i) == key) {
                     return i;
