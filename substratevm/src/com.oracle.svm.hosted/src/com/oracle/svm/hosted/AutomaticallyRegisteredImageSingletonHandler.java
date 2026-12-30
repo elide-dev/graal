@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted;
 
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,8 +32,12 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import org.graalvm.nativeimage.AnnotationAccess;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.hosted.Feature.BeforeAnalysisAccess;
+import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
+import com.oracle.svm.core.CGlobalDataPointerSingleton;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.layeredimagesingleton.LoadedLayeredImageSingletonInfo;
 import com.oracle.svm.core.singleton.AutomaticallyRegisteredImageSingletonServiceRegistration;
@@ -57,15 +62,38 @@ import com.oracle.svm.util.GuestAccess;
  */
 final class AutomaticallyRegisteredImageSingletonHandler {
 
-    /**
-     * Loads and validates the generated service registrations, filters out disabled classes, and
-     * registers the selected singleton for each annotated hierarchy.
-     */
-    static void registerImageSingletons(ImageClassLoader loader) {
-        AutomaticallyRegisteredImageSingletonLoader automaticSingletonLoader = new AutomaticallyRegisteredImageSingletonLoader(loader);
-        LinkedHashSet<Class<?>> automaticSingletons = automaticSingletonLoader.loadRegisteredClasses();
-        automaticSingletonLoader.verifyGeneratedRegistrations(automaticSingletons);
+    // Only the bootstrap VM has the builder module path. Capture the validated, platform-specific
+    // candidates, never the selected instances or the results of application option predicates.
+    private static Class<?>[] builderCandidates;
 
+    private static LinkedHashSet<Class<?>> discover(ImageClassLoader loader) {
+        AutomaticallyRegisteredImageSingletonLoader registrations = new AutomaticallyRegisteredImageSingletonLoader(loader);
+        LinkedHashSet<Class<?>> candidates = registrations.loadRegisteredClasses();
+        registrations.verifyGeneratedRegistrations(candidates);
+        return candidates;
+    }
+
+    private static boolean guestOnlyInNativeBuilder(Class<?> candidate) {
+        // GuestCGlobalData reads the relocated base from the application heap. Constructing it
+        // in the executable would turn a symbolic address into a native machine word.
+        return candidate == CGlobalDataPointerSingleton.class;
+    }
+
+    static void prepareNativeBuilder(ImageClassLoader loader, BeforeAnalysisAccess access) {
+        Class<?>[] candidates = discover(loader).toArray(Class<?>[]::new);
+        access.registerFieldValueTransformer(ReflectionUtil.lookupField(AutomaticallyRegisteredImageSingletonHandler.class, "builderCandidates"), (receiver, original) -> candidates);
+        for (Class<?> candidate : candidates) {
+            if (!guestOnlyInNativeBuilder(candidate) && !Modifier.isAbstract(GuestAccess.get().lookupType(candidate).getModifiers())) {
+                RuntimeReflection.registerForReflectiveInstantiation(candidate);
+            }
+            for (Class<?> condition : getSingletonAnnotation(candidate).onlyWith()) {
+                RuntimeReflection.registerForReflectiveInstantiation(condition);
+            }
+        }
+    }
+
+    static void registerImageSingletons(ImageClassLoader loader) {
+        LinkedHashSet<Class<?>> automaticSingletons = ImageInfo.inImageRuntimeCode() ? new LinkedHashSet<>(List.of(builderCandidates)) : discover(loader);
         LinkedHashSet<Class<?>> enabledSingletons = new LinkedHashSet<>();
         for (Class<?> automaticSingleton : automaticSingletons) {
             if (isEnabled(automaticSingleton)) {
@@ -159,6 +187,11 @@ final class AutomaticallyRegisteredImageSingletonHandler {
             hasUnhandledKey = hasUnhandledKey || !layeredSingletonInfo.handledDuringLoading(key);
         }
         if (!hasUnhandledKey) {
+            return;
+        }
+
+        if (ImageInfo.inImageRuntimeCode() && guestOnlyInNativeBuilder(singletonClass)) {
+            GuestImageSingletonSupport.installRuntimeInstance(singletonClass, keys.toArray(Class<?>[]::new));
             return;
         }
 

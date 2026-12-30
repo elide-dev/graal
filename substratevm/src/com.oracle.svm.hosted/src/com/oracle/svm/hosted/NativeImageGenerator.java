@@ -222,6 +222,7 @@ import com.oracle.svm.hosted.code.HostedRuntimeConfigurationBuilder;
 import com.oracle.svm.hosted.code.NativeMethodSubstitutionProcessor;
 import com.oracle.svm.hosted.code.RestrictHeapAccessCalleesImpl;
 import com.oracle.svm.hosted.code.SnippetCompilationPolicy;
+import com.oracle.svm.hosted.codecompression.CodeCompressionOptions;
 import com.oracle.svm.hosted.diagnostic.HostedHeapDumpHandler;
 import com.oracle.svm.hosted.heap.ObservableImageHeapMapProviderImpl;
 import com.oracle.svm.hosted.heap.SVMImageHeapScanner;
@@ -597,6 +598,12 @@ public class NativeImageGenerator {
         try (TemporaryBuildDirectoryProviderImpl tempDirectoryProvider = new TemporaryBuildDirectoryProviderImpl(tempDirectoryOptionValue);
                         HostedImageLayerBuildingSupport imageLayerSupport = HostedImageLayerBuildingSupport.initialize(hostedOptionValues, loader,
                                         tempDirectoryProvider.getTemporaryBuildDirectory())) {
+            if (ImageInfo.inImageRuntimeCode()) {
+                // Read the application options directly. The usual @Fold helpers describe the outer build.
+                UserError.guarantee(GuestAccess.get().isFullyIsolated() && !imageLayerSupport.buildingImageLayer &&
+                                !CodeCompressionOptions.ConcealedOptions.EnableCodeCompression.getValue(hostedOptionValues.get()),
+                                "The native builder requires an isolated guest and a single image without code compression");
+            }
             loader.initBuilderModules();
 
             installSingletonRegistries(imageLayerSupport);
@@ -2223,8 +2230,9 @@ public class NativeImageGenerator {
         @Override
         public void beforeAnalysis(BeforeAnalysisAccess access) {
             UserError.guarantee(enabled(), "BuilderFeature requires the Native Image generator module and entry point");
-            // Single-image builds instantiate access and other trait suppliers, without layer callbacks.
             ImageClassLoader loader = ((BeforeAnalysisAccessImpl) access).getImageClassLoader();
+            AutomaticallyRegisteredImageSingletonHandler.prepareNativeBuilder(loader, access);
+            // Single-image builds instantiate access and other trait suppliers, without layer callbacks.
             for (Class<?> supplier : List.of(SingletonAccessSupplier.class, SingletonTraitsSupplier.class)) {
                 for (Class<?> implementation : loader.findSubclasses(supplier, true)) {
                     if (!Modifier.isAbstract(GuestAccess.get().lookupType(implementation).getModifiers())) {
