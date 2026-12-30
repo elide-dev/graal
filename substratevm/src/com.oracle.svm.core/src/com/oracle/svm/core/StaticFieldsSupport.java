@@ -194,7 +194,7 @@ public final class StaticFieldsSupport {
             boolean primitive = sField.getStorageKind().isPrimitive();
             return new StaticFieldResolvedBaseNode(primitive, sField.getInstalledLayerNum());
         } else {
-            if (!SubstrateUtil.HOSTED) {
+            if (!SubstrateUtil.HOSTED && !SubstrateUtil.NATIVE_BUILDER) {
                 throw VMError.shouldNotReachHere("Not possible at runtime");
             }
             boolean primitive = HostedStaticFieldSupport.singleton().isPrimitive(field);
@@ -277,7 +277,7 @@ public final class StaticFieldsSupport {
                 return;
             }
             FloatingNode replacement;
-            if (SubstrateUtil.HOSTED) {
+            if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
                 /*
                  * Build-time version of lowering.
                  */
@@ -302,7 +302,7 @@ public final class StaticFieldsSupport {
     public interface StaticFieldValidator {
         static void checkFieldOffsetAllowed(ResolvedJavaField field) {
             if (field.isStatic()) {
-                if (SubstrateUtil.HOSTED) {
+                if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
                     ImageSingletons.lookup(StaticFieldValidator.class).hostedCheckFieldOffsetAllowed(field);
                 } else {
                     SharedField sField = (SharedField) field;

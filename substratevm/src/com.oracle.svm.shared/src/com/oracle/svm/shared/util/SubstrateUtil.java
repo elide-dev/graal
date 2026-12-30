@@ -48,6 +48,9 @@ public class SubstrateUtil {
      */
     @GuaranteeFolded public static final boolean HOSTED;
 
+    /** The compiled generator runs in an image but still processes an application's metadata. */
+    @GuaranteeFolded public static final boolean NATIVE_BUILDER;
+
     static {
         /*
          * Static initializer runs on the hosting VM, setting field value to true during native
@@ -55,6 +58,8 @@ public class SubstrateUtil {
          * field value to false at run time.
          */
         HOSTED = true;
+        // Keep the field read in bytecode so BuilderFeature can replace it during bootstrap.
+        NATIVE_BUILDER = false;
     }
 
     public static String getArchitectureName() {
