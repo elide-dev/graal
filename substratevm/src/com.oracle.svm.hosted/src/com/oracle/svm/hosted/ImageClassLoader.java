@@ -204,8 +204,25 @@ public final class ImageClassLoader {
      */
     private Set<ResolvedJavaModule> coreGuestModules;
 
+    /**
+     * The guest resolves upgrade and system modules before the application module path. Keep
+     * shadowed descriptors out of package ownership, service discovery and resource readers.
+     */
+    private record ApplicationModuleFinder(ModuleFinder path, ModuleFinder system) implements ModuleFinder {
+        @Override
+        public Optional<ModuleReference> find(String name) {
+            return system.find(name).isPresent() ? Optional.empty() : path.find(name);
+        }
+
+        @Override
+        public Set<ModuleReference> findAll() {
+            Set<ModuleReference> visible = path.findAll().stream().filter(ref -> system.find(ref.descriptor().name()).isEmpty()).collect(Collectors.toCollection(LinkedHashSet::new));
+            return Collections.unmodifiableSet(visible);
+        }
+    }
+
     ImageClassLoader(Platform platform, NativeImageClassLoaderSupport classLoaderSupport, ModuleFinder guestModules, ModuleReference runtimeBytecodes) {
-        this.guestModules = guestModules;
+        this.guestModules = GuestAccess.get().isFullyIsolated() ? new ApplicationModuleFinder(guestModules, classLoaderSupport.upgradeAndSystemModuleFinder) : guestModules;
         this.runtimeBytecodes = runtimeBytecodes;
         this.platform = platform;
         this.classLoaderSupport = classLoaderSupport;
