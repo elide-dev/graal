@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Verify that the builder can still compile Crema and that Ristretto can install code
+# for a module first seen at run time. Run against an Elide CE JDK on Linux AMD64.
+set -euo pipefail
+home=$(cd "${1:?usage: check-terminus-ristretto.sh <jdk-home>}" && pwd)
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+cd "$work"
+mkdir classes payload
+cat > Launch.java <<'JAVA'
+public class Launch {
+    public static void main(String[] args) throws ReflectiveOperationException {
+        Class<?> target = Class.forName(args[0]);
+        if (!"payload".equals(target.getModule().getName())) {
+            throw new AssertionError("Missing runtime module");
+        }
+        target.getMethod("run").invoke(null);
+    }
+}
+JAVA
+"$home/bin/javac" -d classes Launch.java
+"$home/bin/native-image" -Ob -march=compatibility -H:+UnlockExperimentalVMOptions \
+    -H:+RuntimeClassLoading -H:+GraalJITCompileAtRuntime -H:+StrictRuntimeJavaOptions \
+    -H:+AllowJRTFileSystem -H:+JNIRegistrationFallback -H:-UnlockExperimentalVMOptions \
+    -cp classes -o launch Launch
+
+# Compile the payload after the native executable so analysis cannot discover its classes.
+echo 'module payload { exports probe; }' > module-info.java
+cat > Payload.java <<'JAVA'
+package probe;
+
+public class Payload {
+    public static int compute(int x) {
+        return x * 3 + 1;
+    }
+
+    public static void run() {
+        long total = 0;
+        for (int i = 0; i < 100000; i++) {
+            total += compute(i);
+        }
+        if (total != 100000L * 99999 * 3 / 2 + 100000) {
+            throw new AssertionError(total);
+        }
+    }
+}
+JAVA
+"$home/bin/javac" -d payload module-info.java Payload.java
+timeout 120 ./launch -Djava.home="$home" --module-path="$work/payload" --add-modules=payload \
+    -XX:+JITXBatch -XX:JITCompileOnly=probe.Payload.compute -XX:+JITTraceCodeInstallations \
+    probe.Payload 2>&1 | tee run.log
+grep -Fq '[Ristretto CodeMap] method=probe.Payload.compute(int)' run.log

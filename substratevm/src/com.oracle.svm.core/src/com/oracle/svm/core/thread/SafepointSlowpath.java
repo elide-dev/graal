@@ -26,8 +26,6 @@ package com.oracle.svm.core.thread;
 
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
 
@@ -62,8 +60,10 @@ import com.oracle.svm.shared.util.VMError;
  * callback is executed if the timer has expired.
  */
 public class SafepointSlowpath {
-    /** Keep builder descriptors out of the initializer that creates guest thread locals. */
-    @Platforms(Platform.HOSTED_ONLY.class)
+    /**
+     * Both the hosted and runtime compilers need these descriptors. Keep their initialization
+     * separate from guest thread locals.
+     */
     public static final class ForeignCalls {
         /*
          * For all safepoint-related foreign calls, we must assume that they kill the TLAB locations

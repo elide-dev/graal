@@ -506,7 +506,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                     return getNeverAccessesSharedArenaMethods().contains(((HostedMethod) method).getWrapped());
                 }));
             } else {
-                sharedArenaPhases.appendPhase(new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), foreignFunctionsRuntime::isSafeCallee));
+                sharedArenaPhases.appendPhase(SubstrateOptimizeSharedArenaAccessPhase.forRuntimeCompilation(foreignFunctionsRuntime));
             }
             /*
              * After we injected all necessary scope wide session checks we need to cleanup any new,
