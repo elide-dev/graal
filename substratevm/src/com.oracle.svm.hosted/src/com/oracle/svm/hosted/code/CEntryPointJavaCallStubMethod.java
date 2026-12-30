@@ -31,11 +31,9 @@ import org.graalvm.nativeimage.c.function.RelocatedPointer;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -60,13 +58,13 @@ public class CEntryPointJavaCallStubMethod extends CCallStubMethod {
     /** Analysis and compilation must use the same box in the VM owning the heap. */
     private final JavaConstant boxedTarget;
 
-    CEntryPointJavaCallStubMethod(ResolvedJavaMethod original, String name, ResolvedJavaType declaringClass, MethodPointer target) {
+    CEntryPointJavaCallStubMethod(ResolvedJavaMethod original, String name, ResolvedJavaType declaringClass, JavaConstant target) {
         super(original, StatusSupport.STATUS_IN_NATIVE);
         this.name = name;
         this.declaringClass = declaringClass;
         GuestAccess guest = GuestAccess.get();
         var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(BoxedRelocatedPointer.class), guest.lookupType(RelocatedPointer.class));
-        boxedTarget = guest.invoke(constructor, null, MethodRefSupport.asGuestReference(target));
+        boxedTarget = guest.invoke(constructor, null, target);
     }
 
     @Override
@@ -99,7 +97,7 @@ public class CEntryPointJavaCallStubMethod extends CCallStubMethod {
     @Override
     protected ValueNode createTargetAddressNode(HostedGraphKit kit, List<ValueNode> arguments) {
         /*
-         * We currently cannot handle {@link MethodPointer} as a constant in the code, so we use an
+         * We currently cannot handle {@code MethodPointer} as a constant in the code, so we use an
          * indirection with a non-final field load from an object of BoxedRelocatedPointer.
          */
         var metaAccess = kit.getMetaAccess();

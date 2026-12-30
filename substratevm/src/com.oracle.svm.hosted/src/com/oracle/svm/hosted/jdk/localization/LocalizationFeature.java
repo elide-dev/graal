@@ -66,7 +66,6 @@ import com.oracle.svm.core.jdk.localization.DefaultCharsetSingleton;
 import com.oracle.svm.core.jdk.localization.LanguageTagSet;
 import com.oracle.svm.core.jdk.localization.LocalizationSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.core.meta.MethodRefUtils;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -451,7 +450,7 @@ public class LocalizationFeature implements InternalFeature {
             var getter = analysisAccess.getUniverse().lookup(guest.asResolvedJavaMethod(method));
             analysisAccess.registerAsRoot(getter, true, "Invoked non-virtually for an unprepared resource bundle");
             var install = guest.lookupMethod(owner, "installBundleGetter", Class.class, MethodRef.class);
-            guest.invoke(install, runtimeSupport, clazz, MethodRefSupport.asGuestReference(MethodRefUtils.create(getter)));
+            guest.invoke(install, runtimeSupport, clazz, MethodRefSupport.createGuestMethodRef(getter));
         }
     }
 
