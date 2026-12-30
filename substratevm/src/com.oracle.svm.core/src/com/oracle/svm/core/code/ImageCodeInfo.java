@@ -153,7 +153,36 @@ public class ImageCodeInfo {
                 return imageCodeInfos[i];
             }
         }
+        /*
+         * The code info of runtime-decompressed image code is not a layer of its own. It reads the
+         * compressed frame information of the layer whose encodings it shares, see shareFrameInfo.
+         */
+        NonmovableArray<Integer> states = ((CodeInfoImpl) info).getFrameInfoChunkStates();
+        if (states.isNonNull()) {
+            for (int i = 0; i < imageCodeInfos.length; i++) {
+                if (runtimeCodeInfos[i].getCodeInfo().getFrameInfoChunkStates().equal(states)) {
+                    return imageCodeInfos[i];
+                }
+            }
+        }
         return null;
+    }
+
+    /**
+     * Lets {@code target}, which was prepared from an {@link ImageCodeInfo} created with
+     * {@link #setSharedEncodingFrom}, read the frame information of {@code source}. When the frame
+     * information of the image is compressed, the shared {@link ImageCodeInfo} has neither the
+     * blob nor an uncompressed array, so {@code target} must use the lazily inflated array and the
+     * chunk states of {@code source}. Both then inflate each chunk at most once.
+     * {@link #tearDown} releases that memory through {@code source} only.
+     */
+    @Uninterruptible(reason = "Executes during isolate creation.")
+    protected static void shareFrameInfo(CodeInfoImpl target, CodeInfo source) {
+        CodeInfoImpl sourceImpl = (CodeInfoImpl) source;
+        if (sourceImpl.getFrameInfoChunkStates().isNonNull()) {
+            target.setFrameInfoChunkStates(sourceImpl.getFrameInfoChunkStates());
+            target.setFrameInfoEncodings(sourceImpl.getFrameInfoEncodings());
+        }
     }
 
     /**

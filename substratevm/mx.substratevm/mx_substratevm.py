@@ -659,6 +659,10 @@ def svm_gate_body(args, tasks):
                 helloworld(['--output-path', join(svmbuild_dir(suite), 'codecompression-smoketest-helloworld')]
                            + IMAGE_ASSERTION_FLAGS + args.extra_image_builder_arguments
                            + svm_experimental_options(['-H:+EnableCodeCompression']))
+                # Compressed code shares the compressed frame information of the image code info.
+                helloworld(['--variant', 'stackTrace', '--output-path', join(svmbuild_dir(suite), 'codecompression-smoketest-stacktrace')]
+                           + IMAGE_ASSERTION_FLAGS + args.extra_image_builder_arguments
+                           + svm_experimental_options(['-H:+EnableCodeCompression']))
 
     with Task('terminus helloworld', tasks, tags=[GraalTags.terminus]) as t:
         if t: _run_terminus_gate(args)
@@ -2121,6 +2125,17 @@ _helloworld_variants = {
     'traditional': '''
 public class HelloWorld {
     public static void main(String[] args) {
+        System.out.println(System.getenv("%s"));
+    }
+}
+''',
+    # Reads its own frame information: stack traces must work in runtime-decompressed code.
+    'stackTrace': '''
+public class HelloWorld {
+    public static void main(String[] args) {
+        if (!new Throwable().getStackTrace()[0].getMethodName().equals("main")) {
+            throw new AssertionError("Missing frame information");
+        }
         System.out.println(System.getenv("%s"));
     }
 }

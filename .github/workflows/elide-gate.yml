@@ -60,7 +60,7 @@ jobs:
           # ship, and hang on our runners: elide-dev/graal#64).
           - name: substratevm native unittests
             suite: substratevm
-            gate: build,helloworld,native_unittests
+            gate: build,helloworld,codecompression_smoketest,native_unittests
             pip-packages: jsonschema==4.6.1
           # Truffle runtime compilation on SVM, with PLT/GOT, Ristretto/Crema, JDWP and continuations.
           - name: substratevm truffle unittests

@@ -74,6 +74,7 @@ public final class ImageCompressedCodeInfo extends ImageCodeInfo {
         var nextImageCodeInfo = CodeInfoAccess.getNextImageCodeInfo(firstImageCodeInfo);
         var compressedCodeInfo = CodeCompressionSupport.getCompressedImageCodeInfoStorage().getCodeInfo();
         prepareCodeInfo0(codeCompressionSupport.getCompressedImageCodeInfo(), compressedCodeInfo, nextImageCodeInfo);
+        shareFrameInfo(compressedCodeInfo, firstImageCodeInfo);
         CodeInfoAccess.setNextImageCodeInfo(firstImageCodeInfo, compressedCodeInfo);
         CodeInfoAccess.setCodeStart(compressedCodeInfo, runtimeCodeBuffer);
     }
