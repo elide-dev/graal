@@ -2289,6 +2289,18 @@ public class NativeImageGenerator {
             var factories = guestPluginFactories(loader);
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(BuilderFeature.class, "pluginFactories"), (_, _) -> factories);
             factories.forEach(RuntimeReflection::registerForReflectiveInstantiation);
+            // GuestFeatureDispatchFeature passes these access objects to VMAccess host proxies.
+            // The proxy binds public methods on each concrete class, including inherited methods
+            // such as QueryReachabilityAccess.isReachable on the after-analysis access object.
+            var guest = GuestAccess.get();
+            var analysisAccess = guest.lookupType(FeatureImpl.AnalysisAccessBase.class);
+            var compilationAccess = guest.lookupType(FeatureImpl.CompilationAccessImpl.class);
+            for (var type : GuestClassQueries.classes(guest.lookupType(FeatureImpl.class), true)) {
+                if (!Modifier.isAbstract(type.getModifiers()) && (analysisAccess.isAssignableFrom(type) || compilationAccess.isAssignableFrom(type))) {
+                    JVMCIRuntimeReflection.register(type);
+                    JVMCIRuntimeReflection.register(GuestClassQueries.methods(type, false));
+                }
+            }
             // The guest binds these methods through VMAccess host proxies. Include hosted-only
             // adapters, which are intentionally absent from the normal application method scan.
             for (Class<?> implementation : loader.findSubclasses(Object.class, true)) {
