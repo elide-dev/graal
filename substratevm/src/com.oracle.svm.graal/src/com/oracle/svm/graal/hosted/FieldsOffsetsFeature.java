@@ -29,6 +29,7 @@ import java.lang.reflect.Modifier;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -43,6 +44,7 @@ import com.oracle.svm.graal.GraalCompilerSupport;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -223,7 +225,11 @@ public class FieldsOffsetsFeature implements Feature {
 
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
-        access.registerAsImmutable(GraalCompilerSupport.get().nodeClasses.getValues(), _ -> true);
-        access.registerAsImmutable(GraalCompilerSupport.get().instructionClasses.getValues(), _ -> true);
+        // The compiled generator creates new NodeClassMaps while encoding application graphs.
+        // Each map updates the cached ID on its NodeClass, even with runtime compilation disabled.
+        boolean nativeBuilder = NativeImageGenerator.BuilderFeature.enabled();
+        Predicate<Object> immutable = object -> !nativeBuilder || !(object instanceof NodeClass<?>);
+        access.registerAsImmutable(GraalCompilerSupport.get().nodeClasses.getValues(), immutable);
+        access.registerAsImmutable(GraalCompilerSupport.get().instructionClasses.getValues(), immutable);
     }
 }
