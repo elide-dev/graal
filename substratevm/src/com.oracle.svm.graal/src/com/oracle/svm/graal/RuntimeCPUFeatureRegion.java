@@ -37,7 +37,7 @@ import com.oracle.svm.graal.aarch64.AArch64CPUFeatureRegionOp;
 import com.oracle.svm.graal.amd64.AMD64CPUFeatureRegionOp;
 import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.LIRKind;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -106,7 +106,7 @@ class RuntimeCPUFeatureRegionFeature implements InternalFeature {
     }
 
     private static JavaConstant regionObject(GraphBuilderContext b) {
-        var field = b.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(RuntimeCPUFeatureRegion.class, "INSTANCE"));
+        var field = JVMCIReflectionUtil.getUniqueDeclaredField(b.getMetaAccess(), RuntimeCPUFeatureRegion.class, "INSTANCE");
         return b.getConstantReflection().readFieldValue(field, null);
     }
 

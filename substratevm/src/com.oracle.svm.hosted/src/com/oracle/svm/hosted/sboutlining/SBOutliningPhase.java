@@ -44,7 +44,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.type.AbstractPointerStamp;
@@ -85,7 +84,6 @@ import jdk.graal.compiler.phases.util.GraphOrder;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
-import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.Signature;
@@ -151,7 +149,7 @@ public class SBOutliningPhase extends BasePhase<CoreProviders> {
         final ResolvedJavaMethod validateCapacityMethod;
         final ResolvedJavaMethod ensureNonNullMethod;
 
-        SBMetadataHelper(MetaAccessProvider metaAccessProvider, StructuredGraph graph) {
+        SBMetadataHelper(AnalysisMetaAccess metaAccessProvider, StructuredGraph graph) {
 
             MetadataLookup metadataLookup = ImageSingletons.lookup(MetadataLookup.class);
             metadataLookup.initialize(metaAccessProvider);
@@ -763,7 +761,7 @@ public class SBOutliningPhase extends BasePhase<CoreProviders> {
 
         private volatile boolean initialized = false;
 
-        public void initialize(MetaAccessProvider metaAccessProvider) {
+        public void initialize(AnalysisMetaAccess metaAccessProvider) {
             if (!initialized) {
                 synchronized (this) {
                     if (!initialized) {
@@ -772,11 +770,10 @@ public class SBOutliningPhase extends BasePhase<CoreProviders> {
                         stringBufferType = metaAccessProvider.lookupJavaType(StringBuffer.class);
                         charSequenceType = metaAccessProvider.lookupJavaType(CharSequence.class);
 
-                        stringValueOfMethod = metaAccessProvider.lookupJavaMethod(ReflectionUtil.lookupMethod(String.class, "valueOf", Object.class));
-                        initialCapacityForMethod = metaAccessProvider
-                                        .lookupJavaMethod(ReflectionUtil.lookupMethod(SubstrateSBConcatHelper.CapacityCalculator.class, "initialCapacityFor", String.class));
-                        validateCapacityMethod = metaAccessProvider.lookupJavaMethod(ReflectionUtil.lookupMethod(SubstrateSBConcatHelper.class, "validateCapacity", int.class));
-                        ensureNonNullMethod = metaAccessProvider.lookupJavaMethod(ReflectionUtil.lookupMethod(Objects.class, "requireNonNull", Object.class));
+                        stringValueOfMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, String.class, "valueOf", Object.class);
+                        initialCapacityForMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, SubstrateSBConcatHelper.CapacityCalculator.class, "initialCapacityFor", String.class);
+                        validateCapacityMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, SubstrateSBConcatHelper.class, "validateCapacity", int.class);
+                        ensureNonNullMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, Objects.class, "requireNonNull", Object.class);
 
                         boxedTypes = EconomicMap.create(Equivalence.DEFAULT, JavaKind.values().length - 2);
                         for (JavaKind kind : JavaKind.values()) {
