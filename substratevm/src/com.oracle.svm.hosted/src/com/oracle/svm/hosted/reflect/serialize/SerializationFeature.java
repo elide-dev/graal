@@ -63,8 +63,8 @@ import com.oracle.svm.configure.SerializationConfigurationParser;
 import com.oracle.svm.configure.config.conditional.AccessConditionResolver;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.configure.ConfigurationFiles;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
 import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -565,7 +565,8 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
     }
 
     void registerSerializationTargetClass(AccessCondition cnd, ResolvedJavaType clazz, boolean preserved) {
-        var register = guest.lookupMethod(registryType, "registerSerializationTargetClass", AccessCondition.class, DynamicHub.class, boolean.class);
+        var register = JVMCIReflectionUtil.getUniqueDeclaredMethod(registryType, "registerSerializationTargetClass", guest.lookupType(AccessCondition.class), DynamicHubUtils.guestType(), guest
+                        .lookupType(boolean.class));
         JavaConstant hub = getHostVM().dynamicHubConstant(universe.lookup(clazz));
         guest.invoke(register, registry, JVMCIAccessCondition.asGuestCondition(cnd), hub, JavaConstant.forBoolean(preserved));
     }
@@ -598,8 +599,10 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
         pendingConstructorRegistrations = null;
         AnalysisMetaAccess metaAccess = accessImpl.getMetaAccess();
         SVMHost hostVM = accessImpl.getHostVM();
-        guest.invoke(guest.lookupMethod(registryType, "setStubConstructor", DynamicHub.class), registry, hostVM.dynamicHubConstant(universe.lookup(stubConstructor.declaringClass())));
-        guest.invoke(guest.lookupMethod(registryType, "setSerializedLambdaClass", DynamicHub.class), registry, hostVM.dynamicHubConstant(metaAccess.lookupJavaType(SerializedLambda.class)));
+        guest.invoke(JVMCIReflectionUtil.getUniqueDeclaredMethod(registryType, "setStubConstructor", DynamicHubUtils.guestType()), registry, hostVM.dynamicHubConstant(universe.lookup(stubConstructor
+                        .declaringClass())));
+        guest.invoke(JVMCIReflectionUtil.getUniqueDeclaredMethod(registryType, "setSerializedLambdaClass", DynamicHubUtils.guestType()), registry, hostVM.dynamicHubConstant(metaAccess.lookupJavaType(
+                        SerializedLambda.class)));
     }
 
     private static void registerQueriesForInheritableMethod(boolean preserved, ResolvedJavaType type, String name) {
@@ -850,7 +853,7 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
         SVMHost hostVM = (SVMHost) universe.hostVM();
         // The deferred registry is sealed only after analysis. Make the accessor reachable now.
         universe.getHeapScanner().rescanConstant(targetConstructor.accessor(), OtherReason.UNKNOWN);
-        var add = guest.lookupMethod(registryType, "addConstructorAccessor", DynamicHub.class, DynamicHub.class, Object.class);
+        var add = JVMCIReflectionUtil.getUniqueDeclaredMethod(registryType, "addConstructorAccessor", DynamicHubUtils.guestType(), DynamicHubUtils.guestType(), guest.lookupType(Object.class));
         guest.invoke(add, registry, hostVM.dynamicHubConstant(serializationTargetType), hostVM.dynamicHubConstant(targetConstructorType), targetConstructor.accessor());
         return targetConstructorClass;
     }
