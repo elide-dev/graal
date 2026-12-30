@@ -117,12 +117,14 @@ public class CGlobalDataFeature implements InternalFeature {
         ImageSingletons.add(CGlobalDataFeature.class, this);
     }
 
-    private final Method getCGlobalDataInfoMethod = ReflectionUtil.lookupMethod(CGlobalDataNonConstantRegistry.class, "getCGlobalDataInfo", CGlobalDataImpl.class);
-    private final Field layerNumField = ReflectionUtil.lookupField(CGlobalDataInfo.class, "layerNum");
-    private final Field cGlobalDataRuntimeBaseAddressField = ReflectionUtil.lookupField(CGlobalDataPointerSingleton.class, "cGlobalDataRuntimeBaseAddress");
-    private final Field offsetField = ReflectionUtil.lookupField(CGlobalDataInfo.class, "offset");
-    private final Field isSymbolReferenceField = ReflectionUtil.lookupField(CGlobalDataInfo.class, "isSymbolReference");
-    private final Field baseHolderPointerField = ReflectionUtil.lookupField(BoxedRelocatedPointer.class, "pointer");
+    // Resolve these fixed descriptors at class initialization so the native builder can
+    // reuse them without looking up staging members in its own runtime classes.
+    private static final Method getCGlobalDataInfoMethod = ReflectionUtil.lookupMethod(CGlobalDataNonConstantRegistry.class, "getCGlobalDataInfo", CGlobalDataImpl.class);
+    private static final Field layerNumField = ReflectionUtil.lookupField(CGlobalDataInfo.class, "layerNum");
+    private static final Field cGlobalDataRuntimeBaseAddressField = ReflectionUtil.lookupField(CGlobalDataPointerSingleton.class, "cGlobalDataRuntimeBaseAddress");
+    private static final Field offsetField = ReflectionUtil.lookupField(CGlobalDataInfo.class, "offset");
+    private static final Field isSymbolReferenceField = ReflectionUtil.lookupField(CGlobalDataInfo.class, "isSymbolReference");
+    private static final Field baseHolderPointerField = ReflectionUtil.lookupField(BoxedRelocatedPointer.class, "pointer");
 
     private final CGlobalDataNonConstantRegistry nonConstantRegistry = new CGlobalDataNonConstantRegistry();
     private GuestCGlobalData guestData;

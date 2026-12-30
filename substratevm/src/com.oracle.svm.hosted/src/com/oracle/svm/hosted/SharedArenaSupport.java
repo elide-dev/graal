@@ -34,7 +34,6 @@ import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.shared.util.ReflectionUtil;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -46,12 +45,12 @@ public interface SharedArenaSupport {
     Class<? extends Annotation> SCOPED_ANNOTATION = //
                     (Class<? extends Annotation>) ReflectionUtil.lookupClass("jdk.internal.misc.ScopedMemoryAccess$Scoped");
 
-    @Fold
+    // These hosted queries must read the application registry. Folding them into the
+    // native builder would retain the bootstrap foreign access feature and its analysis.
     static boolean isAvailable() {
         return ImageSingletons.contains(SharedArenaSupport.class);
     }
 
-    @Fold
     static SharedArenaSupport singleton() {
         return ImageSingletons.lookup(SharedArenaSupport.class);
     }

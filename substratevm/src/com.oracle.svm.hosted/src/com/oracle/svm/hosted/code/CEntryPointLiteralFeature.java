@@ -28,6 +28,7 @@ import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 
 import java.util.function.Function;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.function.CEntryPointLiteral;
 import org.graalvm.nativeimage.c.function.RelocatedPointer;
@@ -96,6 +97,8 @@ public class CEntryPointLiteralFeature implements InternalFeature {
             JavaConstant literal;
             if (patchedWord.getRelocation() instanceof PatchedWordConstant.EntryPoint entryPoint) {
                 literal = entryPoint.literal();
+            } else if (ImageInfo.inImageRuntimeCode()) {
+                return source;
             } else if (patchedWord.getRelocation() instanceof GuestLiteral original) {
                 literal = original.pointer();
             } else if (patchedWord.getRelocation() instanceof CEntryPointLiteralCodePointer original) {
@@ -123,7 +126,7 @@ public class CEntryPointLiteralFeature implements InternalFeature {
             HostedMethod hStub = (HostedMethod) metaAccess.getUniverse().lookup(stub);
             assert hStub.wrapped.isNativeEntryPoint();
             assert hStub.isCompiled() || hStub.wrapped.isInSharedLayer();
-            if (org.graalvm.nativeimage.ImageInfo.inImageRuntimeCode()) {
+            if (ImageInfo.inImageRuntimeCode()) {
                 return new PatchedWordConstant(new PatchedWordConstant.MethodAddress(hStub), patchedWord.getType());
             }
             return hostedValuesProvider.forObject(MethodRefSupport.createMethodPointer(hStub));

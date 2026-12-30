@@ -27,6 +27,7 @@ package com.oracle.svm.hosted.dynamicaccessinference;
 import java.io.IOException;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.graal.pointsto.reports.ReportUtils;
@@ -68,7 +69,7 @@ final class DynamicAccessInferenceReportFeature implements InternalFeature {
         String reportsPath = SubstrateOptions.reportsPath();
         ReportUtils.report("inferred dynamic access invocations", reportsPath, "dynamic_access_inference", "json", (writer) -> {
             try (JsonWriter out = new JsonPrettyWriter(writer); JsonBuilder.ArrayBuilder arrayBuilder = out.arrayBuilder()) {
-                DynamicAccessInferenceLog log = DynamicAccessInferenceLog.singleton();
+                DynamicAccessInferenceLog log = ImageSingletons.lookup(DynamicAccessInferenceLog.class);
                 for (DynamicAccessInferenceLog.LogEntry entry : log.getEntries()) {
                     try (JsonBuilder.ObjectBuilder objectBuilder = arrayBuilder.nextEntry().object()) {
                         entry.toJson(objectBuilder);

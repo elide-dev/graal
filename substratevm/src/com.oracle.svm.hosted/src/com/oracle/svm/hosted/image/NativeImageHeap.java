@@ -43,6 +43,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.RelocatedPointer;
 import org.graalvm.word.WordBase;
@@ -1030,6 +1031,9 @@ public final class NativeImageHeap implements ImageHeap {
 
     /** @see NativeImageHeapWriter#writeConstant */
     private boolean isRelocatableValue(Object value) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            return value instanceof PatchedWordConstant.Symbol;
+        }
         if (value instanceof PatchedWordConstant.Symbol || value instanceof RelocatedPointer) {
             return true;
         }
