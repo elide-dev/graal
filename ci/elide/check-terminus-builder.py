@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the experimental CE runner, use it to compile Hello, then run Hello (Linux AMD64)."""
+"""Exercise classpath and modular services and resources with the CE builder (Linux AMD64)."""
 
 import argparse
 import json
@@ -24,39 +24,185 @@ def espresso_exports():
             yield f"--add-exports={module}/{package}={target}"
 
 
-def check(home, work):
-    def run(*command, **kwargs):
-        return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
+def trust_options(store):
+    return [f"-Djavax.net.ssl.trustStore={store}", "-Djavax.net.ssl.trustStoreType=JKS"]
 
-    (work / "Hello.java").write_text("""
-public class Hello {
-    static final String VM = System.getProperty("java.vm.name");
 
-    public static void main(String[] args) {
-        if (!VM.contains("Espresso")) {
-            throw new AssertionError(VM);
+def add_trust_probe(inputs):
+    # TrustStores runs on the plain JDK. It copies public certificates into two temporary
+    # stores, leaving the JDK's own trust store untouched. Only TrustCheck runs in the image.
+    (inputs / "TrustCheck.java").write_text("""
+package probe;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
+
+class TrustStores {
+    public static void main(String[] paths) throws Exception {
+        KeyStore defaults = KeyStore.getInstance("JKS");
+        try (var in = Files.newInputStream(Path.of(System.getProperty("java.home"), "lib/security/cacerts"))) {
+            defaults.load(in, null);
         }
-        System.out.println("Built by " + VM);
+        KeyStore subset = KeyStore.getInstance("JKS");
+        subset.load(null, null);
+        var aliases = defaults.aliases();
+        for (String path : paths) {
+            var alias = aliases.nextElement();
+            subset.setCertificateEntry(alias, defaults.getCertificate(alias));
+            try (var out = Files.newOutputStream(Path.of(path))) {
+                subset.store(out, new char[0]);
+            }
+        }
+    }
+}
+
+public class TrustCheck {
+    public static void main(String[] args) throws Exception {
+        var factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        factory.init((KeyStore) null);
+        for (var manager : factory.getTrustManagers()) {
+            if (manager instanceof X509TrustManager x509) {
+                int count = x509.getAcceptedIssuers().length;
+                if (count != Integer.parseInt(args[1])) {
+                    throw new AssertionError("Expected " + args[1] + " trusted issuers, got " + count);
+                }
+                System.out.println("Trusted issuers " + count);
+                Hello.main(args);
+                return;
+            }
+        }
+        throw new AssertionError("No X.509 trust manager");
     }
 }
 """)
-    run(home / "bin/javac", "-d", "app", "Hello.java")
-    driver = home / "bin/native-image"
+
+
+def package_application(home, inputs, modular, override=None):
+    # Keep the provider out of the application JAR and out of the application's bytecode.
+    (inputs / "Greeting.java").write_text("package probe; public interface Greeting { String message(); }")
+    (inputs / "Excluded.java").write_text("""
+package plugin;
+public class Excluded implements probe.Greeting {
+    public String message() { return "excluded"; }
+}
+""")
+    (inputs / "Provider.java").write_text("""
+package plugin;
+public class Provider implements probe.Greeting {
+    public String message() { return "from service"; }
+}
+""")
+    (inputs / "Hello.java").write_text("""
+package probe;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ServiceLoader;
+
+public class Hello {
+    static final String VM = System.getProperty("java.vm.name");
+
+    public static void main(String[] args) throws Exception {
+        ClassLoader loader = Hello.class.getClassLoader();
+        var services = ServiceLoader.load(Greeting.class, loader).iterator();
+        if (!services.hasNext() || !services.next().message().equals("from service") || services.hasNext()) {
+            throw new AssertionError("Expected exactly one greeting provider");
+        }
+        // The runtime argument prevents constant resource lookup during image generation.
+        try (var stream = loader.getResourceAsStream(args[0])) {
+            if (stream == null || !new String(stream.readAllBytes(), StandardCharsets.UTF_8).equals("from resource")) {
+                throw new AssertionError(args[0]);
+            }
+        }
+        var messages = new java.util.ArrayList<String>();
+        var resources = loader.getResources(args[0]);
+        while (resources.hasMoreElements()) {
+            try (var stream = resources.nextElement().openStream()) {
+                messages.add(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        var expected = Hello.class.getModule().isNamed() ? java.util.List.of("from resource")
+                : java.util.List.of("from resource", "from provider");
+        if (!messages.equals(expected)) {
+            throw new AssertionError(messages);
+        }
+        try (var stream = Object.class.getResourceAsStream("Object.class")) {
+            if (stream == null || new java.io.DataInputStream(stream).readInt() != 0xcafebabe) {
+                throw new AssertionError("Missing java.base class resource");
+            }
+        }
+        if (Hello.class.getModule().isNamed()) {
+            Module http = ModuleLayer.boot().findModule("jdk.httpserver").orElseThrow();
+            try (var stream = http.getResourceAsStream(args[1])) {
+                if (stream == null || new java.io.DataInputStream(stream).readInt() != 0xcafebabe) {
+                    throw new AssertionError(args[1]);
+                }
+            }
+        }
+        if (!VM.contains("Espresso")) {
+            throw new AssertionError(VM);
+        }
+        System.out.println("Built by " + VM + " with service and resource");
+    }
+}
+""")
+    resource = {"glob": "plugin/message.txt"}
+    resources = [resource]
+    if modular:
+        (inputs / "module-info.java").write_text("""
+module terminus.probe {
+    requires jdk.httpserver;
+    uses probe.Greeting;
+    provides probe.Greeting with plugin.Excluded, plugin.Provider;
+    opens plugin;
+}
+""")
+        resource["module"] = "terminus.probe"
+        resources.append({"module": "jdk.httpserver", "glob": "com/sun/net/httpserver/HttpServer.class"})
+    if override:
+        add_trust_probe(inputs)
+    classes = inputs / "classes"
+    subprocess.run([home / "bin/javac", "-d", classes, *sorted(inputs.glob("*.java"))], check=True)
+    (classes / "plugin/message.txt").write_text("from resource")
+    metadata = classes / "META-INF/native-image/terminus/probe/reachability-metadata.json"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text(json.dumps({"resources": resources}))
+
+    def jar(name, *entries):
+        path = inputs / name
+        subprocess.run([home / "bin/jar", "--create", "--file", path, *entries], cwd=classes, check=True)
+        return str(path)
+
+    if modular:
+        return ["--module-path", jar("probe.jar", "."), "-m", "terminus.probe/probe.Hello"]
+    service = classes / "META-INF/services/probe.Greeting"
+    service.parent.mkdir()
+    service.write_text("plugin.Excluded\nplugin.Provider\n")
+    if override:
+        build_store = inputs / "build.jks"
+        subprocess.run([home / "bin/java", "-cp", classes, "probe.TrustStores", build_store, override], check=True)
+    app = jar("app.jar", "probe", "plugin/message.txt")
+    (classes / "plugin/message.txt").write_text("from provider")
+    provider = jar("provider.jar", "plugin", "META-INF")
+    classpath = ["-cp", f"{app}:{provider}"]
+    if override:
+        return [*trust_options(build_store), *classpath, "probe.TrustCheck"]
+    return [*classpath, "probe.Hello"]
+
+
+def generator_args(run, driver, options):
     # Ask the distribution's driver for the exact application and builder paths.
-    dry = run(driver, "--verbose", "--dry-run", "-Dorg.graalvm.nativeimage.vmaccess.name=espresso",
-              "-H:+UnlockExperimentalVMOptions", "-H:-RelativeCodePointers", "-H:-ForeignAPISupport",
-              "-H:-SharedArenaSupport", "-H:-UnlockExperimentalVMOptions",
-              "--initialize-at-build-time=Hello", "-cp", "app", "-o", "hello", "Hello",
-              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    dry = run(driver, "--verbose", "--dry-run", *options, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines = dry.stdout.splitlines()
     start = lines.index("Executing [") + 1
     end = lines.index("]", start)
-    args = [shlex.split(line.removesuffix("\\").strip())[0] for line in lines[start:end] if line.strip()]
+    return [shlex.split(line.removesuffix("\\").strip())[0] for line in lines[start:end] if line.strip()]
+
+
+def build_runner(run, driver, args, work):
     module_path = args[args.index("--module-path") + 1]
-    properties = [arg for arg in args if arg.startswith((
-        "-Djava.system.class.loader=", "-Djava.util.concurrent.ForkJoinPool.common.",
-        "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
-        "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
                     "org.graalvm.nativeimage.Platform$LINUX_AMD64",
@@ -67,7 +213,8 @@ public class Hello {
     module_methods = ("implAddReadsAllUnnamed", "implAddEnableNativeAccess", "implAddEnableNativeAccessToAllUnnamed")
     reflection.append({"name": "java.lang.Module", "methods": [
         {"name": name, "parameterTypes": []} for name in module_methods]})
-    # Espresso matches the guest singleton interfaces to these public host methods.
+    # The builder registers @GuestInvoked methods. These adapters also expose unannotated
+    # methods to Espresso, including methods inherited from the public feature APIs.
     proxy_targets = (
         "com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport",
         "com.oracle.svm.core.BuildPhaseProviderImpl",
@@ -78,14 +225,7 @@ public class Hello {
         "com.oracle.svm.core.c.ProjectHeaderFile$HeaderResolversRegistry",
         "com.oracle.svm.hosted.c.SizeOfSupportImpl",
         "com.oracle.svm.core.genscavenge.GenScavengeGCFeature$HeapConfiguration",
-        "com.oracle.svm.core.jdk.ServiceCatalogSupport",
-        "com.oracle.svm.util.GuestCollectionHelper$ElementConsumer",
-        "com.oracle.svm.util.GuestCollectionHelper$EntryConsumer",
-        "com.oracle.svm.hosted.GuestResourceAccess",
         "com.oracle.svm.hosted.ResourceAccessImpl",
-        "com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations$Reflection",
-        "com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations$JNI",
-        "com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations$Proxies",
         "com.oracle.svm.hosted.dynamicaccess.JVMCIForeignAccessImpl",
         "com.oracle.svm.hosted.dynamicaccess.JVMCIReflectiveAccessImpl",
         "com.oracle.svm.hosted.dynamicaccess.JVMCIJNIAccessImpl",
@@ -101,7 +241,7 @@ public class Hello {
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
         "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
         "-H:-RelativeCodePointers", "-H:+SharedArenaSupport", "-H:-RuntimeClassLoading",
-        "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
+        "--enable-url-protocols=jar", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
         "-H:ReflectionConfigurationFiles=reflect.json",
         "-H:ServiceLoaderFeatureExcludeServiceProviders=jdk.graal.compiler.hostvmaccess.HostVMAccessBuilder",
         "-H:ServiceLoaderFeatureExcludeServices=jdk.graal.compiler.nodes.graphbuilderconf.GeneratedPluginFactory",
@@ -112,20 +252,57 @@ public class Hello {
         "--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=org.graalvm.truffle.runtime.svm",
         *espresso_exports(), "-o", "builder",
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
-    # Skip the bootstrap process's keepalive argument. Its PID is already gone.
-    print("Compiling Hello with the native runner", flush=True)
-    # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
-    run("./builder", f"-Djava.home={home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
-        "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[args.index("-imagecp"):])
-    run("./hello")
+
+
+def check(home, work, hosted=False, trust=False):
+    def run(*command, **kwargs):
+        return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
+
+    driver = home / "bin/native-image"
+    for modular, output in ((False, "hello"), (True, "hello-module")):
+        override = work / "override.jks" if trust and not modular else None
+        with tempfile.TemporaryDirectory(prefix="inputs-", dir=work) as tmp:
+            application = package_application(home, Path(tmp), modular, override)
+            options = ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso",
+                       "-H:+UnlockExperimentalVMOptions", "-H:-RelativeCodePointers", "-H:-ForeignAPISupport",
+                       "-H:-SharedArenaSupport", "-H:ServiceLoaderFeatureExcludeServiceProviders=plugin.Excluded",
+                       "-H:-UnlockExperimentalVMOptions",
+                       "--initialize-at-build-time=probe.Hello", "-o", output, *application]
+            if hosted:
+                run(driver, *options)
+            else:
+                args = generator_args(run, driver, options)
+                if not modular:
+                    build_runner(run, driver, args, work)
+                properties = [arg for arg in args if arg.startswith((
+                    "-Djava.system.class.loader=", "-Djava.util.concurrent.ForkJoinPool.common.", "-Dsvm.modulesupport.",
+                    "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
+                    "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
+                # Skip the bootstrap process's keepalive argument. Its PID is already gone.
+                start = next(i for i, arg in enumerate(args) if arg in ("-imagecp", "-imagemp"))
+                print(f"Compiling {output} with the native runner", flush=True)
+                # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
+                run("./builder", f"-Djava.home={home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
+                    "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:])
+        # No input classes, JARs, resource files or build-time trust store remain on disk.
+        if modular:
+            run(f"./{output}", "plugin/message.txt", "com/sun/net/httpserver/HttpServer.class")
+        elif override:
+            run(f"./{output}", "plugin/message.txt", "1")
+            run(f"./{output}", *trust_options(override), "plugin/message.txt", "2")
+        else:
+            run(f"./{output}", "plugin/message.txt")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path, help="Elide 25.7 CE JDK with the Terminus builder")
+    parser.add_argument("--hosted", action="store_true", help="Use the hosted driver with Espresso for parity")
+    parser.add_argument("--trust", action="store_true", help="Also test embedded and overridden trust stores")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-builder-") as tmp:
         try:
-            check(parser.parse_args().home.resolve(), Path(tmp))
+            check(args.home.resolve(), Path(tmp), args.hosted, args.trust)
         except subprocess.CalledProcessError as error:
             if error.stdout:
                 print(error.stdout)
