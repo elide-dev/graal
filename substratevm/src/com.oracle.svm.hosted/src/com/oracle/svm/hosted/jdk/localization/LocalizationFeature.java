@@ -316,8 +316,16 @@ public class LocalizationFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess a) {
         String reason = "All ResourceBundleControlProvider that are registered as services end up as objects in the image heap, and are therefore registered to be initialized at image build time";
-        ServiceLoader.load(ResourceBundleControlProvider.class).stream()
-                        .forEach(provider -> JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime(GuestAccess.get().lookupType(provider.type()), reason));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var providers = guest.lookupMethod(guest.lookupType(LocalizationSupport.class), "bundleControlProviderTypes");
+            for (var provider : guest.asResolvedJavaTypes(guest.invokeStatic(providers))) {
+                JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime(provider, reason);
+            }
+        } else {
+            ServiceLoader.load(ResourceBundleControlProvider.class).stream()
+                            .forEach(provider -> JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime(guest.lookupType(provider.type()), reason));
+        }
     }
 
     private static final List<String> PROVIDER_ADAPTERS = Arrays.asList(

@@ -43,10 +43,12 @@ import java.util.MissingResourceException;
 import java.util.Optional;
 import java.util.PropertyResourceBundle;
 import java.util.ResourceBundle;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.spi.ResourceBundleControlProvider;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
@@ -99,7 +101,7 @@ public class LocalizationSupport {
 
     public final ResourceBundle.Control control = ResourceBundle.Control.getControl(ResourceBundle.Control.FORMAT_DEFAULT);
 
-    private final Bundles.Strategy strategy = getLocaleDataStrategy();
+    @Platforms(Platform.HOSTED_ONLY.class) private static final Bundles.Strategy LOCALE_DATA_STRATEGY = getLocaleDataStrategy();
 
     private final EconomicMap<String, RuntimeDynamicAccessMetadata> registeredBundles = ImageHeapMap.createNonLayeredMap();
 
@@ -107,6 +109,13 @@ public class LocalizationSupport {
     public LocalizationSupport(EconomicSet<Locale> locales) {
         this.allLocales = locales.toArray(new Locale[locales.size()]);
         this.supportedLanguageTags = getLanguageTags(locales);
+    }
+
+    /** Discover application providers through the isolated guest's own class path and module layer. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static Class<?>[] bundleControlProviderTypes() {
+        return ServiceLoader.load(ResourceBundleControlProvider.class, ClassLoader.getSystemClassLoader()).stream()
+                        .map(ServiceLoader.Provider::type).toArray(Class<?>[]::new);
     }
 
     /** Construct the image tables in an isolated VM from the selected configuration. */
@@ -332,7 +341,7 @@ public class LocalizationSupport {
                         : control.getCandidateLocales(baseName, baseLocale);
 
         for (Locale locale : candidateLocales) {
-            String bundleWithLocale = jdkBundle ? strategy.toBundleName(baseName, locale) : control.toBundleName(baseName, locale);
+            String bundleWithLocale = jdkBundle ? LOCALE_DATA_STRATEGY.toBundleName(baseName, locale) : control.toBundleName(baseName, locale);
             RuntimeReflection.registerClassLookup(bundleWithLocale);
             Class<?> bundleClass = ReflectionUtil.lookupClass(true, bundleWithLocale);
             if (bundleClass != null) {

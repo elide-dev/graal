@@ -67,6 +67,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
+import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.NativeImageClassLoaderOptions;
@@ -74,6 +75,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.LayeredModuleSingleton;
 import com.oracle.svm.core.jdk.ModuleNameMap;
@@ -194,7 +196,7 @@ public class ModuleLayerFeature implements InternalFeature {
     private void registerGuestClassModules(FeatureImpl.DuringSetupAccessImpl access) {
         GuestAccess guest = GuestAccess.get();
         var classType = guest.elements.java_lang_Class;
-        var hubType = guest.lookupType(DynamicHub.class);
+        var hubType = DynamicHubUtils.guestType();
         var classGetModule = guest.lookupMethod(classType, "getModule");
         var hubGetModule = guest.lookupMethod(hubType, "getModule");
         var hostVM = access.getHostVM();
@@ -376,12 +378,9 @@ public class ModuleLayerFeature implements InternalFeature {
      * is read the lazy value supplier scans the concrete value and patches the shadow heap.
      */
     private ModuleLayer scanRuntimeBootLayerPrototype(BeforeAnalysisAccessImpl accessImpl) {
-        Set<String> baseModules = ModuleLayer.boot().modules().stream().map(Module::getName).collect(Collectors.toSet());
+        Set<String> baseModules = candidateModuleNames(ModuleLayer.boot(), accessImpl.imageClassLoader);
         Function<String, ClassLoader> clf = moduleLayerFeatureUtils::getClassLoaderForBootLayerModule;
         if (isolated != null) {
-            ModuleFinder guestModules = accessImpl.imageClassLoader.guestModules;
-            baseModules.retainAll(ModuleFinder.ofSystem().findAll().stream().map(m -> m.descriptor().name()).collect(Collectors.toSet()));
-            guestModules.findAll().forEach(m -> baseModules.add(m.descriptor().name()));
             clf = name -> moduleLayerFeatureUtils.getClassLoaderForModuleInModuleLayer(ModuleLayer.boot(), name);
         }
         ModuleLayer runtimeBootLayer = synthesizeRuntimeModuleLayer(new ArrayList<>(List.of(ModuleLayer.empty())), accessImpl, accessImpl.imageClassLoader, baseModules, EconomicSet.emptySet(), clf,
@@ -662,6 +661,13 @@ public class ModuleLayerFeature implements InternalFeature {
         return Stream.concat(Stream.of(m.getName()), requiredModules);
     }
 
+    private Set<String> candidateModuleNames(ModuleLayer layer, ImageClassLoader loader) {
+        if (isolated != null) {
+            return new HashSet<>(loader.guestImageModules.keySet());
+        }
+        return layer.modules().stream().map(Module::getName).collect(Collectors.toSet());
+    }
+
     private List<ModuleLayer> synthesizeRuntimeModuleLayers(AfterAnalysisAccessImpl accessImpl, List<ModuleLayer> hostedModuleLayers, Collection<Module> reachableNamedModules,
                     Collection<Module> reachableSyntheticModules, Collection<String> rootModuleNames) {
         /*
@@ -686,14 +692,7 @@ public class ModuleLayerFeature implements InternalFeature {
 
             boolean isBootModuleLayer = hostedModuleLayer == ModuleLayer.boot();
 
-            Set<String> moduleNames = hostedModuleLayer
-                            .modules()
-                            .stream()
-                            .map(Module::getName)
-                            .collect(Collectors.toSet());
-            if (isolated != null) {
-                accessImpl.imageClassLoader.guestModules.findAll().forEach(ref -> moduleNames.add(ref.descriptor().name()));
-            }
+            Set<String> moduleNames = candidateModuleNames(hostedModuleLayer, accessImpl.imageClassLoader);
             moduleNames.retainAll(allReachableAndRequiredModuleNames);
             if (isBootModuleLayer) {
                 moduleNames.addAll(rootModuleNames);
@@ -1170,6 +1169,22 @@ public class ModuleLayerFeature implements InternalFeature {
                 loadedModuleClassURIField = ReflectionUtil.lookupField(loadedModuleClass, "uri");
                 builtinClassLoaderNameToModuleField = ReflectionUtil.lookupField(BuiltinClassLoader.class, "nameToModule");
                 builtinClassLoaderPackageToModuleField = ReflectionUtil.lookupField(BuiltinClassLoader.class, "packageToModule");
+
+                if (NativeImageGenerator.BuilderFeature.enabled()) {
+                    // The executable repeats these lookups for its own layer. Register the exact
+                    // bootstrap members, including the Module fields hidden by JDK reflection filters.
+                    RuntimeReflection.register(classGetDeclaredFields0Method, namedModuleConstructor, unnamedModuleConstructor, moduleFindModuleMethod,
+                                    systemModuleFindersAllSystemModulesMethod, systemModuleFindersOfMethod, systemModuleFindersSystemModulesMethod,
+                                    moduleBootstrapLimitFinderMethod, defaultRootsComputeMethod, classLoadersBootLoaderMethod, moduleLayerConstructor, loadedModuleConstructor);
+                    RuntimeReflection.register(everyoneModuleField, allUnnamedModuleField, moduleDescriptorField, moduleLayerField, moduleLoaderField,
+                                    moduleReadsField, moduleOpenPackagesField, moduleExportedPackagesField, moduleLayerNameToModuleField, moduleLayerParentsField,
+                                    moduleLayerServicesCatalogField, moduleLayerModulesField, moduleReferenceLocationField, moduleReferenceImplLocationField,
+                                    jarModuleReaderJfField, jarModuleReaderUriField, moduleReference1ValFileStringField, moduleReference1ValUriField,
+                                    loadedModuleClassCodeSourceURLField, loadedModuleClassURIField, builtinClassLoaderNameToModuleField, builtinClassLoaderPackageToModuleField);
+                    if (moduleEnableNativeAccessField != null) {
+                        RuntimeReflection.register(moduleEnableNativeAccessField);
+                    }
+                }
             } catch (ReflectiveOperationException | NoSuchElementException ex) {
                 throw VMError.shouldNotReachHere("Failed to retrieve fields of the Module/ModuleLayer class.", ex);
             }
@@ -1251,13 +1266,14 @@ public class ModuleLayerFeature implements InternalFeature {
             }
         }
 
-        /** Guest-only application modules have a builder descriptor but no live builder module. */
+        /** Use prototypes for guest path modules and system modules absent from the builder. */
         private Optional<Module> findImageModule(String name) {
-            if (isolated != null && imageClassLoader.guestModules.find(name).isPresent()) {
+            Optional<Module> hosted = imageClassLoader.findModule(name);
+            if (isolated != null && imageClassLoader.guestImageModules.containsKey(name) && (hosted.isEmpty() || imageClassLoader.guestModules.find(name).isPresent())) {
                 ClassLoader loader = getClassLoaderForModuleInModuleLayer(ModuleLayer.boot(), name);
                 return Optional.ofNullable(getRuntimeModuleForHostedModule(loader, name, true));
             }
-            return imageClassLoader.findModule(name);
+            return hosted;
         }
 
         private Module moduleForGuestType(ResolvedJavaType type) {
