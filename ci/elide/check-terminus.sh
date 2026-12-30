@@ -30,11 +30,28 @@ import org.graalvm.nativeimage.RuntimeOptions;
 public class Guest {
     private static final String BUILD_VM = System.getProperty("java.vm.name");
 
+    private static final byte[][] LIVE = new byte[256][];
+
+    private static void checkHeap() {
+        // Store new references in initially null image-heap slots. Keep them alive across collections.
+        for (int i = 0; i < 32768; i++) {
+            int slot = i % LIVE.length;
+            if (i >= LIVE.length && LIVE[slot][0] != (byte) ((i - LIVE.length) / LIVE.length)) {
+                throw new AssertionError("Lost reference in slot " + slot);
+            }
+            byte[] bytes = new byte[16384];
+            bytes[0] = (byte) (i / LIVE.length);
+            LIVE[slot] = bytes;
+        }
+    }
+
     public static void main(String[] args) {
         if (!BUILD_VM.contains("Espresso")) {
             throw new AssertionError("Unexpected build VM " + BUILD_VM);
         }
-        if (args.length != 0) {
+        if (args.length == 1 && args[0].equals("shenandoah")) {
+            checkHeap();
+        } else if (args.length != 0) {
             long reservation = RuntimeOptions.get("ReservedAddressSpaceSize");
             if (reservation != Long.parseLong(args[0])) {
                 throw new AssertionError("Unexpected address space reservation " + reservation);
@@ -69,6 +86,14 @@ fi
 
 build
 ./guest
+# The generational write barrier must skip off-heap thread-local slots.
+build --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
+timeout 180 ./guest -Xmx128m -XX:ParallelGCThreads=4 shenandoah
+build --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=adaptive-svm \
+    -H:+ShenandoahImageHeapSlotMap -H:-UnlockExperimentalVMOptions
+timeout 180 ./guest -Xmx128m -XX:-UsePerfData -XX:+ShenandoahVerify -XX:+PrintGC \
+    -XX:ParallelGCThreads=4 -XX:+ShenandoahImageHeapPageFilter shenandoah 2>&1 | tee gc.log
+grep -Fq 'Verified embedded image slots' gc.log
 build --libc=cosmo
 rm -f guest.com.dbg
 TMPDIR="$work" timeout 60 "$tools/ape-x86_64.elf" ./guest.com -Xmx128m 1073741824
