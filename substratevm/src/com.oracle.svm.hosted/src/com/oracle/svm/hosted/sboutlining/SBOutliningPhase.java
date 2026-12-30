@@ -38,6 +38,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.sboutlining.concat.SubstrateSBConcatHelper;
+import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.hosted.sboutlining.SBOutliningAnalysis.SBAllocation;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -770,10 +771,10 @@ public class SBOutliningPhase extends BasePhase<CoreProviders> {
                         stringBufferType = metaAccessProvider.lookupJavaType(StringBuffer.class);
                         charSequenceType = metaAccessProvider.lookupJavaType(CharSequence.class);
 
-                        stringValueOfMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, String.class, "valueOf", Object.class);
-                        initialCapacityForMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, SubstrateSBConcatHelper.CapacityCalculator.class, "initialCapacityFor", String.class);
-                        validateCapacityMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, SubstrateSBConcatHelper.class, "validateCapacity", int.class);
-                        ensureNonNullMethod = OutlinedSBMethodSupport.lookupTarget(metaAccessProvider, Objects.class, "requireNonNull", Object.class);
+                        stringValueOfMethod = HostedGraphKit.findMethod(metaAccessProvider, String.class, "valueOf", Object.class);
+                        initialCapacityForMethod = HostedGraphKit.findMethod(metaAccessProvider, SubstrateSBConcatHelper.CapacityCalculator.class, "initialCapacityFor", String.class);
+                        validateCapacityMethod = HostedGraphKit.findMethod(metaAccessProvider, SubstrateSBConcatHelper.class, "validateCapacity", int.class);
+                        ensureNonNullMethod = HostedGraphKit.findMethod(metaAccessProvider, Objects.class, "requireNonNull", Object.class);
 
                         boxedTypes = EconomicMap.create(Equivalence.DEFAULT, JavaKind.values().length - 2);
                         for (JavaKind kind : JavaKind.values()) {

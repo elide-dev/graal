@@ -73,6 +73,17 @@ public class HostedGraphKit extends SubstrateGraphKit {
         return (AnalysisMetaAccess) super.getMetaAccess();
     }
 
+    @Override
+    public AnalysisMethod findMethod(Class<?> declaringClass, String name, Class<?>... parameterTypes) {
+        return findMethod(getMetaAccess(), declaringClass, name, parameterTypes);
+    }
+
+    /** Resolve the original guest method before applying substitutions in the analysis universe. */
+    public static AnalysisMethod findMethod(AnalysisMetaAccess metaAccess, Class<?> declaringClass, String name, Class<?>... parameterTypes) {
+        var original = JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess.getWrapped(), declaringClass, name, parameterTypes);
+        return metaAccess.getUniverse().lookup(original);
+    }
+
     public void emitEnsureInitializedCall(ResolvedJavaType type) {
         boolean requiresInitializationForTypeReached = ClassInitializationSupport.singleton().requiresInitializationNodeForTypeReached(type);
         if (requiresInitializationForTypeReached ||
