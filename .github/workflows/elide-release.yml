@@ -559,7 +559,12 @@ jobs:
           COSMO_STATIC_JDK_LIBS: ${{ matrix.platform == 'linux-amd64' && format('{0}/cosmo-static-libs', env.WS) || '' }}
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
           DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }},${{ env.LLVM_BACKEND_COMPONENTS }}
-        run: ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
+        run: |
+          if [[ "${PLATFORM}" == linux-amd64 ]]; then
+            export DIST_IMPORTS="${DIST_IMPORTS},/espresso-compiler-stub"
+            export DIST_COMPONENTS="${DIST_COMPONENTS},esvm"
+          fi
+          ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
       - name: Build GraalVM (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -601,6 +606,14 @@ jobs:
           "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
           "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
           ls -la "${WS}/out/dist"
+      - name: Verify adaptive Shenandoah, mimalloc and virtual threads (linux-amd64)
+        if: matrix.platform == 'linux-amd64'
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          ./graal/ci/elide/check-shenandoah-adaptive.sh "${home}" "${WS}/smoke/adaptive"
+      - name: Check the isolated Native Image builder in the CE archive (linux-amd64)
+        if: matrix.platform == 'linux-amd64'
+        run: ./graal/ci/elide/check-terminus.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"
       - name: Check Native Image --libc=cosmo in the CE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64'
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"
