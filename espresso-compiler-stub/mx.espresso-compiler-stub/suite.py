@@ -148,7 +148,7 @@ suite = {
                 "builder/espresso/": [
                     "dependency:espresso:ESPRESSO",
                     "dependency:espresso:ESPRESSO_JVMCI",
-                    "dependency:espresso:ESPRESSO_LIBS_RESOURCES",
+                    "extracted-dependency:espresso:ESPRESSO_GRAALVM_SUPPORT",
                     "dependency:ESPRESSO_GRAAL",
                     "dependency:ESPRESSO_VMACCESS",
                     "dependency:espresso-shared:ESPRESSO_SHARED",

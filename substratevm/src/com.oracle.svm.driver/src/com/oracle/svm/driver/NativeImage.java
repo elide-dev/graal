@@ -2038,6 +2038,9 @@ public class NativeImage {
     private void addEspressoBuilderModules() {
         Path espresso = config.rootDir.resolve("lib/svm/builder/espresso");
         if (Files.isDirectory(espresso)) {
+            // During image generation Truffle consults the image's resource cache, which
+            // does not contain the builder's Espresso libraries. Use its private home.
+            imageBuilderJavaArgs.add("-Dorg.graalvm.language.java.home=" + espresso);
             // Full distributions can already provide Polyglot and Truffle in the JDK or on
             // the builder module path. Keep those modules and add only missing dependencies.
             Set<String> available = getBuiltInModules();
