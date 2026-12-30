@@ -1411,7 +1411,7 @@ public final class NativeImageClassLoaderSupport {
             }
         }
 
-        private static final String SERVICE_PREFIX = "META-INF/services/";
+        private static final String SERVICE_PREFIX = ServiceLoaderFeature.SERVICE_PREFIX;
         private static final String SERVICE_PREFIX_VARIANT = File.separatorChar == '/' ? null : SERVICE_PREFIX.replace('/', File.separatorChar);
 
         private void registerClassPathServiceProviders(String fileName, Path serviceRegistrationFile) {
@@ -1428,8 +1428,7 @@ public final class NativeImageClassLoaderSupport {
                 List<String> providerNames = new ArrayList<>();
                 try (Stream<String> serviceConfig = Files.lines(serviceRegistrationFile)) {
                     serviceConfig.forEach(ln -> {
-                        int ci = ln.indexOf('#');
-                        String providerName = (ci >= 0 ? ln.substring(0, ci) : ln).trim();
+                        String providerName = ServiceLoaderFeature.providerName(ln);
                         if (!providerName.isEmpty()) {
                             providerNames.add(providerName);
                         }

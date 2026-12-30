@@ -543,8 +543,10 @@ public class ResourcesFeature implements InternalFeature {
                     String content = ResourcesUtils.getDirectoryContent(fromJar ? url.toString() : Paths.get(url.toURI()).toString(), fromJar);
                     Resources.currentLayer().registerDirectoryResource(dynamicAccessMetadata, owner, module, resourcePath, content, fromJar, source);
                 } else {
-                    InputStream is = url.openStream();
-                    registerResource(dynamicAccessMetadata, owner, module, resourcePath, fromJar, is, source);
+                    try (InputStream input = url.openStream()) {
+                        InputStream filtered = ServiceLoaderFeature.filterServiceResource(resourcePath, input);
+                        Resources.currentLayer().registerResource(dynamicAccessMetadata, owner, module, resourcePath, filtered, fromJar, source);
+                    }
                 }
 
                 EmbeddedResourcesInfo.singleton().declareResourceAsRegistered(owner, module, resourcePath, source, origin);

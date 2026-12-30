@@ -24,6 +24,9 @@
  */
 package com.oracle.svm.hosted;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
@@ -100,6 +103,37 @@ public class ServiceLoaderFeature implements InternalFeature {
         public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ServiceLoaderFeatureExcludeServiceProviders = new HostedOptionKey<>(
                         AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
 
+    }
+
+    static final String SERVICE_PREFIX = "META-INF/services/";
+
+    static String providerName(String line) {
+        int comment = line.indexOf('#');
+        return (comment >= 0 ? line.substring(0, comment) : line).trim();
+    }
+
+    /**
+     * A resource glob can embed an original service file alongside the one synthesized for
+     * reachable providers. Apply explicit exclusions to both, independently of registration order.
+     * Preserve the original bytes of unrelated descriptors and ordinary resources.
+     */
+    static InputStream filterServiceResource(String path, InputStream input) throws IOException {
+        if (!path.startsWith(SERVICE_PREFIX) || path.indexOf('/', SERVICE_PREFIX.length()) >= 0 || !Options.UseServiceLoaderFeature.getValue()) {
+            return input;
+        }
+        if (Options.ServiceLoaderFeatureExcludeServices.getValue().values().contains(path.substring(SERVICE_PREFIX.length()))) {
+            return InputStream.nullInputStream();
+        }
+        var excluded = Options.ServiceLoaderFeatureExcludeServiceProviders.getValue().values();
+        if (excluded.isEmpty()) {
+            return input;
+        }
+        byte[] data = input.readAllBytes();
+        String text = new String(data, StandardCharsets.UTF_8);
+        if (text.lines().anyMatch(line -> excluded.contains(providerName(line)))) {
+            data = text.lines().filter(line -> !excluded.contains(providerName(line))).collect(Collectors.joining("\n")).getBytes(StandardCharsets.UTF_8);
+        }
+        return new ByteArrayInputStream(data);
     }
 
     private static final Set<String> SKIPPED_SERVICES = Stream.of(
@@ -288,7 +322,7 @@ public class ServiceLoaderFeature implements InternalFeature {
             if (serviceProviderName.equals(java.security.Provider.class.getName()) && FutureDefaultsOptions.securityProvidersInitializedAtRunTime()) {
                 LayeredSecurityProvidersSupport.currentLayer().registerServiceProviders(registeredProviders);
             }
-            String serviceResourceLocation = "META-INF/services/" + serviceProviderName;
+            String serviceResourceLocation = SERVICE_PREFIX + serviceProviderName;
             byte[] serviceFileData = String.join("\n", registeredProviders).getBytes(StandardCharsets.UTF_8);
             RuntimeResourceAccess.addResource(module, serviceResourceLocation, serviceFileData);
         }
