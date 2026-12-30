@@ -37,7 +37,6 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
-import com.oracle.svm.core.code.RuntimeCodeInstallation;
 import com.oracle.svm.core.heap.RuntimeCodeCacheCleaner;
 import com.oracle.svm.guest.staging.core.heap.RuntimeCodeInfoGCSupport;
 
@@ -47,8 +46,8 @@ public class ShenandoahRuntimeCodeInfoGCSupport extends RuntimeCodeInfoGCSupport
     public final CEntryPointLiteral<CFunctionPointer> funcCleanCodeCache;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public ShenandoahRuntimeCodeInfoGCSupport() {
-        funcCleanCodeCache = RuntimeCodeInstallation.isEnabled() ? CEntryPointLiteral.create(ShenandoahRuntimeCodeInfoGCSupport.class, "cleanCodeCache", PointerBase.class, IsolateThread.class) : null;
+    public ShenandoahRuntimeCodeInfoGCSupport(boolean runtimeCodeInstallation) {
+        funcCleanCodeCache = runtimeCodeInstallation ? CEntryPointLiteral.create(ShenandoahRuntimeCodeInfoGCSupport.class, "cleanCodeCache", PointerBase.class, IsolateThread.class) : null;
     }
 
     @Override

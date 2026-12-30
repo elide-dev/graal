@@ -53,6 +53,12 @@ public class VMThreadLocalTable {
         this.entries = entries;
     }
 
+    /** Both kinds of compiler identities denote slots in an off-heap IsolateThread. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static boolean isThreadLocalLocation(LocationIdentity location) {
+        return location instanceof FastThreadLocal.FastThreadLocalLocationIdentity || location instanceof LocalIdentity;
+    }
+
     public static int getOffset(FastThreadLocal threadLocal) {
         for (Entry entry : entries()) {
             if (threadLocal.getLocationIdentity().equals(entry.locationIdentity)) {

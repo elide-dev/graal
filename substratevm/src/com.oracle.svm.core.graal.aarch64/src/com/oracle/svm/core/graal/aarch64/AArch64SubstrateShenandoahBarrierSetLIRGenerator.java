@@ -162,9 +162,9 @@ public class AArch64SubstrateShenandoahBarrierSetLIRGenerator implements Shenand
          * return null for an unreachable (unmarked) referent during the concurrent weak-roots phase.
          */
         SubstrateForeignCallDescriptor descriptor = switch (strength) {
-            case STRONG -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER;
-            case WEAK -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_WEAK;
-            case PHANTOM -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_PHANTOM;
+            case STRONG -> ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER;
+            case WEAK -> ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_WEAK;
+            case PHANTOM -> ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_PHANTOM;
         };
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(descriptor);
         Variable result = tool.newVariable(obj.getValueKind());
@@ -187,7 +187,7 @@ public class AArch64SubstrateShenandoahBarrierSetLIRGenerator implements Shenand
         boolean valuePassed = !Value.ILLEGAL.equals(expectedObject);
         boolean useNarrow = narrow && !valuePassed;
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(
-                        useNarrow ? ShenandoahBarrierSupport.PRE_WRITE_BARRIER_NARROW : ShenandoahBarrierSupport.PRE_WRITE_BARRIER_WIDE);
+                        useNarrow ? ShenandoahBarrierSupport.ForeignCalls.PRE_WRITE_BARRIER_NARROW : ShenandoahBarrierSupport.ForeignCalls.PRE_WRITE_BARRIER_WIDE);
         AArch64AddressValue addr = asAddress(tool, address);
         AllocatableValue tmp = tool.newVariable(LIRKind.value(AArch64Kind.QWORD));
         AllocatableValue preval = tool.newVariable(LIRKind.value(AArch64Kind.QWORD));
@@ -247,7 +247,7 @@ public class AArch64SubstrateShenandoahBarrierSetLIRGenerator implements Shenand
      * See {@link AArch64SubstrateShenandoahCASHealOp}.
      */
     private static void emitLocationHeal(LIRGeneratorTool tool, AllocatableValue address, boolean wordSized) {
-        ForeignCallLinkage healLinkage = tool.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_HEAL);
+        ForeignCallLinkage healLinkage = tool.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_HEAL);
         CompressEncoding oopEncoding = ImageSingletons.lookup(CompressEncoding.class);
         AllocatableValue tmp = tool.newVariable(LIRKind.value(AArch64Kind.QWORD));
         AllocatableValue tmp2 = tool.newVariable(LIRKind.value(AArch64Kind.QWORD));

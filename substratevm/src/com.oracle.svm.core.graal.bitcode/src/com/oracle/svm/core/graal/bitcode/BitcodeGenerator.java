@@ -230,9 +230,9 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
         @Override
         public Value emitLoadReferenceBarrier(LIRGeneratorTool tool, Value obj, Value address, ShenandoahLoadRefBarrierNode.ReferenceStrength strength, boolean narrow, boolean notNull) {
             var descriptor = switch (strength) {
-                case STRONG -> ShenandoahBitcodeBarrierSupport.STRONG;
-                case WEAK -> ShenandoahBitcodeBarrierSupport.WEAK;
-                case PHANTOM -> ShenandoahBitcodeBarrierSupport.PHANTOM;
+                case STRONG -> ShenandoahBitcodeBarrierSupport.ForeignCalls.STRONG;
+                case WEAK -> ShenandoahBitcodeBarrierSupport.ForeignCalls.WEAK;
+                case PHANTOM -> ShenandoahBitcodeBarrierSupport.ForeignCalls.PHANTOM;
             };
             LLVMValueRef input = getVal(obj);
             Value uncompressed = new LLVMVariable(buildReferenceValue(input, builder.objectType(false), notNull));
@@ -243,23 +243,23 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
         @Override
         public void emitPreWriteBarrier(LIRGeneratorTool tool, Value address, AllocatableValue expectedObject, boolean narrow, boolean nonNull) {
             if (Value.ILLEGAL.equals(expectedObject)) {
-                barrier(narrow ? ShenandoahBitcodeBarrierSupport.PRE_NARROW : ShenandoahBitcodeBarrierSupport.PRE_WIDE, word(address));
+                barrier(narrow ? ShenandoahBitcodeBarrierSupport.ForeignCalls.PRE_NARROW : ShenandoahBitcodeBarrierSupport.ForeignCalls.PRE_WIDE, word(address));
             } else {
                 // CAS and referent reads must enqueue the supplied value, never a racy reload.
                 LLVMValueRef previous = buildReferenceValue(getVal(expectedObject), builder.objectType(false), nonNull);
-                barrier(ShenandoahBitcodeBarrierSupport.PRE_VALUE, new LLVMVariable(builder.buildPtrToInt(previous)));
+                barrier(ShenandoahBitcodeBarrierSupport.ForeignCalls.PRE_VALUE, new LLVMVariable(builder.buildPtrToInt(previous)));
             }
         }
 
         @Override
         public void emitCardBarrier(LIRGeneratorTool tool, Value address) {
-            barrier(ShenandoahBitcodeBarrierSupport.CARD, word(address));
+            barrier(ShenandoahBitcodeBarrierSupport.ForeignCalls.CARD, word(address));
         }
     }
 
     private void healBeforeCAS(Value address, BarrierType barrierType) {
         if (SubstrateOptions.useShenandoahGC() && barrierType != BarrierType.NONE) {
-            barrier(ShenandoahBitcodeBarrierSupport.HEAL, word(address));
+            barrier(ShenandoahBitcodeBarrierSupport.ForeignCalls.HEAL, word(address));
         }
     }
 
@@ -875,7 +875,8 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
         LLVMTypeRef rightType = typeOf(right);
         LLVMValueRef comparedLeft = left;
         LLVMValueRef comparedRight = right;
-        if (BitcodeIRBuilder.isObjectType(leftType) && BitcodeIRBuilder.isObjectType(rightType) && (BitcodeIRBuilder.isCompressedPointerType(leftType) || BitcodeIRBuilder.isCompressedPointerType(rightType))) {
+        if (BitcodeIRBuilder.isObjectType(leftType) && BitcodeIRBuilder.isObjectType(rightType) && (BitcodeIRBuilder.isCompressedPointerType(leftType) || BitcodeIRBuilder.isCompressedPointerType(
+                        rightType))) {
             LLVMValueRef heapBase = buildInlineGetRegister(ReservedRegisters.singleton().getHeapBaseRegister().name);
             comparedLeft = uncompressIfCompressed(left, leftType, heapBase);
             comparedRight = uncompressIfCompressed(right, rightType, heapBase);
@@ -1216,7 +1217,8 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
 
     LLVMValueRef buildReferenceValue(LLVMValueRef value, LLVMTypeRef targetType, boolean nonNull) {
         LLVMTypeRef valueType = typeOf(value);
-        if (BitcodeIRBuilder.isObjectType(valueType) && BitcodeIRBuilder.isObjectType(targetType) && BitcodeIRBuilder.isCompressedPointerType(valueType) != BitcodeIRBuilder.isCompressedPointerType(targetType)) {
+        if (BitcodeIRBuilder.isObjectType(valueType) && BitcodeIRBuilder.isObjectType(targetType) && BitcodeIRBuilder.isCompressedPointerType(valueType) != BitcodeIRBuilder.isCompressedPointerType(
+                        targetType)) {
             LLVMValueRef heapBase = buildInlineGetRegister(ReservedRegisters.singleton().getHeapBaseRegister().name);
             return BitcodeIRBuilder.isCompressedPointerType(targetType) ? builder.buildCompress(value, heapBase, nonNull, ReferenceAccess.singleton().getCompressionShift())
                             : builder.buildUncompress(value, heapBase, nonNull, ReferenceAccess.singleton().getCompressionShift());
@@ -2301,8 +2303,9 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
             LLVMValueRef load;
             if (isReferenceKind(kind)) {
                 LLVMValueRef loadedBits = buildLoad(address, getMemoryAccessType(kind), getMemoryAccessSize(kind));
-                LLVMValueRef loadedReference = builder.buildIntToPtr(buildIntegerResize(loadedBits, BitcodeIRBuilder.integerTypeWidth(builder.wordType())), builder.objectType(isCompressedReferenceMemory(
-                                kind)));
+                LLVMValueRef loadedReference = builder.buildIntToPtr(buildIntegerResize(loadedBits, BitcodeIRBuilder.integerTypeWidth(builder.wordType())), builder.objectType(
+                                isCompressedReferenceMemory(
+                                                kind)));
                 load = buildReferenceValue(loadedReference, getType(kind), false);
             } else {
                 load = buildLoad(address, getType(kind), getMemoryAccessSize(kind));

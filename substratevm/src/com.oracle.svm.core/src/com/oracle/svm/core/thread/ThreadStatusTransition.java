@@ -130,7 +130,7 @@ public class ThreadStatusTransition {
         int newStatus = StatusSupport.STATUS_IN_VM;
         boolean needSlowPath = !StatusSupport.compareAndSetNativeToNewStatus(newStatus);
         if (probability(VERY_SLOW_PATH_PROBABILITY, needSlowPath)) {
-            call(ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS, newStatus, false);
+            call(transitionFromNativeDescriptor(), newStatus, false);
         }
     }
 
