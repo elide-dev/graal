@@ -144,8 +144,7 @@ final class GuestHubAccess {
         }
 
         private JavaConstant createSlot(HostedMethod method) {
-            MethodRef ref = useOffsets ? MethodRefSupport.createMethodOffset(method) : MethodRefSupport.createMethodPointer(method);
-            return MethodRefSupport.asGuestReference(ref);
+            return MethodRefSupport.createGuestMethodRef(method, useOffsets);
         }
     }
 }
