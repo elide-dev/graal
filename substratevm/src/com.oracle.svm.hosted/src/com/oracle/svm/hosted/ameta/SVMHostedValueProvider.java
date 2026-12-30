@@ -198,7 +198,7 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
     @Override
     public JavaConstant forObjectReplacerResult(Object object) {
         AnalysisError.guarantee(!(object instanceof ImageHeapConstant), "Unexpected ImageHeapConstant %s", object);
-        if (object instanceof WordBase && !(object instanceof RelocatedPointer) && !(object instanceof MethodOffset)) {
+        if (!ImageInfo.inImageRuntimeCode() && object instanceof WordBase && !(object instanceof RelocatedPointer) && !(object instanceof MethodOffset)) {
             return super.forObjectReplacerResult(object);
         }
         return forObject(object);
@@ -250,7 +250,7 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
      * </ul>
      */
     private Optional<JavaConstant> interceptWordType(Object object) {
-        if (object instanceof WordBase word) {
+        if (!ImageInfo.inImageRuntimeCode() && object instanceof WordBase word) {
             if (object instanceof RelocatedPointer || object instanceof MethodOffset) {
                 return Optional.of(new PatchedWordConstant(word, metaAccess.lookupJavaType(object.getClass())));
             }

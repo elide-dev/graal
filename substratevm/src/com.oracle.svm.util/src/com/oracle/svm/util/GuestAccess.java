@@ -109,6 +109,7 @@ public final class GuestAccess implements VMAccess {
     private static volatile String providersInit;
 
     private GuestAccess(VMAccess delegate) {
+        GraalError.guarantee(!ImageInfo.inImageRuntimeCode() || delegate.isFullyIsolated(), "Native builder requires an isolated guest");
         this.delegate = delegate;
         Providers providers = delegate.getProviders();
         this.metaAccess = providers.getMetaAccess();
@@ -137,7 +138,7 @@ public final class GuestAccess implements VMAccess {
 
     @Override
     public boolean isFullyIsolated() {
-        return delegate.isFullyIsolated();
+        return ImageInfo.inImageRuntimeCode() || delegate.isFullyIsolated();
     }
 
     /// Prefix of system properties used to configure guest access.

@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.thread;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platforms;
@@ -93,7 +94,11 @@ public class VMThreadFeature implements InternalFeature {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             var collector = ImageLayerBuildingSupport.buildingImageLayer() ? new LayeredVMThreadLocalCollector() : new VMThreadLocalCollector();
             ImageSingletons.add(VMThreadLocalCollector.class, collector);
-            ImageSingletons.add(VMThreadLocalSupport.class, new VMThreadLocalSupport());
+            // In a native builder only the guest owns the application thread layout. A write to
+            // the runner instance would prevent folding its thread size in the signal handler.
+            if (!ImageInfo.inImageRuntimeCode()) {
+                ImageSingletons.add(VMThreadLocalSupport.class, new VMThreadLocalSupport());
+            }
             GuestImageSingletonSupport.installRuntimeInstance(VMThreadLocalSupport.class, VMThreadLocalSupport.class);
             if (GuestAccess.get().isFullyIsolated()) {
                 var table = GuestAccess.get().lookupType(VMThreadLocalTable.class);
@@ -351,7 +356,9 @@ public class VMThreadFeature implements InternalFeature {
             encoder.add(referenceMap);
             byte[] encoding = encoder.encodeAllToByteArray();
             long mapIndex = encoder.lookupEncoding(referenceMap);
-            ImageSingletons.lookup(VMThreadLocalSupport.class).installLayout(encoding, mapIndex, nextOffset);
+            if (!ImageInfo.inImageRuntimeCode()) {
+                ImageSingletons.lookup(VMThreadLocalSupport.class).installLayout(encoding, mapIndex, nextOffset);
+            }
             GuestAccess guest = GuestAccess.get();
             if (guest.isFullyIsolated()) {
                 var support = guest.lookupType(VMThreadLocalSupport.class);

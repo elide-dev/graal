@@ -571,7 +571,9 @@ public final class MetadataTracer {
             if (!isFirstIsolate) {
                 return;
             }
-            VMError.guarantee(Options.MetadataTracingSupport.getValue());
+            if (!Options.MetadataTracingSupport.getValue()) {
+                throw VMError.shouldNotReachHere("Tracing hook installed without metadata tracing support");
+            }
             if (Options.TraceMetadata.hasBeenSet()) {
                 initializeSingleton(Options.TraceMetadata.getValue());
             }
@@ -583,7 +585,9 @@ public final class MetadataTracer {
             if (!isFirstIsolate) {
                 return;
             }
-            VMError.guarantee(Options.MetadataTracingSupport.getValue());
+            if (!Options.MetadataTracingSupport.getValue()) {
+                throw VMError.shouldNotReachHere("Tracing hook installed without metadata tracing support");
+            }
             if (Options.TraceMetadata.hasBeenSet()) {
                 shutdownSingleton();
             }

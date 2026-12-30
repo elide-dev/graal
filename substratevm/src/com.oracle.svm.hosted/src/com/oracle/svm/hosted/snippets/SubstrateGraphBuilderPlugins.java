@@ -49,7 +49,6 @@ import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.RuntimeSerialization;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
-import org.graalvm.word.WordFactory;
 
 import com.oracle.graal.pointsto.AbstractAnalysisEngine;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
@@ -1352,13 +1351,12 @@ public class SubstrateGraphBuilderPlugins {
         LayeredImageSingletonSupport layeredSingletonSupport = LayeredImageSingletonSupport.singleton();
 
         // Keep layer-specific lookups in the builder. The single-image guest owns its registry.
-        boolean guestRegistry = !imageLayer && GuestAccess.get().isFullyIsolated();
         Registration r = new Registration(plugins, ImageSingletons.class);
         r.register(new RequiredInvocationPlugin("contains", Class.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode classNode) {
                 ResolvedJavaType keyType = singletonKey(b, targetMethod, classNode);
-                if (guestRegistry) {
+                if (!ImageLayerBuildingSupport.buildingImageLayer() && GuestAccess.get().isFullyIsolated()) {
                     b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(GuestImageSingletonSupport.contains(keyType)));
                     return true;
                 }
@@ -1401,7 +1399,7 @@ public class SubstrateGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode classNode) {
                 ResolvedJavaType keyType = singletonKey(b, targetMethod, classNode);
-                if (guestRegistry) {
+                if (!ImageLayerBuildingSupport.buildingImageLayer() && GuestAccess.get().isFullyIsolated()) {
                     JavaConstant singleton = GuestImageSingletonSupport.lookupForRuntime(keyType);
                     if (b.getMetaAccess() instanceof UniverseMetaAccess metaAccess) {
                         singleton = metaAccess.getUniverse().lookup(singleton);
@@ -1488,8 +1486,8 @@ public class SubstrateGraphBuilderPlugins {
         r.register(new RequiredInvocationPlugin("unsigned", Class.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode classNode) {
-                UnsignedWord result = WordFactory.unsigned(sizeOf(b, targetMethod, 0, classNode));
-                b.addPush(JavaKind.Object, ConstantNode.forConstant(b.getSnippetReflection().forObject(result), b.getMetaAccess()));
+                long result = Integer.toUnsignedLong(sizeOf(b, targetMethod, 0, classNode));
+                b.addPush(JavaKind.Object, ConstantNode.forIntegerKind(SubstrateTarget.getWordKind(), result));
                 return true;
             }
         });
