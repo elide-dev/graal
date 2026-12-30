@@ -670,8 +670,7 @@ public class NativeImageGenerator {
 
     protected static void setSystemPropertiesForImageEarly() {
         VMError.guarantee(inBuildtimeContext(), "Expected the application VM to be in image build-time code");
-        VMError.guarantee(NativeImageSupport.inBuildtimeCode() == ImageInfo.inImageBuildtimeCode(),
-                        "ImageInfo.inImageBuildtimeCode() and NativeImageSupport.inBuildtimeCode() are not in sync");
+        VMError.guarantee(NativeImageSupport.inBuildtimeCode(), "Expected the compiler to be in image build-time code");
     }
 
     private static void setSystemPropertiesForImageLate(NativeImageKind imageKind) {
@@ -2279,6 +2278,17 @@ public class NativeImageGenerator {
                     }
                 }
             }
+            // Graal's BoxingSnippets and WriteBarrierSnippets use reflection to identify
+            // these fields before resolving their location identities through meta access.
+            for (JavaKind kind : List.of(JavaKind.Byte, JavaKind.Short, JavaKind.Char, JavaKind.Int, JavaKind.Long)) {
+                var boxed = GuestAccess.get().lookupType(kind.toBoxedJavaClass());
+                for (var nested : GuestClassQueries.classes(boxed, true)) {
+                    if (nested.toClassName().endsWith("Cache")) {
+                        JVMCIRuntimeReflection.register(GuestClassQueries.declaredField(nested, "cache"));
+                    }
+                }
+            }
+            JVMCIRuntimeReflection.register(GuestClassQueries.declaredField(GuestAccess.get().lookupType(Class.class), "componentType"));
             // Staging substitutions refer to builder-side transformers by name. Only the
             // concrete implementations with a no-argument constructor can be instantiated.
             var builderModule = JVMCIReflectionUtil.getModule(GuestAccess.get().lookupType(NativeImageGenerator.class));
