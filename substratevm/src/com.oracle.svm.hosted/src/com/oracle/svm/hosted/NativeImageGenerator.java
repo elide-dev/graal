@@ -178,6 +178,7 @@ import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.option.SharedLayerRuntimeOptionsValues;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.guest.staging.util.LayeredHostedImageHeapMapCollector;
 import com.oracle.svm.guest.staging.util.LayeredImageHeapMapStore;
 import com.oracle.svm.guest.staging.util.ObservableImageHeapMapProvider;
@@ -2271,6 +2272,9 @@ public class NativeImageGenerator {
                     for (var method : GuestAccess.get().lookupType(implementation).getDeclaredMethods(false)) {
                         if (GuestAnnotationAccess.isAnnotationPresent(method, GuestInvoked.class)) {
                             JVMCIRuntimeReflection.register(method);
+                        } else if (GuestAnnotationAccess.isAnnotationPresent(method, SubstrateForeignCallTarget.class)) {
+                            // CPU-specific stubs build descriptors by inspecting their target annotations.
+                            JVMCIRuntimeReflection.registerAsQueried(method);
                         }
                     }
                 }
