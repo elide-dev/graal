@@ -58,8 +58,8 @@ public class CounterSupport {
         return ImageSingletons.lookup(CounterSupport.class);
     }
 
-    public static RuntimeSupport.Hook teardownHook() {
-        return _ -> CounterSupport.singleton().logValues(Log.log());
+    public RuntimeSupport.Hook teardownHook() {
+        return _ -> logValues(Log.log());
     }
 
     /**

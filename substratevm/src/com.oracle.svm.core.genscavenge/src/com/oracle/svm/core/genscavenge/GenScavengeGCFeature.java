@@ -36,6 +36,7 @@ import com.oracle.svm.core.GCRelatedMXBeans;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.genscavenge.graal.BarrierSnippets;
@@ -188,7 +189,7 @@ class GenScavengeGCFeature implements InternalFeature {
 
             ImageSingletons.add(PinnedObjectSupport.class, new PinnedObjectSupportImpl());
             GuestImageSingletonSupport.installRuntimeInstance(PinnedObjectSupportImpl.class, PinnedObjectSupport.class);
-            if (ImageSingletons.contains(PerfManager.class)) {
+            if (VMInspectionOptions.hasJvmstatSupport() && ImageSingletons.contains(PerfManager.class)) {
                 ImageSingletons.lookup(PerfManager.class).register(createPerfData());
             }
 
