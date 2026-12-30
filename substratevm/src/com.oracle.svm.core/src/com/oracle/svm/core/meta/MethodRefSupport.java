@@ -93,6 +93,9 @@ public final class MethodRefSupport {
     }
 
     public static ResolvedJavaMethod getMethod(MethodRef methodRef) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            throw VMError.shouldNotReachHere("Cannot materialize a hosted method word in a native builder");
+        }
         return singleton().resolve(methodRef);
     }
 

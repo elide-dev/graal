@@ -29,10 +29,13 @@ import java.io.IOException;
 import java.util.BitSet;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageInfo;
+
 import com.oracle.objectfile.ObjectFile.RelocationKind;
 import com.oracle.svm.core.graal.code.PatchConsumerFactory.HostedPatchConsumerFactory;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
+import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.AdrpAddMacroInstruction;
@@ -109,7 +112,8 @@ final class RoteMethodPointers {
         public void relocate(Reference ref, RelocatableBuffer codeBuffer, int compStart) {
             // Match AMD64HostedPatcher's RIP-relative relocation for a method pointer.
             var constant = (SubstrateMethodPointerConstant) ((ConstantReference) ref).getConstant();
-            codeBuffer.addRelocationWithAddend(compStart + getPosition() + 3, RelocationKind.getPCRelative(4), -4, constant.getMethodRef());
+            Object target = ImageInfo.inImageRuntimeCode() ? new PatchedWordConstant.MethodAddress(constant.getMethod()) : constant.getMethodRef();
+            codeBuffer.addRelocationWithAddend(compStart + getPosition() + 3, RelocationKind.getPCRelative(4), -4, target);
         }
 
         @Override

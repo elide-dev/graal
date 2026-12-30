@@ -29,6 +29,7 @@ import java.util.function.Consumer;
 import com.oracle.svm.core.graal.code.CGlobalDataDirectReference;
 import com.oracle.svm.core.graal.code.CGlobalDataIndirectReference;
 import com.oracle.svm.hosted.code.HostedCGlobalDataIndirectReferencePatcher;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -37,13 +38,13 @@ import com.oracle.objectfile.ObjectFile.RelocationKind;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.PatchConsumerFactory;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.hosted.code.HostedImageHeapConstantPatch;
 import com.oracle.svm.hosted.code.HostedPatcher;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
 import com.oracle.svm.hosted.meta.HostedMethod;
+import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
@@ -163,7 +164,6 @@ class AMD64HostedPatcher extends CompilationResult.CodeAnnotation implements Hos
         } else if (ref instanceof ConstantReference constantReference) {
             VMConstant constant = constantReference.getConstant();
             if (constant instanceof SubstrateMethodPointerConstant methodPointerConstant) {
-                MethodPointer pointer = methodPointerConstant.getMethodRef();
                 HostedMethod hMethod = (HostedMethod) methodPointerConstant.getMethod();
                 VMError.guarantee(!hMethod.isCompiledInPriorLayer(), "Method %s was compiled in a prior layer", hMethod);
                 VMError.guarantee(hMethod.isCompiled(), "Method %s is not compiled although there is a method pointer constant created for it.", hMethod);
@@ -171,7 +171,8 @@ class AMD64HostedPatcher extends CompilationResult.CodeAnnotation implements Hos
                 RelocationKind kindPCRelative = RelocationKind.getPCRelative(annotation.operandSize);
                 // lea instruction using rip relative addressing, account for additional offset
                 long addend = -operandToNextInstruction();
-                codeBuffer.addRelocationWithAddend((int) siteOffset, kindPCRelative, addend, pointer);
+                Object target = ImageInfo.inImageRuntimeCode() ? new PatchedWordConstant.MethodAddress(hMethod) : methodPointerConstant.getMethodRef();
+                codeBuffer.addRelocationWithAddend((int) siteOffset, kindPCRelative, addend, target);
             } else {
                 RelocationKind kindDirect = RelocationKind.getDirect(annotation.operandSize);
                 codeBuffer.addRelocationWithoutAddend((int) siteOffset, kindDirect, constantReference);

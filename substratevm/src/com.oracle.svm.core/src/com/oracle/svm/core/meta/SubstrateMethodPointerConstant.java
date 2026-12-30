@@ -26,10 +26,12 @@ package com.oracle.svm.core.meta;
 
 import java.util.Objects;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -41,20 +43,38 @@ public final class SubstrateMethodPointerConstant implements SubstrateMethodRefC
      * actual runtime usage of this class.
      */
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private final MethodPointer pointer;
+    private final Object target;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateMethodPointerConstant(MethodPointer pointer) {
-        this.pointer = Objects.requireNonNull(pointer);
+        this.target = Objects.requireNonNull(pointer);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public SubstrateMethodPointerConstant(ResolvedJavaMethod method, boolean permitsRewriteToPLT) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            this.target = new Target(method, permitsRewriteToPLT);
+        } else {
+            this.target = MethodRefSupport.createMethodPointer(method, permitsRewriteToPLT);
+        }
     }
 
     @Override
     public MethodPointer getMethodRef() {
-        return pointer;
+        if (ImageInfo.inImageRuntimeCode()) {
+            throw VMError.shouldNotReachHere("Cannot materialize a symbolic method pointer as a hosted word");
+        }
+        return (MethodPointer) target;
     }
 
+    @Override
     public ResolvedJavaMethod getMethod() {
-        return MethodRefSupport.getMethod(pointer);
+        return ImageInfo.inImageRuntimeCode() ? ((Target) target).method() : MethodRefSupport.getMethod(getMethodRef());
+    }
+
+    @Override
+    public boolean permitsRewriteToPLT() {
+        return ImageInfo.inImageRuntimeCode() ? ((Target) target).permitsRewriteToPLT() : getMethodRef().permitsRewriteToPLT();
     }
 
     @Override
@@ -84,7 +104,7 @@ public final class SubstrateMethodPointerConstant implements SubstrateMethodRefC
         }
         return obj instanceof SubstrateMethodPointerConstant other &&
                         getMethod().equals(other.getMethod()) &&
-                        pointer.permitsRewriteToPLT() == other.pointer.permitsRewriteToPLT();
+                        permitsRewriteToPLT() == other.permitsRewriteToPLT();
     }
 
     @Override

@@ -24,8 +24,13 @@
  */
 package com.oracle.svm.core.meta;
 
-import com.oracle.svm.guest.staging.meta.MethodRef;
+import java.util.Objects;
 
+import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.shared.util.VMError;
+
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.VMConstant;
 
 /**
@@ -35,6 +40,18 @@ import jdk.vm.ci.meta.VMConstant;
  * them in type checks in the compiler backend.
  */
 public interface SubstrateMethodRefConstant extends VMConstant {
+
+    /** The native builder retains a symbolic target instead of a boxed word. */
+    record Target(ResolvedJavaMethod method, boolean permitsRewriteToPLT) {
+        public Target {
+            Objects.requireNonNull(method);
+            VMError.guarantee(MethodVariant.isOriginalMethod(method), "Only original method variants may be registered: %s", method);
+        }
+    }
+
+    ResolvedJavaMethod getMethod();
+
+    boolean permitsRewriteToPLT();
 
     MethodRef getMethodRef();
 

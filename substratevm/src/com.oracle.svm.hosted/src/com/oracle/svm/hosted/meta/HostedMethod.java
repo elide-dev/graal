@@ -35,6 +35,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
@@ -51,8 +52,8 @@ import com.oracle.svm.core.code.ImageCodeInfoProvider;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
 import com.oracle.svm.core.graal.code.StubCallingConventionUtil;
 import com.oracle.svm.core.graal.phases.SubstrateSafepointInsertionPhase;
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.hosted.DeoptStubGuestValue;
@@ -315,7 +316,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
     @Override
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public ImageCodeInfo getImageCodeInfo() {
-        throw intentionallyUnimplemented(); // ExcludeFromJacocoGeneratedReport
+        throw VMError.shouldNotReachHere("Hosted methods have no runtime image code info");
     }
 
     @Override
@@ -338,7 +339,14 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
     }
 
     @Override
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public int getImageCodeDeoptOffset() {
+        if (ImageInfo.inImageRuntimeCode()) {
+            // The native builder has no deoptimization variants. Looking up a variant in
+            // the hosted concurrent map is unsafe during uninterruptible stack walking.
+            VMError.guarantee(methodVariantsMap == null, "Unexpected native builder method variants");
+            return 0;
+        }
         int result = 0;
         HostedMethod deoptTarget = getMethodVariant(SubstrateCompilationDirectives.DEOPT_TARGET_METHOD);
         if (deoptTarget != null && deoptTarget.isCodeAddressOffsetValid()) {
@@ -641,7 +649,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
 
     @Override
     public Constant getEncoding() {
-        return new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(this));
+        return new SubstrateMethodPointerConstant(this, MethodPointer.DEFAULT_PERMIT_REWRITE_TO_PLT);
     }
 
     @Override
