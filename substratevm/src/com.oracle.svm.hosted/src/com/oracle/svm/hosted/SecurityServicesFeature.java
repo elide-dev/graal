@@ -60,6 +60,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import javax.crypto.Cipher;
 import javax.crypto.KEM;
@@ -256,7 +257,9 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
             } else {
                 securityProperties = guest.asHostObject(Properties.class, initialProperties);
             }
-            ImageSingletons.add(LayeredSecurityProvidersSupport.class, new LayeredSecurityProvidersSupport(Options.AdditionalSecurityProviders.getValue().values(), securityProperties));
+            List<String> requestedProviders = Options.AdditionalSecurityProviders.getValue().values();
+            manuallyMarkedUsedProviderClassNames.addAll(requestedProviders);
+            ImageSingletons.add(LayeredSecurityProvidersSupport.class, new LayeredSecurityProvidersSupport(requestedProviders, securityProperties));
             if (ImageLayerBuildingSupport.lastImageBuild()) {
                 if (guest.isFullyIsolated()) {
                     installGuestProviderConfiguration(guest, initialProperties);
@@ -377,10 +380,20 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
             JNIRegistrationSupport.singleton().addLibraryRegistrationHandler(SecurityServicesFeature::registerSunMSCAPILibraryDependencies);
         }
 
+        var substitutions = ((Inflation) access.getBigBang()).getAnnotationSubstitutionProcessor();
+        Predicate<ResolvedJavaType> explicitlyIncluded = type -> manuallyMarkedUsedProviderClassNames.contains(type.toJavaName()) && !substitutions.isDeleted(type);
         if (!FutureDefaultsOptions.securityProvidersInitializedAtRunTime()) {
-            var substitutions = ((Inflation) access.getBigBang()).getAnnotationSubstitutionProcessor();
-            providerCache = new SecurityProviderCache(access, type -> !substitutions.isDeleted(type) && manuallyMarkedUsedProviderClassNames.contains(type.toJavaName()),
-                            printer.enabled() ? this::traceRemovedProviders : null);
+            providerCache = new SecurityProviderCache(access, explicitlyIncluded, printer.enabled() ? this::traceRemovedProviders : null);
+        }
+        if (!manuallyMarkedUsedProviderClassNames.isEmpty()) {
+            // Explicitly requested providers need JCE verification even when automatic service
+            // registration is disabled. Only verify instances installed in the application VM.
+            GuestAccess guest = GuestAccess.get();
+            access.registerReachabilityHandler(duringAnalysis -> GuestCollectionHelper.forEachArrayElement(installedProviders(guest), provider -> {
+                if (explicitlyIncluded.test(guest.getProviders().getMetaAccess().lookupJavaType(provider))) {
+                    registerProvider(duringAnalysis, provider);
+                }
+            }), guest.lookupType(Provider.class));
         }
     }
 
@@ -650,14 +663,17 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         VMError.guarantee(method.getDeclaringClass().equals(method.getSignature().getReturnType(method.getDeclaringClass())));
     }
 
+    private static JavaConstant installedProviders(GuestAccess guest) {
+        return guest.invokeStatic(guest.lookupMethod(guest.lookupType(Security.class), "getProviders"));
+    }
+
     /**
      * Collect available services, organized by service type. JDK doesn't have a way to iterate
      * services by type so we need to build our own structure.
      */
     private static Map<String, List<GuestService>> computeAvailableServices(GuestAccess guest) {
         Map<String, List<GuestService>> services = new HashMap<>();
-        JavaConstant providers = guest.invokeStatic(guest.lookupMethod(guest.lookupType(Security.class), "getProviders"));
-        GuestCollectionHelper.forEachArrayElement(providers, provider -> {
+        GuestCollectionHelper.forEachArrayElement(installedProviders(guest), provider -> {
             for (GuestService service : servicesOf(guest, provider)) {
                 services.computeIfAbsent(service.type(), _ -> new ArrayList<>()).add(service);
             }
