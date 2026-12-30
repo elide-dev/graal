@@ -236,6 +236,7 @@ The Cosmopolitan builds exercise the default and overridden address space reserv
 
 The isolated builder discovers application services from _META-INF/services_ on the class path and from `provides` declarations on the module path.
 Excluding a provider with `-H:ServiceLoaderFeatureExcludeServiceProviders` keeps the other providers for the same service available.
+The exclusion also applies when a resource glob includes the original service file.
 Use [reachability metadata](../../docs/reference-manual/native-image/ReachabilityMetadata.md#resources) to include resources whose names you compute at run time.
 
 To embed a custom trust store, pass `-Djavax.net.ssl.trustStore=/path/to/store` to `native-image`.
@@ -250,7 +251,7 @@ python3 ci/elide/check-terminus-builder.py --hosted --trust "$JAVA_HOME"
 ```
 
 The check removes the input JARs and build-time trust store before running the executables.
-It verifies service discovery, resource access, and the run-time trust store override.
+It checks service discovery, resource ordering across JARs, named module resources, properties and class-based resource bundles, and the run-time trust store override.
 
 ### Record a Heap-Blob Profile on Elide
 
