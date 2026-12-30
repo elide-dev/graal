@@ -49,10 +49,20 @@ public class GuestModuleLayerBuilderTest {
         var descriptor = module.getDescriptor();
         var packages = GuestModuleLayerBuilder.proxyPackages(descriptor);
         Assert.assertEquals(descriptor, GuestModuleLayerBuilder.proxyDescriptor(module.getName(), Set.of(packages)));
-        Module runtime = new GuestModuleLayerBuilder().runtimeModule(loader, module.getName(), descriptor, false);
+        GuestModuleLayerBuilder builder = new GuestModuleLayerBuilder();
+        Module runtime = builder.runtimeModule(loader, module.getName(), descriptor, false);
         Assert.assertSame(descriptor, runtime.getDescriptor());
         Assert.assertSame(loader, runtime.getClassLoader());
         Assert.assertNull(runtime.getLayer());
+
+        // A compiled builder can find its own proxy by name even though a new guest cannot
+        // resolve it through a module finder.
+        Module base = builder.runtimeModule(null, "java.base", null, false);
+        ModuleLayer layer = builder.build(new String[]{"java.base"}, new Module[]{base, runtime}, true);
+        Assert.assertSame(runtime, layer.findModule(module.getName()).orElseThrow());
+        Assert.assertFalse(ModuleLayerFeature.hasModuleReference(runtime));
+        Assert.assertTrue(ModuleLayerFeature.hasModuleReference(base));
+        Assert.assertSame(runtime, builder.runtimeModule(loader, module.getName(), null, false));
     }
 
     @Test
