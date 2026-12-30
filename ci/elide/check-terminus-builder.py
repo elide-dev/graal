@@ -141,6 +141,10 @@ public class Hello {
                 }
             }
         }
+        var bundle = java.util.ResourceBundle.getBundle("plugin.Messages", java.util.Locale.ROOT);
+        if (!bundle.getString("greeting").equals("from bundle")) {
+            throw new AssertionError(bundle);
+        }
         if (!VM.contains("Espresso")) {
             throw new AssertionError(VM);
         }
@@ -149,7 +153,7 @@ public class Hello {
 }
 """)
     resource = {"glob": "plugin/message.txt"}
-    resources = [resource]
+    resources = [resource, {"bundle": "plugin.Messages"}]
     if modular:
         (inputs / "module-info.java").write_text("""
 module terminus.probe {
@@ -166,6 +170,7 @@ module terminus.probe {
     classes = inputs / "classes"
     subprocess.run([home / "bin/javac", "-d", classes, *sorted(inputs.glob("*.java"))], check=True)
     (classes / "plugin/message.txt").write_text("from resource")
+    (classes / "plugin/Messages.properties").write_text("greeting=from bundle")
     metadata = classes / "META-INF/native-image/terminus/probe/reachability-metadata.json"
     metadata.parent.mkdir(parents=True)
     metadata.write_text(json.dumps({"resources": resources}))
