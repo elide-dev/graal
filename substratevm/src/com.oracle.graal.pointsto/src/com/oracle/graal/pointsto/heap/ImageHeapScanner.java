@@ -671,7 +671,7 @@ public abstract class ImageHeapScanner {
                  * other threads, run validation checks, e.g., verify that the object's type can be
                  * initialized at build time.
                  */
-                hostVM.validateReachableObject(bb, imageHeapConstant);
+                hostVM.validateReachableObject(bb, imageHeapConstant.getHostedObject());
                 if (objectType.hasReachabilityCallbacks()) {
                     /*
                      * Reachability hooks can reject objects based on additional conditions, e.g., a
@@ -792,7 +792,8 @@ public abstract class ImageHeapScanner {
         rescanField(field, () -> asConstant(receiver), reason);
     }
 
-    protected void rescanFieldConstant(JavaConstant receiver, ResolvedJavaField field, ScanReason reason) {
+    /** Rescan an instance field whose receiver already belongs to the guest. */
+    public void rescanFieldConstant(JavaConstant receiver, ResolvedJavaField field, ScanReason reason) {
         rescanField(field, () -> receiver, reason);
     }
 

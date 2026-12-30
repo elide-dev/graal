@@ -54,7 +54,7 @@ public final class GreyToBlackObjRefVisitor implements UninterruptibleObjectRefe
 
     @Platforms(Platform.HOSTED_ONLY.class)
     GreyToBlackObjRefVisitor() {
-        if (SerialGCOptions.GreyToBlackObjRefDemographics.getValue()) {
+        if (HeapParameters.configuration().trackReferenceDemographics()) {
             counters = new RealCounters();
         } else {
             counters = new NoopCounters();

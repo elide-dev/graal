@@ -25,7 +25,6 @@
 package com.oracle.svm.core.thread;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
-import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,8 +45,6 @@ import com.oracle.svm.core.graal.nodes.ShadowStackPushBarrierNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
-import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
 import com.oracle.svm.core.thread.ContinuationShadowStackAllocator.Budget;
 import com.oracle.svm.core.thread.ContinuationShadowStackAllocator.Slot;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
@@ -279,8 +276,6 @@ public final class ContinuationShadowStack {
     static final FastThreadLocalObject<Slot> spareLargeTL = FastThreadLocalFactory.createObject(Slot.class, "ContinuationShadowStack.spareLarge");
     /** A free huge segment for the next chain on this thread, or null. */
     static final FastThreadLocalObject<Slot> spareHugeTL = FastThreadLocalFactory.createObject(Slot.class, "ContinuationShadowStack.spareHuge");
-
-    public static final SubstrateForeignCallDescriptor STACK_LIMIT_SLOW_PATH = SnippetRuntime.findForeignCall(ContinuationShadowStack.class, "stackLimitSlowPath", NO_SIDE_EFFECT);
 
     /** The allocators of slots, large segments and huge segments. */
     private record Allocators(ContinuationShadowStackAllocator slots, ContinuationShadowStackAllocator large, ContinuationShadowStackAllocator huge) {

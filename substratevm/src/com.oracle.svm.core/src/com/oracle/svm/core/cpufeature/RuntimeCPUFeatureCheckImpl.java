@@ -37,9 +37,13 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.CPUFeatureAccess;
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.core.RuntimeCPUFeatureMask;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
@@ -51,8 +55,9 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.NumUtil;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.debug.GraalError;
@@ -69,6 +74,7 @@ import jdk.graal.compiler.nodes.java.LoadFieldNode;
 import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.amd64.AMD64;
 import jdk.vm.ci.code.Architecture;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -84,12 +90,17 @@ class RuntimeCPUFeatureCheckFeature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        RuntimeSupport.getRuntimeSupport().addInitializationHook(new RuntimeCPUFeatureCheckInitializer());
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            RuntimeCPUFeatureCheckImpl.currentLayer().installGuestState(guest);
+        }
+        GuestRuntimeHooks.addInitializationHook(RuntimeCPUFeatureCheckInitializer.class);
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        access.registerAsAccessed(RuntimeCPUFeatureCheckImpl.getMaskField());
+        var jvmci = (JVMCIFeatureAccess.BeforeAnalysisAccess) access;
+        jvmci.registerAsAccessed(RuntimeCPUFeatureCheckImpl.getMaskField(jvmci.getMetaAccess()));
     }
 }
 
@@ -145,7 +156,7 @@ public final class RuntimeCPUFeatureCheckImpl {
      * We only emit run time checks for a limited set features. To compress the encoding, only
      * features specified by {@link RuntimeCPUFeatureCheck#getSupportedFeatures(Architecture)} are
      * considered. New features can be added on demand, but space is limited (see last paragraph).
-     * Supported features are mapped to bit indices in the {@link #cpuFeatureMask} via
+     * Supported features are mapped to bit indices in the {@link RuntimeCPUFeatureMask#bits} via
      * {@link RuntimeCPUFeatureCheckImpl#getEncoding(Enum)}.
      *
      * The features are stored in bit-wise negated form, i.e., a {@code 1} means that a feature is
@@ -167,10 +178,15 @@ public final class RuntimeCPUFeatureCheckImpl {
      * bits (i.e., 8 features), except on AMD64, where {@code test} takes a 32-bit immediate and we
      * allow 16 bits (see {@link #maxEncodedFeatures}).
      */
-    @SuppressWarnings("unused") private int cpuFeatureMask;
+    private final RuntimeCPUFeatureMask runtimeMask;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public RuntimeCPUFeatureMask getRuntimeMask() {
+        return runtimeMask;
+    }
 
     /**
-     * Map from an enum entry (CPU feature) to a bit index in the {@link #cpuFeatureMask}.
+     * Map from an enum entry (CPU feature) to a bit index in the {@link RuntimeCPUFeatureMask#bits}.
      *
      * @implNote {@link Enum#ordinal()} is used as index. Since the number of features is highly
      *           restricted, using a {@code byte} is sufficient.
@@ -217,7 +233,26 @@ public final class RuntimeCPUFeatureCheckImpl {
                 this.enumToBitIndex[i] = enumToBitIndexMap.get(i);
             }
         }
-        reinitialize();
+        runtimeMask = new RuntimeCPUFeatureMask(compute());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private RuntimeCPUFeatureCheckImpl(RuntimeCPUFeatureMask mask, byte[] encoding) {
+        this.runtimeMask = mask;
+        this.enumToBitIndex = encoding;
+    }
+
+    /** Generated feature tests and the initialization hook must share the same mask. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    void installGuestState(GuestAccess guest) {
+        var maskType = guest.lookupType(RuntimeCPUFeatureMask.class);
+        var maskConstructor = JVMCIReflectionUtil.getDeclaredConstructor(maskType, guest.elements.primitiveInt);
+        JavaConstant mask = guest.invoke(maskConstructor, null, JavaConstant.forInt(runtimeMask.bits));
+        GuestImageSingletonSupport.add(maskType, mask);
+        var type = guest.lookupType(RuntimeCPUFeatureCheckImpl.class);
+        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, maskType, guest.lookupType(byte[].class));
+        JavaConstant encoding = enumToBitIndex == null ? JavaConstant.NULL_POINTER : guest.getSnippetReflection().forObject(enumToBitIndex);
+        GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, mask, encoding));
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -226,7 +261,7 @@ public final class RuntimeCPUFeatureCheckImpl {
     }
 
     void reinitialize() {
-        this.cpuFeatureMask = compute();
+        runtimeMask.bits = compute();
     }
 
     private int compute() {
@@ -283,10 +318,10 @@ public final class RuntimeCPUFeatureCheckImpl {
     /// Determines whether `feature` is available on the current CPU.
     ///
     /// Returns `false` when `feature` is not eligible for a runtime CPU feature check. The
-    /// `cpuFeatureMask` stores unavailable features as set bits.
+    /// `runtimeMask.bits` stores unavailable features as set bits.
     public boolean isAvailableAtRuntime(Enum<?> feature) {
         byte encoding = getEncodingUnchecked(feature);
-        return encoding >= 0 && (cpuFeatureMask & (1 << encoding)) == 0;
+        return encoding >= 0 && (runtimeMask.bits & (1 << encoding)) == 0;
     }
 
     private int getEncoding(Enum<?> feature) {
@@ -345,7 +380,7 @@ public final class RuntimeCPUFeatureCheckImpl {
              */
             MetaAccessProvider metaAccess = b.getMetaAccess();
             ResolvedJavaField field = getMaskField(metaAccess);
-            ConstantNode object = b.add(ConstantNode.forConstant(b.getSnippetReflection().forObject(currentLayer()), metaAccess));
+            ConstantNode object = b.add(ConstantNode.forConstant(b.getSnippetReflection().forObject(currentLayer().getRuntimeMask()), metaAccess));
             ValueNode featureMask = b.add(LoadFieldNode.create(null, object, field));
             int mask = currentLayer().computeFeatureMask(features);
             GraalError.guarantee(JavaKind.Int.equals(field.getType().getJavaKind()), "Expected field to be an int");
@@ -356,12 +391,8 @@ public final class RuntimeCPUFeatureCheckImpl {
         return true;
     }
 
-    public static java.lang.reflect.Field getMaskField() {
-        return ReflectionUtil.lookupField(RuntimeCPUFeatureCheckImpl.class, "cpuFeatureMask");
-    }
-
     public static ResolvedJavaField getMaskField(MetaAccessProvider metaAccess) {
-        return metaAccess.lookupJavaField(getMaskField());
+        return JVMCIReflectionUtil.getUniqueDeclaredField(metaAccess, RuntimeCPUFeatureMask.class, "bits");
     }
 
     /**

@@ -29,12 +29,19 @@ import java.lang.invoke.MethodType;
 import java.util.Arrays;
 import java.util.Objects;
 
+import org.graalvm.nativeimage.MissingForeignRegistrationError;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.shared.util.BasedOnJDKClass;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestElements;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.foreign.abi.NativeEntryPoint;
@@ -42,6 +49,7 @@ import jdk.internal.foreign.abi.VMStorage;
 import jdk.vm.ci.meta.JavaConstant;
 
 @BasedOnJDKClass(NativeEntryPoint.class)
+@BasedOnJDKClass(VMStorage.class)
 @BasedOnJDKClass(className = "jdk.internal.foreign.abi.SoftReferenceCache")
 @BasedOnJDKClass(className = "jdk.internal.foreign.abi.NativeEntryPoint", innerClass = "CacheKey")
 @Platforms(Platform.HOSTED_ONLY.class)
@@ -78,19 +86,40 @@ public final class NativeEntryPointHelper {
         GuestElements elements = access.elements;
         JavaConstant argMovesListConstant = JVMCIReflectionUtil.readInstanceField(cacheKeyConstant, elements.jdk_internal_foreign_abi_NativeEntryPoint_CacheKey, "argMoves");
         JavaConstant returnMovesListConstant = JVMCIReflectionUtil.readInstanceField(cacheKeyConstant, elements.jdk_internal_foreign_abi_NativeEntryPoint_CacheKey, "retMoves");
-        JavaConstant emptyVmStorageArray = access.asArrayConstant(elements.jdk_internal_foreign_abi_VMStorage);
-        VMStorage[] argMoves = access.asHostObject(VMStorage[].class,
-                        access.invoke(elements.java_util_Collection_toArray_withArray, argMovesListConstant, emptyVmStorageArray));
-        VMStorage[] returnMoves = access.asHostObject(VMStorage[].class,
-                        access.invoke(elements.java_util_Collection_toArray_withArray, returnMovesListConstant, emptyVmStorageArray));
-        MethodType methodType = access.asHostObject(MethodType.class,
-                        access.invoke(elements.jdk_internal_foreign_abi_NativeEntryPoint_type, nativeEntryPointConstant));
+        VMStorage[] argMoves = readStorages(access, argMovesListConstant);
+        VMStorage[] returnMoves = readStorages(access, returnMovesListConstant);
+        MethodType methodType = readMethodType(nativeEntryPointConstant);
         boolean needsReturnBuffer = JVMCIReflectionUtil.readInstanceField(cacheKeyConstant, elements.jdk_internal_foreign_abi_NativeEntryPoint_CacheKey, "needsReturnBuffer").asBoolean();
         int capturedStateMask = readCapturedStateMask(cacheKeyConstant);
         boolean needsTransition = JVMCIReflectionUtil.readInstanceField(cacheKeyConstant, elements.jdk_internal_foreign_abi_NativeEntryPoint_CacheKey, "needsTransition").asBoolean();
         boolean allowHeapAccess = Arrays.stream(argMoves).anyMatch(Objects::isNull);
 
         return NativeEntryPointInfo.make(argMoves, returnMoves, methodType, needsReturnBuffer, capturedStateMask, needsTransition, allowHeapAccess);
+    }
+
+    /* Only the ABI description crosses into the builder, never the guest's VMStorage objects. */
+    private static VMStorage[] readStorages(GuestAccess access, JavaConstant list) {
+        var storageType = access.elements.jdk_internal_foreign_abi_VMStorage;
+        JavaConstant storages = access.invoke(access.elements.java_util_Collection_toArray_withArray, list, access.asArrayConstant(storageType));
+        return access.asGuestArrayElementsAllowingNull(storages, storageType).map(storage -> {
+            if (storage.isNull()) {
+                // The second half of an address pair has no physical assignment.
+                return null;
+            }
+            byte type = (byte) JVMCIReflectionUtil.readInstanceField(storage, storageType, "type").asInt();
+            short mask = (short) JVMCIReflectionUtil.readInstanceField(storage, storageType, "segmentMaskOrSize").asInt();
+            int index = JVMCIReflectionUtil.readInstanceField(storage, storageType, "indexOrOffset").asInt();
+            String name = access.asHostString(JVMCIReflectionUtil.readInstanceField(storage, storageType, "debugName"));
+            return new VMStorage(type, mask, index, name);
+        }).toArray(VMStorage[]::new);
+    }
+
+    private static MethodType readMethodType(JavaConstant nativeEntryPoint) {
+        GuestAccess access = GuestAccess.get();
+        JavaConstant type = access.invoke(access.elements.jdk_internal_foreign_abi_NativeEntryPoint_type, nativeEntryPoint);
+        JavaConstant descriptor = access.invoke(access.lookupMethod(access.lookupType(MethodType.class), "toMethodDescriptorString"), type);
+        // The lowered ABI uses only primitive and bootstrap types.
+        return MethodType.fromMethodDescriptorString(access.asHostString(descriptor), null);
     }
 
     static JavaConstant findCacheKey(JavaConstant nativeEntryPointConstant) {
@@ -100,11 +129,8 @@ public final class NativeEntryPointHelper {
         JavaConstant cacheConstant = JVMCIReflectionUtil.readInstanceField(nepCacheConstant, elements.jdk_internal_foreign_abi_SoftReferenceCache, "cache");
         JavaConstant entrySetConstant = access.invoke(elements.java_util_Map_entrySet, cacheConstant);
         JavaConstant entriesConstant = access.invoke(elements.java_util_Collection_toArray, entrySetConstant);
-        Object[] entries = access.asHostObject(Object[].class, entriesConstant);
-
         // We have the value; search the key.
-        for (Object entry : entries) {
-            JavaConstant entryConstant = access.getSnippetReflection().forObject(entry);
+        for (JavaConstant entryConstant : access.asGuestArrayElements(entriesConstant, elements.java_lang_Object).toList()) {
             JavaConstant nodeConstant = access.invoke(elements.java_util_Map_Entry_getValue, entryConstant);
             JavaConstant refConstant = JVMCIReflectionUtil.readInstanceField(nodeConstant, elements.jdk_internal_foreign_abi_SoftReferenceCache_Node, "ref");
             if (!refConstant.isNull() && access.invoke(elements.java_lang_ref_Reference_refersTo, refConstant, nativeEntryPointConstant).asBoolean()) {
@@ -116,5 +142,53 @@ public final class NativeEntryPointHelper {
 
     static int readCapturedStateMask(JavaConstant cacheKeyConstant) {
         return JVMCIReflectionUtil.readInstanceField(cacheKeyConstant, GuestAccess.get().elements.jdk_internal_foreign_abi_NativeEntryPoint_CacheKey, "capturedStateMask").asInt();
+    }
+
+    static final class MethodTypeTransformer implements JVMCIFieldValueTransformer {
+        @Override
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            GuestAccess access = GuestAccess.get();
+            return access.invoke(access.elements.jdk_internal_foreign_abi_NativeEntryPoint_type, receiver);
+        }
+    }
+
+    abstract static class DowncallTransformer implements JVMCIFieldValueTransformer {
+        @Override
+        public final JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            try {
+                CFunctionPointer pointer = createStub(ForeignFunctionsRuntime.singleton(), receiver);
+                return MethodRefSupport.asGuestReference((MethodRef) pointer);
+            } catch (MissingForeignRegistrationError e) {
+                // The heap scanner otherwise treats this LinkageError as a missing field value.
+                throw UserError.abort(e, "Missing downcall stub registration");
+            }
+        }
+
+        abstract CFunctionPointer createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver);
+    }
+
+    static final class DowncallAddressTransformer extends DowncallTransformer {
+        @Override
+        CFunctionPointer createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver) {
+            NativeEntryPointInfo info = extractNativeEntryPointInfo(receiver);
+            VMError.guarantee(info != null, "Cannot extract info for NativeEntryPoint because it is not in NEP_CACHE");
+            return runtime.ensureDowncallStubCreated(info);
+        }
+    }
+
+    static final class DowncallInvokerAddressTransformer extends DowncallTransformer {
+        @Override
+        CFunctionPointer createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver) {
+            return runtime.ensureDowncallStubInvokerCreated(readMethodType(receiver));
+        }
+    }
+
+    static final class CaptureMaskTransformer implements JVMCIFieldValueTransformer {
+        @Override
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            JavaConstant key = findCacheKey(receiver);
+            VMError.guarantee(key != null, "Cannot extract capture mask for NativeEntryPoint because it is not in NEP_CACHE");
+            return JavaConstant.forInt(readCapturedStateMask(key));
+        }
     }
 }

@@ -35,7 +35,7 @@ import java.lang.management.PlatformManagedObject;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Type;
-import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -43,7 +43,6 @@ import javax.management.MBeanServerBuilder;
 import javax.management.openmbean.OpenType;
 
 import org.graalvm.collections.EconomicSet;
-import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
@@ -51,15 +50,17 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.JNIRegistrationUtil;
 import com.oracle.svm.core.jdk.management.ManagementSupport;
-import com.oracle.svm.core.jdk.management.SubstrateRuntimeMXBean;
-import com.oracle.svm.core.jdk.management.SubstrateThreadMXBean;
-import com.oracle.svm.core.thread.ThreadListenerSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.HostModuleUtil;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 /** See {@link ManagementSupport} for documentation. */
 @AutomaticallyRegisteredFeature
@@ -72,50 +73,49 @@ public final class ManagementFeature extends JNIRegistrationUtil implements Inte
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            SubstrateRuntimeMXBean runtimeMXBean = new SubstrateRuntimeMXBean();
-            ImageSingletons.add(SubstrateRuntimeMXBean.class, runtimeMXBean);
-
-            SubstrateThreadMXBean threadMXBean = new SubstrateThreadMXBean();
-            ImageSingletons.add(SubstrateThreadMXBean.class, threadMXBean);
-
-            ManagementSupport managementSupport = new ManagementSupport(runtimeMXBean, threadMXBean);
-            ImageSingletons.add(ManagementSupport.class, managementSupport);
-            ThreadListenerSupport.get().register(managementSupport);
+            JVMCIReflectionUtil.bootModuleLayer().findModule("jdk.management.jfr").ifPresent(module -> HostModuleUtil.addReads(ManagementSupport.class, module));
+            ManagementSupport.install();
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                guest.invokeStatic(guest.lookupMethod(guest.lookupType(ManagementSupport.class), "install"));
+            }
         }
     }
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
+        GuestAccess guest = GuestAccess.get();
+        var getPlatformMXBean = guest.lookupMethod(guest.lookupType(ManagementFactory.class), "getPlatformMXBean", Class.class);
+        var managedObjectType = guest.lookupType(PlatformManagedObject.class);
+        var hostVM = accessImpl.getHostVM();
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            Map<PlatformManagedObject, PlatformManagedObject> platformManagedObjectReplacements = new IdentityHashMap<>();
-            var managementSupport = ManagementSupport.getSingleton();
+            /*
+             * Application initializers may cache a management bean. Only replace the VM's
+             * singleton instances, leaving user-defined beans alone. Both sides of the mapping
+             * must be looked up in the VM that ran those initializers.
+             */
+            Map<JavaConstant, JavaConstant> replacements = new HashMap<>();
+            var support = guest.lookupType(ManagementSupport.class);
+            JavaConstant registry = guest.invokeStatic(guest.lookupMethod(support, "getSingleton"));
+            var getReplacement = guest.lookupMethod(support, "getPlatformMXBeanRaw", Class.class);
             for (var clazz : MANAGED_OBJECT_REPLACEMENT_CANDIDATES) {
-                PlatformManagedObject source = ManagementFactory.getPlatformMXBean(clazz);
-                PlatformManagedObject target = managementSupport.getPlatformMXBeanRaw(clazz);
-                if (source != null && target != null) {
-                    platformManagedObjectReplacements.put(source, target);
+                JavaConstant beanClass = guest.getProviders().getConstantReflection().asJavaClass(guest.lookupType(clazz));
+                JavaConstant source = guest.invokeStatic(getPlatformMXBean, beanClass);
+                JavaConstant target = guest.invoke(getReplacement, registry, beanClass);
+                if (!source.isNull() && !target.isNull()) {
+                    replacements.put(source, target);
                     if (ImageLayerBuildingSupport.buildingInitialLayer()) {
                         /* Retain replacement beans even when only a later layer references them. */
-                        CrossLayerConstantRegistry.singletonOrNull().registerHeapConstant(replacementKey(clazz), target);
+                        CrossLayerConstantRegistry.singletonOrNull().registerHeapConstant(replacementKey(clazz), ManagementSupport.getSingleton().getPlatformMXBeanRaw(clazz));
                     }
                 }
             }
-
-            /*
-             * PlatformManagedObject are often caches in static final fields of application classes.
-             * Replacing the hosted objects with the proper runtime objects allows these application
-             * classes to be initialized at image build time. Note that only singleton beans can be
-             * automatically replaced, beans that have a list (like {@link GarbageCollectorMXBean}
-             * cannot be replaced automatically.
-             */
-            access.registerObjectReplacer(source -> {
-                if (source instanceof PlatformManagedObject) {
-                    Object replacement = platformManagedObjectReplacements.get(source);
-                    if (replacement != null) {
-                        return replacement;
-                    }
+            accessImpl.registerJVMCIObjectReplacer(source -> {
+                if (hostVM.isRelocatedPointer(source) || !managedObjectType.isInstance(source)) {
+                    return source;
                 }
-                return source;
+                return replacements.getOrDefault(source, source);
             });
         } else {
             /*
@@ -123,30 +123,25 @@ public final class ManagementFeature extends JNIRegistrationUtil implements Inte
              * through intermediate shared layers, so every extension layer links to the same
              * initial-layer objects. Do not register new bean replacements in intermediate layers.
              */
-            Map<PlatformManagedObject, String> priorLayerPlatformManagedObjectReplacements = new IdentityHashMap<>();
+            Map<JavaConstant, String> priorLayerPlatformManagedObjectReplacements = new HashMap<>();
             var registry = CrossLayerConstantRegistry.singletonOrNull();
             for (var clazz : MANAGED_OBJECT_REPLACEMENT_CANDIDATES) {
                 String key = replacementKey(clazz);
                 if (registry.constantExists(key)) {
-                    PlatformManagedObject source = ManagementFactory.getPlatformMXBean(clazz);
-                    assert source != null;
+                    JavaConstant beanClass = guest.getProviders().getConstantReflection().asJavaClass(guest.lookupType(clazz));
+                    JavaConstant source = guest.invokeStatic(getPlatformMXBean, beanClass);
+                    assert !source.isNull();
                     priorLayerPlatformManagedObjectReplacements.put(source, key);
                 }
             }
 
-            var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
-            var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
-            // JVMCI migration blocked by GR-80269: Migrate ManagementFeature object replacement to Terminus
-            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> {
-                Object source = hostedValuesProvider.asObject(Object.class, constant);
-                if (source instanceof PlatformManagedObject) {
-                    String key = priorLayerPlatformManagedObjectReplacements.get(source);
-                    if (key != null) {
-                        /* Reconstruct constants after all substitution processors are installed. */
-                        return (ImageHeapConstant) registry.getConstant(key);
-                    }
+            accessImpl.registerJVMCIObjectToConstantReplacer(source -> {
+                if (hostVM.isRelocatedPointer(source) || !managedObjectType.isInstance(source)) {
+                    return null;
                 }
-                return null;
+                String key = priorLayerPlatformManagedObjectReplacements.get(source);
+                /* Reconstruct constants after all substitution processors are installed. */
+                return key != null ? (ImageHeapConstant) registry.getConstant(key) : null;
             });
         }
 

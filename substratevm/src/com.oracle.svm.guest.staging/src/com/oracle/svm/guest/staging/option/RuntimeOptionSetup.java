@@ -1,0 +1,122 @@
+/*
+ * Copyright (c) 2026, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.guest.staging.option;
+
+import java.util.ArrayList;
+
+import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.EconomicSet;
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.impl.RuntimeOptionsSupport;
+
+import com.oracle.svm.guest.staging.SubstrateGuestOptions;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.util.VMError;
+
+import jdk.graal.compiler.options.OptionDescriptor;
+import jdk.graal.compiler.options.OptionKey;
+import jdk.graal.compiler.options.OptionValues;
+
+/** Builds the runtime option tables with the keys and descriptors of the VM owning the heap. */
+@Platforms(Platform.HOSTED_ONLY.class)
+public final class RuntimeOptionSetup {
+    private RuntimeOptionSetup() {
+    }
+
+    /** The guest folds hosted option reads with the same overrides as the builder. */
+    public static void installHostedValues(OptionKey<?>[] keys, Object[] values) {
+        ImageSingletons.add(HostedOptionValues.class, new HostedOptionValues(optionMap(keys, values)));
+    }
+
+    public static void installValues(String[] names, OptionKey<?>[] keys, Object[] values) {
+        EconomicSet<String> allNames = EconomicSet.create(names.length);
+        for (String name : names) {
+            allNames.add(name);
+        }
+        ImageSingletons.add(RuntimeOptionValues.class, new RuntimeOptionValues(optionMap(keys, values), allNames));
+    }
+
+    private static EconomicMap<OptionKey<?>, Object> optionMap(OptionKey<?>[] keys, Object[] values) {
+        VMError.guarantee(keys.length == values.length);
+        var options = OptionValues.newOptionMap();
+        for (int i = 0; i < keys.length; i++) {
+            options.put(keys[i], values[i]);
+        }
+        return options;
+    }
+
+    public static void installParser() {
+        ImageSingletons.add(RuntimeOptionParser.class, new RuntimeOptionParser());
+        ImageSingletons.add(RuntimeOptionsSupport.class, RuntimeOptionValues.createRuntimeOptionsSupport());
+    }
+
+    /**
+     * Print flags are looked up by name. UnlockDiagnosticVMOptions is a compatibility flag with
+     * no runtime consumer. All three must remain available independently of field reachability.
+     */
+    public static void registerRequiredOptions() {
+        RuntimeOptionParser parser = RuntimeOptionParser.singleton();
+        parser.addDescriptor(CommonOptions.PrintFlags.loadDescriptor());
+        parser.addDescriptor(CommonOptions.PrintFlagsWithExtraHelp.loadDescriptor());
+        parser.addDescriptor(SubstrateGuestOptions.UnlockDiagnosticVMOptions.loadDescriptor());
+    }
+
+    /** Private compiler options do not enter the base layer's runtime parser. */
+    public static boolean requiresSharedKey(OptionKey<?> key) {
+        if (key instanceof HostedOptionKey<?>) {
+            return false;
+        }
+        OptionDescriptor descriptor = key.getDescriptor();
+        return descriptor == null || descriptor.getContainer().optionsAreDiscoverable();
+    }
+
+    public static void collectOptionKey(OptionKey<?> key) {
+        if (key instanceof HostedOptionKey<?>) {
+            // Hosted keys are also reached when building the native-image driver.
+            return;
+        }
+        OptionDescriptor descriptor = key.loadDescriptor();
+        if (descriptor == null) {
+            throw VMError.shouldNotReachHere("No OptionDescriptor registered for an OptionKey. Often that is the result of an incomplete build. " +
+                            "The registration code is generated by an annotation processor at build time, so a clean and full rebuild often helps to solve this problem");
+        }
+        if (descriptor.getContainer().optionsAreDiscoverable()) {
+            RuntimeOptionParser.singleton().addDescriptor(descriptor);
+        }
+    }
+
+    public static String[] isolateCreationOnlyOptions() {
+        var result = new ArrayList<String>();
+        for (OptionDescriptor descriptor : RuntimeOptionParser.singleton().getDescriptors()) {
+            if (descriptor.getOptionKey() instanceof RuntimeOptionKey<?> key && key.isIsolateCreationOnly()) {
+                result.add(descriptor.getOptionValueType().getCanonicalName() + " " + descriptor.getName());
+            }
+        }
+        return result.toArray(String[]::new);
+    }
+}

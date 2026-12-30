@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -31,7 +31,6 @@ import com.oracle.truffle.espresso.jvmci.meta.AbstractEspressoResolvedInstanceTy
 import com.oracle.truffle.espresso.jvmci.meta.AbstractEspressoResolvedJavaMethod;
 import com.oracle.truffle.espresso.jvmci.meta.AbstractEspressoSignature;
 
-import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.vm.ci.common.JVMCIError;
 import jdk.vm.ci.meta.ExceptionHandler;
 import jdk.vm.ci.meta.JavaConstant;
@@ -173,7 +172,7 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
             }
         }
         // Currently missing: module and class loader names
-        return new StackTraceElement(getDeclaringClass().getName(), getName(), getDeclaringClass().getSourceFileName(), line);
+        return new StackTraceElement(getDeclaringClass().toClassName(), getName(), getDeclaringClass().getSourceFileName(), line);
     }
 
     @Override
@@ -199,8 +198,9 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
         int[] lineNumbers = new int[size];
         int[] bcis = new int[size];
         for (int i = 0; i < size; i++) {
-            lineNumbers[i] = rawData.getArrayElement(i * 2L).asInt();
-            bcis[i] = rawData.getArrayElement(i * 2L + 1L).asInt();
+            // LineNumberTableAttribute stores each entry in class file order (start_pc, line_number).
+            bcis[i] = rawData.getArrayElement(i * 2L).asInt();
+            lineNumbers[i] = rawData.getArrayElement(i * 2L + 1L).asInt();
         }
         return new LineNumberTable(lineNumbers, bcis);
     }
@@ -235,7 +235,16 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
     public Parameter[] getParameters() {
         Value table = vmMethodMirror.getMember("parameters");
         if (table.isNull()) {
-            return NO_PARAMETERS;
+            int count = getSignature().getParameterCount(false);
+            if (count == 0) {
+                return NO_PARAMETERS;
+            }
+            // Match Executable.getParameters() when the optional MethodParameters attribute is absent.
+            Parameter[] result = new Parameter[count];
+            for (int i = 0; i < count; i++) {
+                result[i] = new Parameter(null, 0, this, i);
+            }
+            return result;
         }
         int size = Math.toIntExact(table.getArraySize());
         Parameter[] result = new Parameter[size];
@@ -377,22 +386,7 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
         try {
             result = vmMethodMirror.execute(args);
         } catch (PolyglotException e) {
-            if (e.isHostException()) {
-                Throwable hostException = e.asHostException();
-                hostException.setStackTrace(e.getStackTrace());
-                throw new InvocationException(hostException);
-            }
-            Value guestException = e.getGuestObject();
-            if (guestException == null || guestException.isNull()) {
-                throw e;
-            }
-            /*
-             * `guestException` might be a handle to the exception carrier (`EspressoException`) but
-             * we want a handle to the exception object (`StaticObject` of guest type `Throwable`)
-             */
-            guestException = access.invokeJVMCIHelper("getExceptionObject", guestException);
-            assert access.maybeUnwrapHostException(guestException) == null;
-            throw new InvocationException(new EspressoExternalObjectConstant(access, guestException), e);
+            throw access.asInvocationException(e);
         }
         if (isConstructor()) {
             return new EspressoExternalObjectConstant(access, (Value) args[0]);

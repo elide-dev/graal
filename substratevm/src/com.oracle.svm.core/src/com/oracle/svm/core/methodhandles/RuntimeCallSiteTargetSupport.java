@@ -32,9 +32,9 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.internal.misc.Unsafe;

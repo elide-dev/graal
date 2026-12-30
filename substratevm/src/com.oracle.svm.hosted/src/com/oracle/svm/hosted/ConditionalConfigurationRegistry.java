@@ -34,20 +34,23 @@ import java.util.function.Consumer;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
+
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public abstract class ConditionalConfigurationRegistry {
+    public static final String NULL_CONDITION_MESSAGE = "Cannot use null value as condition for conditional configuration. Please ensure that you register a non-null condition.";
+
     private Feature.BeforeAnalysisAccess beforeAnalysisAccess;
     private SVMHost hostVM;
     private boolean sealed = false;
     protected AnalysisUniverse universe;
-    private final Map<Class<?>, Collection<Runnable>> pendingReachabilityHandlers = new ConcurrentHashMap<>();
+    private final Map<ResolvedJavaType, Collection<Runnable>> pendingReachabilityHandlers = new ConcurrentHashMap<>();
     private final Set<ConditionalTask> pendingConditionalTasks = ConcurrentHashMap.newKeySet();
 
     record ConditionalTask(AccessCondition condition, Consumer<AccessCondition> task) {
@@ -71,43 +74,36 @@ public abstract class ConditionalConfigurationRegistry {
     }
 
     protected void registerConditionalConfiguration(AccessCondition condition, Consumer<AccessCondition> consumer) {
-        Objects.requireNonNull(condition, "Cannot use null value as condition for conditional configuration. Please ensure that you register a non-null condition.");
+        Objects.requireNonNull(condition, NULL_CONDITION_MESSAGE);
         Objects.requireNonNull(consumer, "Cannot use null value as runnable for conditional configuration. Please ensure that you register a non-null runnable.");
-        VMError.guarantee(condition instanceof TypeReachabilityCondition, "Condition must be TypeReachabilityCondition.");
-        TypeReachabilityCondition reachabilityCondition = (TypeReachabilityCondition) condition;
-        if (reachabilityCondition.isRuntimeChecked() && !reachabilityCondition.isAlwaysTrue()) {
+        if (condition == AccessCondition.unconditional()) {
+            /* Analysis optimization to include new types as early as possible. */
+            consumer.accept(condition);
+            return;
+        }
+
+        ResolvedJavaType trigger = JVMCIAccessCondition.getType(condition);
+        boolean runtimeChecked = JVMCIAccessCondition.isRuntimeChecked(condition);
+        if (runtimeChecked) {
             /*
-             * We do this before the type is reached as the handler runs during analysis when it is
-             * too late to register types for reached tracking. If the type is never reached, there
-             * is no damage as subtypes will also never be reached.
+             * Tracking must start before analysis. Waiting for the trigger could miss the
+             * initialization of a subtype.
              */
-            ClassInitializationSupport.singleton().addForTypeReachedTracking(GuestAccess.get().lookupType(reachabilityCondition.getType()));
+            ClassInitializationSupport.singleton().addForTypeReachedTracking(trigger);
         }
-        if (reachabilityCondition.isAlwaysTrue()) {
-            /* analysis optimization to include new types as early as possible */
-            consumer.accept(AccessCondition.unconditional());
+        AccessCondition runtimeCondition = runtimeChecked ? condition : AccessCondition.unconditional();
+        if (beforeAnalysisAccess == null) {
+            Collection<Runnable> handlers = pendingReachabilityHandlers.computeIfAbsent(trigger, _ -> new ConcurrentLinkedQueue<>());
+            handlers.add(() -> consumer.accept(runtimeCondition));
         } else {
-            AccessCondition runtimeCondition;
-            if (reachabilityCondition.isRuntimeChecked()) {
-                runtimeCondition = condition;
-            } else {
-                runtimeCondition = AccessCondition.unconditional();
-            }
-            if (beforeAnalysisAccess == null) {
-                Collection<Runnable> handlers = pendingReachabilityHandlers.computeIfAbsent(reachabilityCondition.getType(), _ -> new ConcurrentLinkedQueue<>());
-                handlers.add(() -> consumer.accept(runtimeCondition));
-            } else {
-                beforeAnalysisAccess.registerReachabilityHandler(_ -> consumer.accept(runtimeCondition), reachabilityCondition.getType());
-            }
-
+            beforeAnalysisAccess.registerReachabilityHandler(_ -> consumer.accept(runtimeCondition), trigger);
         }
-
     }
 
     public void setAnalysisAccess(Feature.BeforeAnalysisAccess beforeAnalysisAccess) {
         VMError.guarantee(this.beforeAnalysisAccess == null, "Analysis access can be set only once.");
         this.beforeAnalysisAccess = Objects.requireNonNull(beforeAnalysisAccess);
-        for (Map.Entry<Class<?>, Collection<Runnable>> reachabilityEntry : pendingReachabilityHandlers.entrySet()) {
+        for (Map.Entry<ResolvedJavaType, Collection<Runnable>> reachabilityEntry : pendingReachabilityHandlers.entrySet()) {
             this.beforeAnalysisAccess.registerReachabilityHandler(_ -> reachabilityEntry.getValue().forEach(Runnable::run), reachabilityEntry.getKey());
         }
         pendingReachabilityHandlers.clear();
@@ -123,7 +119,7 @@ public abstract class ConditionalConfigurationRegistry {
         }
     }
 
-    protected String nullErrorMessage(String elementKind, String accessKind) {
+    public static String nullErrorMessage(String elementKind, String accessKind) {
         return "Cannot register null value as " + elementKind + " for " + accessKind + ". Please ensure that all values you register are not null.";
     }
 

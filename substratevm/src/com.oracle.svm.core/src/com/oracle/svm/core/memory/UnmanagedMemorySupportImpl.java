@@ -30,6 +30,7 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.headers.LibCSupport;
@@ -95,6 +96,7 @@ class UnmanagedMemorySupportFeature implements InternalFeature {
     public void duringSetup(DuringSetupAccess access) {
         if (!ImageSingletons.contains(UnmanagedMemorySupport.class)) {
             ImageSingletons.add(UnmanagedMemorySupport.class, new UnmanagedMemorySupportImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(UnmanagedMemorySupportImpl.class, UnmanagedMemorySupport.class);
         }
     }
 }

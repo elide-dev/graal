@@ -24,20 +24,22 @@
  */
 package com.oracle.svm.core.jdk.strings;
 
-import com.oracle.svm.shared.BuildPhaseProvider.AfterHeapLayout;
+import java.util.Arrays;
+import java.util.function.Consumer;
+
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.shared.BuildPhaseProvider.AfterHeapLayout;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
-
-import java.util.Arrays;
-import java.util.function.Consumer;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = MultiLayer.class)
 public class ImageInternedStrings {
@@ -54,11 +56,10 @@ public class ImageInternedStrings {
      */
     @UnknownObjectField(availability = AfterHeapLayout.class) private String[] internedStringTable;
 
+    /** Takes ownership of the sorted array supplied by the image builder. */
     @Platforms(Platform.HOSTED_ONLY.class)
-    protected void setImageInternedStrings(String[] newImageInternedStrings) {
+    protected void setImageInternedStrings(String[] sortedImageInternedStrings) {
         assert internedStringTable == null : "Container objects already set";
-        String[] sortedImageInternedStrings = Arrays.copyOf(newImageInternedStrings, newImageInternedStrings.length);
-        Arrays.sort(sortedImageInternedStrings);
         this.internedStringTable = sortedImageInternedStrings;
     }
 
@@ -96,9 +97,11 @@ public class ImageInternedStrings {
 class ImageInternedStringsFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        GuestImageSingletonSupport.installRuntimeInstance(RuntimeInternedStrings.class, RuntimeInternedStrings.class);
         if (!ImageSingletons.contains(ImageInternedStrings.class)) {
             ImageInternedStrings singleton = new ImageInternedStrings();
             ImageSingletons.add(ImageInternedStrings.class, singleton);
+            GuestImageSingletonSupport.installRuntimeInstance(ImageInternedStrings.class, ImageInternedStrings.class);
         }
     }
 }

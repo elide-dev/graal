@@ -795,7 +795,7 @@ public class TruffleFeature implements InternalFeature {
             case "linkToStatic", "linkToSpecial", "linkToVirtual", "linkToInterface", "linkToNative", "setAsTypeCache" -> isDeclaredBy(method, "java.lang.invoke.MethodHandle");
             /* Called by the JDK's invokeExact and invoke adapters when their type check fails. */
             case "newWrongMethodTypeException" -> isDeclaredBy(method, "java.lang.invoke.Invokers");
-            default -> isDeclaredBy(method, "com.oracle.svm.core.foreign.DowncallStubsHolder");
+            default -> isDeclaredBy(method, "com.oracle.svm.guest.staging.core.foreign.DowncallStubsHolder");
         };
     }
 

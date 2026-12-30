@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.nodes;
 
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
+
 import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.nodeinfo.NodeCycles;
 import jdk.graal.compiler.nodeinfo.NodeInfo;
@@ -33,8 +35,6 @@ import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.spi.LIRLowerable;
 import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
-
-import com.oracle.svm.core.stack.JavaFrameAnchor;
 
 /**
  * We use this class to transport some data from the {@link CFunctionPrologueNode} to the

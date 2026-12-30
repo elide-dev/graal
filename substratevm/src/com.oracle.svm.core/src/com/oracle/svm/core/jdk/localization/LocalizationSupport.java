@@ -39,10 +39,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.MissingResourceException;
 import java.util.Optional;
 import java.util.PropertyResourceBundle;
 import java.util.ResourceBundle;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import org.graalvm.collections.EconomicMap;
@@ -54,6 +57,7 @@ import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.nativeimage.impl.RuntimeResourceSupport;
+import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.svm.core.ClassLoaderSupport;
 import com.oracle.svm.core.jdk.Resources;
@@ -72,6 +76,8 @@ import com.oracle.svm.shared.util.VMError;
 import sun.util.locale.provider.LocaleProviderAdapter;
 import sun.util.locale.provider.ResourceBundleBasedAdapter;
 import sun.util.resources.Bundles;
+import sun.util.resources.LocaleData;
+import sun.util.resources.ParallelListResourceBundle;
 
 /**
  * Holder for localization information that is computed during image generation and used at run
@@ -101,6 +107,97 @@ public class LocalizationSupport {
     public LocalizationSupport(EconomicSet<Locale> locales) {
         this.allLocales = locales.toArray(new Locale[locales.size()]);
         this.supportedLanguageTags = getLanguageTags(locales);
+    }
+
+    /** Construct the image tables in an isolated VM from the selected configuration. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static LocalizationSupport install(String[] tags, String charset, boolean substituteLoadLookup, boolean lastLayer) {
+        EconomicSet<Locale> locales = EconomicSet.create();
+        for (String tag : tags) {
+            locales.add(Locale.forLanguageTag(tag));
+        }
+        if (lastLayer) {
+            ImageSingletons.add(DefaultCharsetSingleton.class, new DefaultCharsetSingleton(Charset.forName(charset)));
+        }
+        if (substituteLoadLookup) {
+            var support = new BundleContentSubstitutedLocalizationSupport(locales, null);
+            ImageSingletons.add(BundleContentSubstitutedLocalizationSupport.class, support);
+            return support;
+        }
+        var support = new LocalizationSupport(locales);
+        ImageSingletons.add(LocalizationSupport.class, support);
+        return support;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void registerBundleLookup(Class<?> conditionType, boolean runtimeChecked, String baseName, boolean preserved) {
+        registerBundleLookup(TypeReachabilityCondition.create(conditionType, runtimeChecked), baseName, preserved);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void addCharsetByName(String name) {
+        addCharset(Charset.forName(name));
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void addCharset(Charset charset) {
+        charsets.put(charset.name().toLowerCase(Locale.ROOT), charset);
+        for (String name : charset.aliases()) {
+            charsets.put(name.toLowerCase(Locale.ROOT), charset);
+        }
+
+        /* Eagerly initialize all the tables necessary for decoding / encoding. */
+        charset.newDecoder();
+        if (charset.canEncode()) {
+            charset.newEncoder();
+        }
+    }
+
+    /* List of getters to query `LocaleData` for resource bundles. */
+    @Platforms(Platform.HOSTED_ONLY.class) private static final List<BiFunction<LocaleData, Locale, ResourceBundle>> localeDataBundleGetters = List.of(
+                    LocaleData::getCalendarData,
+                    LocaleData::getCurrencyNames,
+                    LocaleData::getLocaleNames,
+                    LocaleData::getTimeZoneNames,
+                    LocaleData::getBreakIteratorInfo,
+                    LocaleData::getBreakIteratorResources,
+                    LocaleData::getCollationData,
+                    LocaleData::getDateFormatData,
+                    LocaleData::getNumberFormatData);
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void forEachJDKBundle(BiConsumer<ResourceBundle, Locale> prepared, BiConsumer<String, Locale> missing) {
+        /*
+         * The lookup of localized objects may require the use of more than one
+         * `LocaleProviderAdapter`, so we need resource bundles from all of them.
+         */
+        LocaleProviderAdapter.getAdapterPreference().stream()
+                        .map(LocaleProviderAdapter::forType)
+                        .filter(ResourceBundleBasedAdapter.class::isInstance)
+                        .map(ResourceBundleBasedAdapter.class::cast)
+                        .map(ResourceBundleBasedAdapter::getLocaleData)
+                        .forEach(localeData -> {
+                            for (var locale : allLocales) {
+                                for (var localeDataBundleGetter : localeDataBundleGetters) {
+                                    ResourceBundle bundle;
+                                    try {
+                                        bundle = localeDataBundleGetter.apply(localeData, locale);
+                                    } catch (MissingResourceException e) {
+                                        /*
+                                         * Locale data bundle class names do not contain underscores
+                                         */
+                                        String baseName = e.getClassName().split("_")[0];
+                                        missing.accept(baseName, locale);
+                                        continue; /* No bundle for this `locale`. */
+                                    }
+                                    if (bundle instanceof ParallelListResourceBundle) {
+                                        /* Make sure the `bundle` content is complete. */
+                                        localeData.setSupplementary((ParallelListResourceBundle) bundle);
+                                    }
+                                    prepared.accept(bundle, locale);
+                                }
+                            }
+                        });
     }
 
     protected static LocalizationSupport[] getAllLayers() {
@@ -323,7 +420,7 @@ public class LocalizationSupport {
         registeredBundles.put(baseName, RuntimeDynamicAccessMetadata.addCondition(current, condition, true).withPreserved(newPreserved));
     }
 
-    public static boolean isRegisteredBundleLookup(String baseName, Locale locale, Object controlOrStrategy) {
+    public static boolean isRegisteredBundleLookup(Module module, String baseName, Locale locale, Object controlOrStrategy) {
         if (baseName == null || locale == null || controlOrStrategy == null) {
             /* Those cases will throw a NullPointerException before any lookup */
             return true;
@@ -331,13 +428,23 @@ public class LocalizationSupport {
         boolean registered = false;
         boolean metadataMissing = true;
         boolean metadataPreserved = false;
+        // An unqualified entry applies to every module. A module-specific entry only matches
+        // lookups in the target module, even if another module has a bundle with the same name.
+        String qualifiedName = module != null && module.isNamed() ? module.getName() + ":" + baseName : null;
         var localizationSupports = getAllLayers();
         for (int i = localizationSupports.length - 1; i >= 0; i--) {
-            RuntimeDynamicAccessMetadata dynamicAccessMetadata = localizationSupports[i].registeredBundles.get(baseName);
-            if (dynamicAccessMetadata != null) {
+            var bundles = localizationSupports[i].registeredBundles;
+            RuntimeDynamicAccessMetadata unqualified = bundles.get(baseName);
+            if (unqualified != null) {
                 metadataMissing = false;
-                metadataPreserved |= dynamicAccessMetadata.isPreserved();
-                registered |= dynamicAccessMetadata.satisfied();
+                metadataPreserved |= unqualified.isPreserved();
+                registered |= unqualified.satisfied();
+            }
+            RuntimeDynamicAccessMetadata qualified = qualifiedName == null ? null : bundles.get(qualifiedName);
+            if (qualified != null) {
+                metadataMissing = false;
+                metadataPreserved |= qualified.isPreserved();
+                registered |= qualified.satisfied();
             }
         }
         if (MetadataTracer.enabled() && MetadataTracer.shouldTraceMetadata(metadataMissing, metadataPreserved)) {

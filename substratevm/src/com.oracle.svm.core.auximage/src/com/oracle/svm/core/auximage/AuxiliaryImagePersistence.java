@@ -42,9 +42,9 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.CPUFeatureAccess;
-import com.oracle.svm.core.JavaMemoryUtil;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.core.JavaMemoryUtil;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;

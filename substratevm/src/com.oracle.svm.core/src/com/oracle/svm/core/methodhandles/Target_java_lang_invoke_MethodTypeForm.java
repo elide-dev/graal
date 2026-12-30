@@ -30,7 +30,6 @@ import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.RecomputeFieldValue.Kind;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.fieldvaluetransformer.NewEmptyArrayFieldValueTransformer;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
 
 @TargetClass(className = "java.lang.invoke.MethodTypeForm")
@@ -41,9 +40,9 @@ final class Target_java_lang_invoke_MethodTypeForm {
      * consistent state, to avoid problems when the lazily initialization happens during image heap
      * writing.
      */
-    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = NewEmptyArrayFieldValueTransformer.class, isFinal = true) //
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.fieldvaluetransformer.NewEmptyArrayFieldValueTransformer", isFinal = true) //
     private SoftReference<?>[] methodHandles;
-    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = NewEmptyArrayFieldValueTransformer.class, isFinal = true) //
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.fieldvaluetransformer.NewEmptyArrayFieldValueTransformer", isFinal = true) //
     private SoftReference<?>[] lambdaForms;
 
     @Alias @RecomputeFieldValue(kind = Kind.Reset) //

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -34,7 +34,7 @@ import java.util.Map;
 
 import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
-import com.oracle.svm.core.reflect.ReflectionAccessorHolder;
+import com.oracle.svm.guest.staging.reflect.ReflectionAccessorHolder;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.code.FactoryMethodSupport;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
@@ -201,7 +201,7 @@ public class ReflectionGraphKit extends HostedGraphKit {
         return unique(new ValuePhiNode(StampTool.meetOrNull(values, null), merge, values.toArray(ValueNode.EMPTY_ARRAY)));
     }
 
-    public void fillArgsArray(ValueNode argumentArray, int receiverOffset, ValueNode[] args, Class<?>[] argTypes) {
+    public void fillArgsArray(ValueNode argumentArray, int receiverOffset, ValueNode[] args, ResolvedJavaType[] argTypes) {
         /*
          * The length of the args array at run time must be the same as the length of argTypes.
          * Unless the length of argTypes is 0: in that case, null is allowed to be passed in at run
@@ -228,7 +228,7 @@ public class ReflectionGraphKit extends HostedGraphKit {
 
         for (int i = 0; i < argTypes.length; i++) {
             ValueNode arg = createLoadIndexed(argumentArrayNonNull, i, JavaKind.Object, argsBoundsCheckGuard);
-            ResolvedJavaType argType = getMetaAccess().lookupJavaType(argTypes[i]);
+            ResolvedJavaType argType = getMetaAccess().getUniverse().lookup(argTypes[i]);
             JavaKind argKind = asKind(argType);
             if (argKind.isPrimitive()) {
                 arg = unboxPrimitive(arg, argKind);

@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
+import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -56,6 +57,14 @@ public final class ImageHeapCollectionSupport {
 
     public static ImageHeapCollectionSupport singleton() {
         return ImageSingletons.lookup(ImageHeapCollectionSupport.class);
+    }
+
+    /** Trim spare backing storage under the map's own lock before it enters the image heap. */
+    @BuilderInvoked
+    public static void trimEconomicMap(EconomicMap<?, ?> map) {
+        synchronized (map) {
+            map.trimToSize();
+        }
     }
 
     /**

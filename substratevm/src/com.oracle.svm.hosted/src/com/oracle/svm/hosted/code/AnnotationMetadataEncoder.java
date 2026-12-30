@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
-import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.core.code.CodeInfoEncoder.Encoders;
 import com.oracle.svm.core.reflect.target.Target_sun_reflect_annotation_AnnotationParser;
 
@@ -72,8 +71,8 @@ public final class AnnotationMetadataEncoder {
             buf.putS4(encoders.otherStrings.getIndex(getMessageWithStackTrace(value.getError(), false)));
             return;
         }
-        Class<?> annotationType = OriginalClassProvider.getJavaClass(value.getAnnotationType());
-        buf.putS4(encoders.classes.getIndex(annotationType));
+        ResolvedJavaType annotationType = value.getAnnotationType();
+        buf.putS4(encoders.classIndex(annotationType));
         buf.putU2(value.getElements().size());
         orderedElements(value.getElements()).forEach((memberName, memberValue) -> {
             buf.putS4(encoders.memberNames.getIndex(memberName));
@@ -90,9 +89,9 @@ public final class AnnotationMetadataEncoder {
             encoders.otherStrings.addObject(getMessageWithStackTrace(value.getError(), false));
             return;
         }
-        Class<?> annotationType = OriginalClassProvider.getJavaClass(value.getAnnotationType());
-        encoders.classes.addObject(annotationType);
-        orderedElements(value.getElements()).forEach((memberName, memberValue) -> {
+        ResolvedJavaType annotationType = value.getAnnotationType();
+        encoders.addClass(annotationType);
+        value.getElements().forEach((memberName, memberValue) -> {
             encoders.memberNames.addObject(memberName);
             registerAnnotationMember(memberValue, encoders);
         });
@@ -102,9 +101,9 @@ public final class AnnotationMetadataEncoder {
         if (memberValue instanceof AnnotationValue) {
             registerAnnotation((AnnotationValue) memberValue, encoders);
         } else if (memberValue instanceof ResolvedJavaType type) {
-            encoders.classes.addObject(OriginalClassProvider.getJavaClass(type));
+            encoders.addClass(type);
         } else if (memberValue instanceof EnumElement el) {
-            encoders.classes.addObject(OriginalClassProvider.getJavaClass(el.enumType));
+            encoders.addClass(el.enumType);
             encoders.memberNames.addObject(el.name);
         } else if (memberValue instanceof String s) {
             encoders.otherStrings.addObject(s);
@@ -133,12 +132,12 @@ public final class AnnotationMetadataEncoder {
             case ResolvedJavaType type -> {
                 // Decoded by Target_sun_reflect_annotation_AnnotationParser#parseClassValue
                 buf.putU1('c');
-                buf.putS4(encoders.classes.getIndex(OriginalClassProvider.getJavaClass(type)));
+                buf.putS4(encoders.classIndex(type));
             }
             case EnumElement ee -> {
                 // Decoded by Target_sun_reflect_annotation_AnnotationParser#parseEnumValue
                 buf.putU1('e');
-                buf.putS4(encoders.classes.getIndex(OriginalClassProvider.getJavaClass(ee.enumType)));
+                buf.putS4(encoders.classIndex(ee.enumType));
                 buf.putS4(encoders.memberNames.getIndex(ee.name));
             }
             case String s -> {

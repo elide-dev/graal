@@ -32,6 +32,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -57,6 +58,7 @@ public final class StackOverflowCheckFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             ImageSingletons.add(StackOverflowCheck.class, new StackOverflowCheckImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(StackOverflowCheckImpl.class, StackOverflowCheck.class);
         }
     }
 
@@ -78,7 +80,7 @@ public final class StackOverflowCheckFeature implements InternalFeature {
     public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(StackOverflowCheckImpl.FOREIGN_CALLS);
         if (com.oracle.svm.core.thread.ContinuationShadowStack.enabled()) {
-            foreignCalls.register(com.oracle.svm.core.thread.ContinuationShadowStack.STACK_LIMIT_SLOW_PATH);
+            foreignCalls.register(StackOverflowCheckImpl.STACK_LIMIT_SLOW_PATH);
         }
     }
 

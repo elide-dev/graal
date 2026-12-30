@@ -46,7 +46,6 @@ import com.oracle.svm.core.graal.nodes.WriteStackPointerNode;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
@@ -58,6 +57,8 @@ import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
@@ -120,7 +121,7 @@ public class ContinuationSupport {
         return codeTethersReferenceMapIndex;
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static ContinuationSupport singleton() {
         return ImageSingletons.lookup(ContinuationSupport.class);
     }

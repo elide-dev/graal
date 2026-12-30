@@ -24,32 +24,35 @@
  */
 package com.oracle.svm.hosted;
 
+import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
-
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
+import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.shared.BuildPhaseProvider;
-import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.HostModuleUtil;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
 import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Initializes JDK logging support for Native Image and reconstructs the weak
@@ -89,8 +92,8 @@ public class LoggingFeature implements InternalFeature {
 
     private final boolean trace = LoggingFeature.Options.TraceLoggingFeature.getValue();
 
-    private Field loggersField;
-    private final Map<String, Object> reachablePlatformLoggers = new ConcurrentHashMap<>();
+    private ResolvedJavaField loggersField;
+    private final Map<String, JavaConstant> reachablePlatformLoggers = new ConcurrentHashMap<>();
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -111,16 +114,17 @@ public class LoggingFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
         DuringSetupAccessImpl accessImpl = (DuringSetupAccessImpl) access;
-        Class<?> platformLoggerClass = access.findClassByName("sun.util.logging.PlatformLogger");
-        loggersField = accessImpl.findField("sun.util.logging.PlatformLogger", "loggers");
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType platformLoggerClass = guest.lookupType("sun.util.logging.PlatformLogger");
+        loggersField = JVMCIReflectionUtil.getUniqueDeclaredField(platformLoggerClass, "loggers");
 
         if (loggingEnabled) {
             /*
              * Ensure that the log manager is initialized and the initial configuration is read.
              */
-            ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(access.findClassByName("java.util.logging.LogManager"), "getLogManager"), null);
+            guest.invokeStatic(guest.lookupMethod(guest.lookupType("java.util.logging.LogManager"), "getLogManager"));
 
-            Method platformLoggerGetNameMethod = ReflectionUtil.lookupMethod(platformLoggerClass, "getName");
+            ResolvedJavaMethod platformLoggerGetNameMethod = guest.lookupMethod(platformLoggerClass, "getName");
             /*
              * PlatformLogger.loggers is a weak cache. Loggers that are only reachable through that
              * cache may disappear and be recreated by name, so only otherwise reachable logger
@@ -130,28 +134,25 @@ public class LoggingFeature implements InternalFeature {
         }
     }
 
-    @SuppressWarnings("unused")
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
+        BeforeAnalysisAccessImpl impl = (BeforeAnalysisAccessImpl) access;
+        GuestAccess guest = GuestAccess.get();
         if (loggingEnabled) {
-            access.registerFieldValueTransformer(loggersField, new PlatformLoggerCacheTransformer());
-            access.registerReachabilityHandler((a1) -> {
-                registerForReflection(a1.findClassByName("java.util.logging.ConsoleHandler"));
-                registerForReflection(a1.findClassByName("java.util.logging.SimpleFormatter"));
-            }, access.findClassByName("java.util.logging.Logger"));
+            impl.registerFieldValueTransformer(loggersField, new PlatformLoggerCacheTransformer());
+            impl.registerReachabilityHandler(_ -> {
+                registerForReflection(guest.lookupType("java.util.logging.ConsoleHandler"));
+                registerForReflection(guest.lookupType("java.util.logging.SimpleFormatter"));
+            }, guest.lookupType("java.util.logging.Logger"));
         } else {
-            access.registerFieldValueTransformer(loggersField, (receiver, originalValue) -> new HashMap<>());
+            impl.registerFieldValueTransformer(loggersField, (_, _) -> JVMCIReflectionUtil.newInstance(guest.lookupType(HashMap.class)));
         }
     }
 
-    private void registerForReflection(Class<?> clazz) {
-        try {
-            trace("Registering " + clazz + " for reflection.");
-            RuntimeReflection.register(clazz);
-            RuntimeReflection.register(clazz.getConstructor());
-        } catch (NoSuchMethodException e) {
-            VMError.shouldNotReachHere(e);
-        }
+    private void registerForReflection(ResolvedJavaType type) {
+        trace("Registering " + type.toClassName() + " for reflection.");
+        JVMCIRuntimeReflection.register(type);
+        JVMCIRuntimeReflection.register(JVMCIReflectionUtil.getDeclaredConstructor(type));
     }
 
     private void trace(String msg) {
@@ -160,39 +161,41 @@ public class LoggingFeature implements InternalFeature {
         }
     }
 
-    private final class PlatformLoggerCacheTransformer implements FieldValueTransformerWithAvailability {
+    private final class PlatformLoggerCacheTransformer implements JVMCIFieldValueTransformerWithAvailability {
         @Override
         public boolean isAvailable() {
             return BuildPhaseProvider.isHostedUniverseBuilt();
         }
 
         @Override
-        public Object transform(Object receiver, Object originalValue) {
-            Map<String, WeakReference<Object>> originalLoggers = asPlatformLoggerCache(originalValue);
-            HashMap<String, WeakReference<Object>> rebuiltLoggers = new HashMap<>(reachablePlatformLoggers.size());
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            GuestAccess guest = GuestAccess.get();
+            ResolvedJavaType map = guest.lookupType(HashMap.class);
+            JavaConstant rebuiltLoggers = JVMCIReflectionUtil.newInstance(map);
+            var get = guest.lookupMethod(map, "get", Object.class);
+            var put = guest.lookupMethod(map, "put", Object.class, Object.class);
+            var getReferent = guest.lookupMethod(guest.lookupType(Reference.class), "get");
+            var newRef = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(WeakReference.class), guest.lookupType(Object.class));
             reachablePlatformLoggers.forEach((loggerName, logger) -> {
-                WeakReference<Object> originalRef = originalLoggers.get(loggerName);
+                JavaConstant name = guest.asGuestString(loggerName);
+                JavaConstant originalRef = guest.invoke(get, originalValue, name);
                 /*
                  * Rebuild only entries that were already present in the original weak cache. This
                  * preserves the existing PlatformLogger factory semantics and avoids inserting
                  * merely reachable loggers that were created outside PlatformLogger.getLogger().
                  */
-                if (originalRef != null && originalRef.get() == logger) {
-                    rebuiltLoggers.put(loggerName, new WeakReference<>(logger));
+                if (originalRef.isNonNull() && guest.invoke(getReferent, originalRef).equals(logger)) {
+                    guest.invoke(put, rebuiltLoggers, name, guest.invoke(newRef, null, logger));
                 }
             });
             return rebuiltLoggers;
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, WeakReference<Object>> asPlatformLoggerCache(Object originalValue) {
-        return (Map<String, WeakReference<Object>>) originalValue;
-    }
-
-    private void collectReachablePlatformLogger(Method platformLoggerGetNameMethod, Object logger) {
-        String loggerName = ReflectionUtil.invokeMethod(platformLoggerGetNameMethod, logger);
-        Object previous = reachablePlatformLoggers.putIfAbsent(loggerName, logger);
-        VMError.guarantee(previous == null || previous == logger, "Unexpected duplicate PlatformLogger for name %s", loggerName);
+    private void collectReachablePlatformLogger(ResolvedJavaMethod getName, JavaConstant logger) {
+        GuestAccess guest = GuestAccess.get();
+        String loggerName = guest.asHostString(guest.invoke(getName, logger));
+        JavaConstant previous = reachablePlatformLoggers.putIfAbsent(loggerName, logger);
+        VMError.guarantee(previous == null || previous.equals(logger), "Unexpected duplicate PlatformLogger for name %s", loggerName);
     }
 }

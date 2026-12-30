@@ -267,7 +267,6 @@ import java.lang.invoke.MethodType;
 import java.util.Objects;
 
 import com.oracle.svm.core.ForeignSupport;
-import com.oracle.svm.core.NeverInlineTrivial;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -305,6 +304,7 @@ import com.oracle.svm.interpreter.metadata.UnsupportedResolutionException;
 import com.oracle.svm.interpreter.metadata.profile.MethodProfile;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.NeverInlineTrivial;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.BytecodeInterpreterDirectives.BytecodeInterpreterFetchOpcode;

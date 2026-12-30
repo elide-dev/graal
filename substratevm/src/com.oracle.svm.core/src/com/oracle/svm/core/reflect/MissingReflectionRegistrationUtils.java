@@ -40,7 +40,7 @@ import com.oracle.svm.configure.ProxyConfigurationTypeDescriptor;
 import com.oracle.svm.configure.UnresolvedAccessCondition;
 import com.oracle.svm.configure.config.ConfigurationType;
 import com.oracle.svm.core.MissingRegistrationUtils;
-import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
+import com.oracle.svm.guest.staging.core.graal.snippets.AllocationRuntimeCalls;
 
 public final class MissingReflectionRegistrationUtils extends MissingRegistrationUtils {
 
@@ -198,5 +198,5 @@ public final class MissingReflectionRegistrationUtils extends MissingRegistratio
                     "jdk.internal.access.JavaLangAccess", Set.of("getDeclaredPublicMethods"),
                     "sun.misc.Unsafe", Set.of("allocateInstance"),
                     /* For jdk.internal.misc.Unsafe.allocateInstance(), which is intrinsified */
-                    SubstrateAllocationSnippets.class.getName(), Set.of("slowPathHubOrUnsafeInstantiationError"));
+                    AllocationRuntimeCalls.class.getName(), Set.of("slowPathHubOrUnsafeInstantiationError"));
 }

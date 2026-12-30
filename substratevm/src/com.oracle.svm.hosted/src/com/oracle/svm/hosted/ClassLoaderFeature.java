@@ -25,6 +25,7 @@
 package com.oracle.svm.hosted;
 
 import java.util.Collections;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,12 +45,16 @@ import com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.loader.ClassLoaders;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredFeature
 public class ClassLoaderFeature implements InternalFeature {
@@ -119,6 +124,11 @@ public class ClassLoaderFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ResourceLoaderKeys.initializeHostedResourceLoaderSupport(appClassLoader, platformClassLoader, bootClassLoader, ClassLoaderFeature::getRuntimeClassLoader);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var initialize = guest.lookupMethod(guest.lookupType(ResourceLoaderKeys.class), "initializeGuestResourceLoaderSupport", ClassLoader.class);
+            guest.invokeStatic(initialize, BootLoaderSupport.getGuestBootLoader());
+        }
     }
 
     @Override
@@ -131,7 +141,8 @@ public class ClassLoaderFeature implements InternalFeature {
 
         var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            access.registerObjectReplacer(this::runtimeClassLoaderObjectReplacer);
+            // Only the two builder loaders recognized by replaceWithAppClassLoader need remapping.
+            accessImpl.registerTypedObjectReplacer(this::runtimeClassLoaderObjectReplacer, NativeImageSystemClassLoader.class, NativeImageClassLoader.class);
             if (ImageLayerBuildingSupport.buildingInitialLayer()) {
                 accessImpl.registerObjectReachabilityHandler(classLoader -> {
                     if (HostedClassLoaderPackageManagement.isGeneratedSerializationClassLoader(classLoader)) {
@@ -141,28 +152,44 @@ public class ClassLoaderFeature implements InternalFeature {
             }
         } else {
             var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
-            // JVMCI migration blocked by GR-72593: Migrate ClassLoaderFeature to terminus
-            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> (ImageHeapConstant) replaceClassLoadersWithLayerConstant(registry,
-                            hostedValuesProvider.asObject(Object.class, constant)));
-            // relink packages defined in the prior layers
-            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> packageManager.replaceWithPriorLayerPackage(
-                            hostedValuesProvider.asObject(Object.class, constant)));
+            var elements = GuestAccess.elements();
+            var hostVM = accessImpl.getHostVM();
+            // GR-72593: Layer lookups still require the hosted loaders and packages.
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> {
+                if (hostVM.isRelocatedPointer(constant)) {
+                    return null;
+                }
+                if (elements.java_lang_ClassLoader.isInstance(constant)) {
+                    return (ImageHeapConstant) replaceClassLoadersWithLayerConstant(registry, hostedValuesProvider.asObject(ClassLoader.class, constant));
+                }
+                if (elements.java_lang_Package.isInstance(constant)) {
+                    return packageManager.replaceWithPriorLayerPackage(hostedValuesProvider.asObject(Package.class, constant));
+                }
+                return null;
+            });
         }
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         var config = (FeatureImpl.BeforeAnalysisAccessImpl) access;
-        var parallelLoaders = new ParallelLoaderTypesTransformer(config.getHostVM());
-        parallelLoaders.reachableTypes.add(ClassLoader.class);
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.ClassLoader$ParallelLoaders"), "loaderTypes"), parallelLoaders);
-        access.registerSubtypeReachabilityHandler((_, type) -> parallelLoaders.reachableTypes.add(type), ClassLoader.class);
-        var packagesField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(ClassLoader.class), "packages");
-        if (ImageLayerBuildingSupport.buildingInitialLayer()) {
+        GuestAccess guest = GuestAccess.get();
+        var loaderType = guest.lookupType(ClassLoader.class);
+        var parallelLoadersType = guest.lookupBootClassLoaderType("java.lang.ClassLoader$ParallelLoaders");
+        var parallelLoaders = new ParallelLoaderTypesTransformer(config.getHostVM(), parallelLoadersType);
+        config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(parallelLoadersType, "loaderTypes"), parallelLoaders);
+        if (RuntimeClassLoading.isSupported()) {
+            parallelLoaders.reachableTypes.add(loaderType);
+            config.registerSubtypeReachabilityHandler((_, type) -> parallelLoaders.reachableTypes.add(OriginalClassProvider.getOriginalType(type)), loaderType);
+        }
+        var packagesField = JVMCIReflectionUtil.getUniqueDeclaredField(loaderType, "packages");
+        if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+            config.registerFieldValueTransformer(packagesField, new TraditionalPackageMapTransformer());
+        } else if (ImageLayerBuildingSupport.buildingInitialLayer()) {
             config.registerFieldValueTransformer(packagesField, new InitialLayerPackageMapTransformer());
         } else {
-            // In extensions only explicitly registered application loaders have local package maps.
-            config.registerFieldValueTransformer(packagesField, new TraditionalPackageMapTransformer());
+            // Only explicitly registered application loaders have local package maps in extensions.
+            config.registerFieldValueTransformer(packagesField, new ApplicationLayerPackageMapTransformer());
         }
 
         if (ImageLayerBuildingSupport.buildingInitialLayer()) {
@@ -207,12 +234,14 @@ public class ClassLoaderFeature implements InternalFeature {
     /// Preserve registrations for image-resident classes without retaining the builder's loaders.
     /// Runtime-initialized classes register when their class initializer runs in the image.
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.6-b27/src/java.base/share/classes/java/lang/ClassLoader.java#L247-L287")
-    private static final class ParallelLoaderTypesTransformer implements FieldValueTransformerWithAvailability {
+    private static final class ParallelLoaderTypesTransformer implements JVMCIFieldValueTransformer {
         private final SVMHost hostVM;
-        private final Set<Class<?>> reachableTypes = ConcurrentHashMap.newKeySet();
+        private final ResolvedJavaType parallelLoadersType;
+        private final Set<ResolvedJavaType> reachableTypes = ConcurrentHashMap.newKeySet();
 
-        private ParallelLoaderTypesTransformer(SVMHost hostVM) {
+        private ParallelLoaderTypesTransformer(SVMHost hostVM, ResolvedJavaType parallelLoadersType) {
             this.hostVM = hostVM;
+            this.parallelLoadersType = parallelLoadersType;
         }
 
         @Override
@@ -221,15 +250,21 @@ public class ClassLoaderFeature implements InternalFeature {
         }
 
         @Override
-        public Object transform(Object receiver, Object originalValue) {
-            Set<Class<?>> result = Collections.newSetFromMap(new WeakHashMap<>());
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            GuestAccess guest = GuestAccess.get();
+            var newSet = guest.lookupMethod(guest.lookupType(Collections.class), "newSetFromMap", Map.class);
+            JavaConstant result = guest.invokeStatic(newSet, JVMCIReflectionUtil.newInstance(guest.lookupType(WeakHashMap.class)));
             if (RuntimeClassLoading.isSupported()) {
-                Set<?> registeredTypes = (Set<?>) originalValue;
-                synchronized (registeredTypes) {
-                    for (Class<?> type : reachableTypes) {
-                        if (registeredTypes.contains(type) && hostVM.dynamicHub(type).getClassInitializationInfo().isBuildTimeInitialized()) {
-                            result.add(type);
-                        }
+                /* The JDK accessor synchronizes on the guest registry. Use the image hub for simulated initialization. */
+                var isRegistered = guest.lookupMethod(parallelLoadersType, "isRegistered", Class.class);
+                var getInfo = guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassInitializationInfo");
+                var isBuildTimeInitialized = guest.lookupMethod(guest.lookupType(ClassInitializationInfo.class), "isBuildTimeInitialized");
+                var add = guest.lookupMethod(guest.lookupType(Set.class), "add", Object.class);
+                for (ResolvedJavaType type : reachableTypes) {
+                    JavaConstant mirror = guest.getProviders().getConstantReflection().asJavaClass(type);
+                    if (guest.invokeStatic(isRegistered, mirror).asBoolean() &&
+                                    guest.invoke(isBuildTimeInitialized, guest.invoke(getInfo, hostVM.dynamicHubConstant(type))).asBoolean()) {
+                        guest.invoke(add, result, mirror);
                     }
                 }
             }
@@ -256,8 +291,19 @@ public class ClassLoaderFeature implements InternalFeature {
         }
     }
 
-    static final class TraditionalPackageMapTransformer extends PackageMapTransformer {
+    static final class TraditionalPackageMapTransformer implements JVMCIFieldValueTransformer {
+        @Override
+        public boolean isAvailable() {
+            return BuildPhaseProvider.isHostedUniverseBuilt();
+        }
 
+        @Override
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            return HostedClassLoaderPackageManagement.singleton().getGuestPackages(receiver);
+        }
+    }
+
+    static final class ApplicationLayerPackageMapTransformer extends PackageMapTransformer {
         @Override
         public Object transform(Object receiver, Object originalValue) {
             return doTransform(receiver, originalValue);

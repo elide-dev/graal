@@ -106,6 +106,12 @@ public final class DynamicHubSupport {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    public void install(int typeId, int interfaceId, byte[] encoding) {
+        setMaxTypeIds(typeId, interfaceId);
+        referenceMapEncoding = encoding;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void setReferenceMapEncoding(NonmovableArray<Byte> referenceMapEncoding) {
         this.referenceMapEncoding = GuestStagingDependencyBridge.singleton().getHostedArray(referenceMapEncoding);
     }

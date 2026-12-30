@@ -28,11 +28,11 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Iterator;
 
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
-import com.oracle.svm.core.deopt.SubstrateInstalledCode;
-
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
+
+import com.oracle.svm.core.deopt.SubstrateInstalledCode;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 

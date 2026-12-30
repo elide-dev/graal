@@ -34,13 +34,14 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateDiagnostics;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
 import com.oracle.svm.core.genscavenge.StackVerifier.VerifyFrameReferencesVisitor;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.core.genscavenge.compacting.CompactingAlignedChunkAccess;
 import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.heap.DerivedReferenceSupport;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
@@ -49,18 +50,17 @@ import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.ReferenceInternals;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.hub.InteriorObjRefWalker;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public class HeapVerifier {
@@ -71,7 +71,7 @@ public class HeapVerifier {
     public HeapVerifier() {
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static HeapVerifier singleton() {
         return ImageSingletons.lookup(HeapVerifier.class);
     }
@@ -180,12 +180,12 @@ public class HeapVerifier {
         return success;
     }
 
-    private static boolean verifyChunkList(Space space, String kind, HeapChunk.Header<?> firstChunk, HeapChunk.Header<?> lastChunk) {
+    private static boolean verifyChunkList(Space space, String kind, Header<?> firstChunk, Header<?> lastChunk) {
         boolean result = true;
-        HeapChunk.Header<?> current = firstChunk;
-        HeapChunk.Header<?> previous = Word.nullPointer();
+        Header<?> current = firstChunk;
+        Header<?> previous = Word.nullPointer();
         while (current.isNonNull()) {
-            HeapChunk.Header<?> previousOfCurrent = HeapChunk.getPrevious(current);
+            Header<?> previousOfCurrent = HeapChunk.getPrevious(current);
             if (previousOfCurrent.notEqual(previous)) {
                 Log.log().string("Verification failed for the doubly-linked list that holds ").string(kind).string(" chunks: space: ").string(space.getName()).string(", current: ").zhex(current)
                                 .string(", current.previous: ").zhex(previousOfCurrent).string(", previous: ").zhex(previous).newline();
@@ -298,8 +298,8 @@ public class HeapVerifier {
         }
 
         assert aChunk.isNonNull() ^ uChunk.isNonNull();
-        HeapChunk.Header<?> chunk = aChunk.isNonNull() ? aChunk : uChunk;
-        HeapChunk.Header<?> enclosingHeapChunk = HeapChunk.getEnclosingHeapChunk(obj);
+        Header<?> chunk = aChunk.isNonNull() ? aChunk : uChunk;
+        Header<?> enclosingHeapChunk = HeapChunk.getEnclosingHeapChunk(obj);
         if (chunk.notEqual(enclosingHeapChunk)) {
             Log.log().string("Object ").zhex(ptr).string(" should have ").zhex(chunk).string(" as its enclosing chunk but getEnclosingHeapChunk returned ").zhex(enclosingHeapChunk).newline();
             return false;
@@ -325,7 +325,7 @@ public class HeapVerifier {
             }
         }
 
-        Space space = chunk.getSpace();
+        Space space = HeapChunk.getSpace(chunk);
         if (space == null) {
             if (!HeapImpl.getHeapImpl().isInImageHeap(obj)) {
                 Log.log().string("Object ").zhex(ptr).string(" is not an image heap object even though the space of the parent chunk ").zhex(chunk).string(" is null.").newline();

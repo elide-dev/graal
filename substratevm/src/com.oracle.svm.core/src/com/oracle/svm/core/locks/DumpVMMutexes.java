@@ -25,7 +25,7 @@
 package com.oracle.svm.core.locks;
 
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunk;
-import com.oracle.svm.core.SubstrateDiagnostics.ErrorContext;
+import com.oracle.svm.guest.staging.core.ErrorContext;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.guest.staging.core.locks.VMLockSupport;
 import com.oracle.svm.guest.staging.log.Log;

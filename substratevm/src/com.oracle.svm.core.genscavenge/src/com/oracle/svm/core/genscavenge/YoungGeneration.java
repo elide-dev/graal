@@ -33,6 +33,8 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.genscavenge.GCImpl.ChunkReleaser;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
@@ -40,8 +42,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.shared.Uninterruptible;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.meta.GuestFold;
 
 public final class YoungGeneration extends Generation {
     private final Space eden;
@@ -70,12 +71,12 @@ public final class YoungGeneration extends Generation {
         }
     }
 
-    @Fold
+    @GuestFold
     static EdenAllocation getEdenAllocation() {
         return HeapImpl.getHeapImpl().getYoungGeneration().edenAllocation;
     }
 
-    @Fold
+    @GuestFold
     static PinnedAllocation getPinnedAllocation() {
         return HeapImpl.getHeapImpl().getYoungGeneration().pinnedAllocation;
     }
@@ -265,7 +266,7 @@ public final class YoungGeneration extends Generation {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
-    protected Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace) {
+    protected Object promoteAlignedObject(Object original, AlignedHeader originalChunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         assert ObjectHeaderImpl.isAlignedObject(original);
         assert originalSpace.getAge() < maxSurvivorSpaces;
@@ -281,7 +282,7 @@ public final class YoungGeneration extends Generation {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
-    protected Object promoteUnalignedObject(Object original, UnalignedHeapChunk.UnalignedHeader originalChunk, Space originalSpace) {
+    protected Object promoteUnalignedObject(Object original, UnalignedHeader originalChunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         assert originalSpace.getAge() < maxSurvivorSpaces;
         if (!unalignedChunkFitsInSurvivors(originalChunk)) {
@@ -296,7 +297,7 @@ public final class YoungGeneration extends Generation {
 
     @Override
     @Uninterruptible(reason = CORE_GC_CODE)
-    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeapChunk.AlignedHeader chunk, Space originalSpace) {
+    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeader chunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         assert originalSpace.getAge() < maxSurvivorSpaces;
         if (!alignedChunkFitsInSurvivors(AlignedHeapChunk.getCommittedSize(chunk))) {
@@ -325,14 +326,14 @@ public final class YoungGeneration extends Generation {
     }
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    private boolean unalignedChunkFitsInSurvivors(UnalignedHeapChunk.UnalignedHeader chunk) {
+    private boolean unalignedChunkFitsInSurvivors(UnalignedHeader chunk) {
         UnsignedWord size = HeapChunk.getSize(chunk);
         UnsignedWord sum = survivorsToSpacesAccounting.getChunkBytes().add(size);
         return sum.belowOrEqual(GCImpl.getPolicy().getSurvivorSpacesCapacity());
     }
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    AlignedHeapChunk.AlignedHeader requestAlignedSurvivorChunk() {
+    AlignedHeader requestAlignedSurvivorChunk() {
         assert VMOperation.isGCInProgress() : "Should only be called from the collector.";
         if (!alignedChunkFitsInSurvivors(HeapParameters.getAlignedHeapChunkSize())) {
             return Word.nullPointer();

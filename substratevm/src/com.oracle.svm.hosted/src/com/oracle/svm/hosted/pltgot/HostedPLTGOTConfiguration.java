@@ -32,10 +32,8 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.function.CFunction;
 
-import com.oracle.svm.core.ExplicitCallingConventionGuestValue;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.objectfile.SectionName;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.pltgot.MethodAddressResolutionPolicy;
@@ -45,6 +43,7 @@ import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
+import com.oracle.svm.shared.StubCallingConvention;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
@@ -88,14 +87,13 @@ public abstract class HostedPLTGOTConfiguration extends PLTGOTConfiguration {
      * this mechanism.
      */
     public static boolean conflictsWithPLTGOTCallingConvention(SharedMethod method) {
-        ExplicitCallingConventionGuestValue ecc = ExplicitCallingConventionGuestValue.get(method);
         /*
          * Methods that use ForwardReturnValue calling convention can't be resolved with PLT/GOT
          * on AMD64 because AMD64MethodAddressResolutionDispatcher.resolveMethodAddress uses the
          * same calling convention, and we can't save the callers value of the `rax` register on
          * AMD64 without spilling it.
          */
-        return Platform.includedIn(Platform.AMD64.class) && ecc != null && ecc.value().equals(SubstrateCallingConventionKind.ForwardReturnValue);
+        return Platform.includedIn(Platform.AMD64.class) && method.getCallingConventionKind() == SubstrateCallingConventionKind.ForwardReturnValue;
     }
 
     /**

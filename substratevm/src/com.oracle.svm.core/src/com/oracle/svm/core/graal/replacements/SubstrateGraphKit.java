@@ -288,7 +288,8 @@ public class SubstrateGraphKit extends GraphKit {
     }
 
     public ConstantNode createObject(Object value) {
-        return ConstantNode.forConstant(getSnippetReflection().forObject(value), getMetaAccess(), graph);
+        var constant = value instanceof String string ? getConstantReflection().forString(string) : getSnippetReflection().forObject(value);
+        return ConstantNode.forConstant(constant, getMetaAccess(), graph);
     }
 
     public ValueNode createBoxing(ValueNode value, JavaKind kind, ResolvedJavaType targetType) {

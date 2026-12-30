@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RegisterForIsolateArgumentParser;
-
 import java.util.function.Consumer;
 
 import org.graalvm.collections.EconomicMap;
@@ -33,6 +31,7 @@ import org.graalvm.collections.EconomicMap;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.genscavenge.compacting.ObjectMoveInfo;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.core.genscavenge.CollectionPolicyOptions;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -50,14 +49,7 @@ import jdk.graal.compiler.options.OptionType;
 public final class SerialGCOptions {
     private static final Consumer<RuntimeOptionKey<?>> SERIAL_GC_ONLY = SerialGCOptions::validateSerialRuntimeOption;
 
-    @Option(help = "The garbage collection policy. Default: 'Adaptive2'. Former default: 'Adaptive' (deprecated). Serial GC only.", type = OptionType.User)//
-    public static final RuntimeOptionKey<String> InitialCollectionPolicy = new RuntimeOptionKey<>(null,
-                    CollectionPolicies::validatePolicyName, SerialGCOptions::validateInitialCollectionPolicy, RegisterForIsolateArgumentParser) {
-        @Override
-        public boolean shouldRegisterForIsolateArgumentParser() {
-            return SubstrateOptions.useSerialGC() && super.shouldRegisterForIsolateArgumentParser();
-        }
-    };
+    public static final RuntimeOptionKey<String> InitialCollectionPolicy = CollectionPolicyOptions.InitialCollectionPolicy;
 
     @Option(help = "Percentage of total collection time that should be spent on young generation collections. Serial GC with collection policy 'BySpaceAndTime' only.", type = OptionType.User)//
     public static final RuntimeOptionKey<Integer> PercentTimeInIncrementalCollection = new RuntimeOptionKey<>(50, null, SERIAL_GC_ONLY);
@@ -136,13 +128,6 @@ public final class SerialGCOptions {
     private static void validateSerialHostedOption(HostedOptionKey<?> optionKey) {
         if (optionKey.hasBeenSet() && !SubstrateOptions.useSerialGC()) {
             throw UserError.abort("The option '" + optionKey.getName() + "' can only be used together with the serial garbage collector ('--gc=serial').");
-        }
-    }
-
-    private static void validateInitialCollectionPolicy(RuntimeOptionKey<String> optionKey) {
-        validateSerialRuntimeOption(optionKey);
-        if (optionKey.hasBeenSet() && !SerialGCOptions.useRememberedSet()) {
-            throw RuntimeOptionValidation.abort("Collection policies cannot be used when 'UseRememberedSet' is disabled (attempted to set via '" + optionKey.getName() + "').");
         }
     }
 

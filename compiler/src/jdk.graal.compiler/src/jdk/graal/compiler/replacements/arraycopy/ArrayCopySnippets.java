@@ -503,7 +503,7 @@ public abstract class ArrayCopySnippets implements Snippets {
         }
     }
 
-    protected static class Counters {
+    protected static class Counters implements SnippetCounter.Holder {
         public final SnippetCounter checkSuccessCounter;
         public final SnippetCounter checkAIOOBECounter;
 

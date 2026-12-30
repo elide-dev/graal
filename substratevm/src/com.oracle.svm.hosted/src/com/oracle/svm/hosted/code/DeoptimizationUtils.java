@@ -37,8 +37,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 
-import jdk.vm.ci.meta.ConstantReflectionProvider;
-import jdk.vm.ci.meta.ResolvedJavaType;
 import org.graalvm.collections.EconomicSet;
 
 import com.oracle.graal.pointsto.PointsToAnalysis;
@@ -49,20 +47,19 @@ import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.code.FrameInfoEncoder;
 import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
-import com.oracle.svm.guest.staging.core.deopt.DeoptTest;
 import com.oracle.svm.core.graal.GraalConfiguration;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
+import com.oracle.svm.core.graal.code.StubCallingConventionUtil;
 import com.oracle.svm.core.graal.nodes.DeoptTestNode;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.snippets.DeoptTester;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
+import com.oracle.svm.guest.staging.core.deopt.DeoptTest;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
-import com.oracle.svm.shared.option.HostedOptionValues;
-import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
-import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.debug.DebugContext;
@@ -101,7 +98,9 @@ import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.DebugInfo;
 import jdk.vm.ci.code.site.Call;
 import jdk.vm.ci.code.site.Infopoint;
+import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class DeoptimizationUtils {
 
@@ -186,7 +185,7 @@ public class DeoptimizationUtils {
         if (GuestAnnotationAccess.isAnnotationPresent(method, RestrictHeapAccess.class)) {
             return false;
         }
-        if (StubCallingConvention.Utils.hasStubCallingConvention(method)) {
+        if (StubCallingConventionUtil.hasStubCallingConvention(method)) {
             /* Deoptimization runtime cannot fill the callee saved registers. */
             return false;
         }

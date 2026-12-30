@@ -36,6 +36,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
 import com.oracle.svm.guest.staging.IsolateArguments;
+import com.oracle.svm.guest.staging.core.graal.snippets.CEntryPointRuntimeCalls;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.os.CommittedMemoryProvider;
 import com.oracle.svm.core.util.PointerUtils;
@@ -187,6 +188,6 @@ public class Isolates {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static PointerBase getHeapBase(Isolate isolate) {
-        return isolate;
+        return CEntryPointRuntimeCalls.getHeapBase(isolate);
     }
 }

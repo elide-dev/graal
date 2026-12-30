@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,17 +28,11 @@ import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInp
 
 import java.util.function.IntSupplier;
 
-import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.WordBase;
 
-import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
-import com.oracle.svm.core.graal.thread.StoreVMThreadLocalNode;
-import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBoolean;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalByte;
@@ -49,6 +43,7 @@ import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalLong;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalShort;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
+import com.oracle.svm.guest.staging.core.threadlocal.VMThreadLocalTable;
 
 import jdk.vm.ci.meta.JavaKind;
 
@@ -56,7 +51,7 @@ import jdk.vm.ci.meta.JavaKind;
  * Stores additional information about a {@link FastThreadLocal} that is not part of the public API,
  * but needed for compilation.
  */
-public class VMThreadLocalInfo {
+public class VMThreadLocalInfo extends VMThreadLocalTable.Entry {
 
     @SuppressWarnings("unchecked")    //
     public static final Class<? extends FastThreadLocal>[] THREAD_LOCAL_CLASSES = (Class<? extends FastThreadLocal>[]) new Class<?>[]{FastThreadLocalBoolean.class, FastThreadLocalByte.class,
@@ -85,77 +80,59 @@ public class VMThreadLocalInfo {
         }
     }
 
-    public final Class<? extends FastThreadLocal> threadLocalClass;
     public final IntSupplier sizeSupplier;
-    public final LocationIdentity locationIdentity;
     public final boolean isObject;
     public final JavaKind storageKind;
     public final Class<?> valueClass;
     public final int maxOffset;
     public final boolean allowFloatingReads;
-    public final String name;
-
-    /**
-     * Offset of this thread local variable from its holder thread {@link IsolateThread} data
-     * structure. It is a compile time constant, determined by collecting and sorting all thread
-     * locals, and used during lowering of {@link FastThreadLocal} specific operations, e.g.,
-     * {@link LoadVMThreadLocalNode}, {@link StoreVMThreadLocalNode} and others.
-     */
-    @UnknownPrimitiveField(availability = ReadyForCompilation.class) public int offset;
-    /**
-     * How many bytes does this thread local need for storage. Just like the {@link #offset} this is
-     * a compile-time constant, determined by taking into account the {@link #storageKind} or via
-     * the {@link #sizeSupplier}, and it is used to lay out the thread locals in memory.
-     */
-    @UnknownPrimitiveField(availability = ReadyForCompilation.class) public int sizeInBytes;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public VMThreadLocalInfo(FastThreadLocal threadLocal) {
-        this.threadLocalClass = threadLocal.getClass();
-        this.locationIdentity = threadLocal.getLocationIdentity();
-        this.maxOffset = threadLocal.getMaxOffset();
-        this.allowFloatingReads = threadLocal.getAllowFloatingReads();
-        this.name = threadLocal.getName();
+        super(threadLocal);
+        maxOffset = threadLocal.getMaxOffset();
+        allowFloatingReads = threadLocal.getAllowFloatingReads();
+        sizeSupplier = threadLocal instanceof FastThreadLocalBytes<?> bytes ? bytes.getSizeSupplier() : null;
+        valueClass = threadLocal instanceof FastThreadLocalObject<?> object ? object.getValueClass() : null;
+        isObject = threadLocalClass == FastThreadLocalObject.class;
+        storageKind = getStorageKind(threadLocalClass);
+    }
 
-        if (threadLocalClass == FastThreadLocalBytes.class) {
-            sizeSupplier = ((FastThreadLocalBytes<?>) threadLocal).getSizeSupplier();
-        } else {
-            sizeSupplier = null;
-        }
+    /** A guest-only key has no builder Class for its value. The load plugin resolves its stamp. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public VMThreadLocalInfo(Class<? extends FastThreadLocal> threadLocalClass, String name, int maxOffset, boolean allowFloatingReads, IntSupplier sizeSupplier) {
+        super(threadLocalClass, name);
+        this.maxOffset = maxOffset;
+        this.allowFloatingReads = allowFloatingReads;
+        this.sizeSupplier = sizeSupplier;
+        valueClass = null;
+        isObject = threadLocalClass == FastThreadLocalObject.class;
+        storageKind = getStorageKind(threadLocalClass);
+    }
 
-        if (threadLocalClass == FastThreadLocalObject.class) {
-            isObject = true;
-            valueClass = ((FastThreadLocalObject<?>) threadLocal).getValueClass();
-        } else {
-            isObject = false;
-            valueClass = null;
-        }
-
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static JavaKind getStorageKind(Class<? extends FastThreadLocal> threadLocalClass) {
         if (threadLocalClass == FastThreadLocalBoolean.class) {
-            storageKind = JavaKind.Boolean;
+            return JavaKind.Boolean;
         } else if (threadLocalClass == FastThreadLocalByte.class) {
-            storageKind = JavaKind.Byte;
+            return JavaKind.Byte;
         } else if (threadLocalClass == FastThreadLocalShort.class) {
-            storageKind = JavaKind.Short;
+            return JavaKind.Short;
         } else if (threadLocalClass == FastThreadLocalChar.class) {
-            storageKind = JavaKind.Char;
+            return JavaKind.Char;
         } else if (threadLocalClass == FastThreadLocalInt.class) {
-            storageKind = JavaKind.Int;
+            return JavaKind.Int;
         } else if (threadLocalClass == FastThreadLocalLong.class) {
-            storageKind = JavaKind.Long;
+            return JavaKind.Long;
         } else if (threadLocalClass == FastThreadLocalWord.class) {
-            storageKind = SubstrateTarget.getWordKind();
+            return SubstrateTarget.getWordKind();
         } else if (threadLocalClass == FastThreadLocalObject.class) {
-            storageKind = JavaKind.Object;
+            return JavaKind.Object;
         } else if (threadLocalClass == FastThreadLocalBytes.class) {
-            storageKind = null;
+            return null;
         } else {
             throw shouldNotReachHereUnexpectedInput(threadLocalClass); // ExcludeFromJacocoGeneratedReport
         }
-
-        /* Initialize with illegal value for assertion checking. */
-        offset = -1;
-        sizeInBytes = -1;
     }
 
     @Override

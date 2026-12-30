@@ -44,6 +44,7 @@ import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.sboutlining.concat.SubstrateSBConcatHelper;
 import com.oracle.svm.core.sboutlining.concat.SubstrateStringConcatHelper;
+import com.oracle.svm.hosted.phases.GuestFoldInvocationPlugin;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.core.util.CounterFeature;
 import com.oracle.svm.hosted.sboutlining.concat.SubstrateSBConcatFactory;
@@ -57,6 +58,8 @@ import com.oracle.svm.hosted.phases.AnalysisGraphBuilderPhase;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
@@ -352,29 +355,39 @@ final class OutlineIndyStringConcatPlugin implements NodePlugin {
         if (b instanceof AnalysisGraphBuilderPhase.AnalysisBytecodeParser) {
             if (getResolvedFactoryMethod(b).equals(m.getMethod())) {
                 List<JavaConstant> staticArgs = m.getStaticArguments();
-                MethodType originalType = b.getSnippetReflection().asObject(MethodType.class, m.getType());
-                // erasing types to reduce the number of outlined method signature types.
-                MethodType erasedType = originalType.erase();
-                MethodType concatType = MethodType.methodType(originalType.returnType(), erasedType.parameterArray());
-
+                MethodType concatType = concatType(b, m.getType());
+                if (concatType == null) {
+                    return null;
+                }
                 String recipe = b.getSnippetReflection().asObject(String.class, staticArgs.getFirst());
                 assert recipe != null;
 
                 Object[] constants = new Object[staticArgs.size() - 1];
                 for (int i = 0; i < constants.length; i++) {
-                    constants[i] = b.getSnippetReflection().asObject(Object.class, staticArgs.get(i + 1));
+                    JavaConstant constant = GuestFoldInvocationPlugin.asGuestConstant(b.getConstantReflection(), staticArgs.get(i + 1));
+                    if (constant == null) {
+                        return null;
+                    }
+                    if (constant.getJavaKind().isPrimitive()) {
+                        constants[i] = constant.asBoxedPrimitive();
+                    } else {
+                        GuestAccess guest = GuestAccess.get();
+                        /* The recipe uses string conversion of each bootstrap constant. */
+                        var valueOf = guest.lookupMethod(guest.elements.java_lang_String, "valueOf", Object.class);
+                        constants[i] = guest.asHostString(guest.invokeStatic(valueOf, constant));
+                    }
                 }
 
                 /* Extract all elements from recipe, converting constants to arguments. */
                 List<String> elements;
                 try {
-                    elements = SubstrateStringConcatFactory.parseRecipe(originalType, recipe, constants);
+                    elements = SubstrateStringConcatFactory.parseRecipe(concatType, recipe, constants);
                 } catch (StringConcatException e) {
                     throw b.bailout(String.format("String concat recipe does not match args passed to StringConcatFactory.makeConcatWithConstants: %s", e.getMessage()));
                 }
 
                 // check number of slots used by the parameters.
-                if (calculateSlotsUsed(originalType, elements) > MAX_STRINGIFY_SLOTS) {
+                if (calculateSlotsUsed(concatType, elements) > MAX_STRINGIFY_SLOTS) {
                     /*
                      * We have to bail out due to too many parameters. We cannot handle this case.
                      */
@@ -393,6 +406,24 @@ final class OutlineIndyStringConcatPlugin implements NodePlugin {
             }
         }
         return null;
+    }
+
+    /**
+     * Only the erased parameter types affect outlining. Resolve the descriptor in the guest so
+     * that application classes never have to be visible to the builder loader.
+     */
+    private static MethodType concatType(GraphBuilderContext b, JavaConstant constant) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant original = GuestFoldInvocationPlugin.asGuestConstant(b.getConstantReflection(), constant);
+        var methodType = guest.lookupType(MethodType.class);
+        JavaConstant returnClass = guest.invoke(JVMCIReflectionUtil.getDeclaredMethod(methodType, "returnType", guest.elements.java_lang_Class), original);
+        if (!guest.elements.java_lang_String.equals(guest.getProviders().getConstantReflection().asJavaType(returnClass))) {
+            /* Leave unusual bootstrap signatures to the normal invokedynamic path. */
+            return null;
+        }
+        JavaConstant erased = guest.invoke(guest.lookupMethod(methodType, "erase"), original);
+        JavaConstant descriptor = guest.invoke(guest.lookupMethod(methodType, "toMethodDescriptorString"), erased);
+        return MethodType.fromMethodDescriptorString(guest.asHostString(descriptor), null).changeReturnType(String.class);
     }
 
     /*

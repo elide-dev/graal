@@ -24,14 +24,11 @@
  */
 package com.oracle.svm.hosted.stringformat;
 
-import java.text.DecimalFormatSymbols;
 import java.util.Locale;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
-import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.stringformat.StringFormat;
 import com.oracle.svm.core.stringformat.StringFormatPhase;
@@ -41,6 +38,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * See {@link StringFormat} for a description of the overall approach. This class collects the
@@ -50,28 +48,17 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 final class StringFormatFeature implements InternalFeature {
 
-    private final Map<Locale, Character> seenLocales = new ConcurrentHashMap<>();
-
     @Override
     public void duringSetup(DuringSetupAccess a) {
         if (!StringFormatPhase.Options.IntrinsifyStringFormat.getValue()) {
             return;
         }
+        GuestAccess guest = GuestAccess.get();
         ImageSingletons.add(StringFormat.class, new StringFormat());
+        GuestImageSingletonSupport.installRuntimeInstance(StringFormat.class, StringFormat.class);
+        var singleton = guest.isFullyIsolated() ? GuestImageSingletonSupport.lookup(StringFormat.class) : guest.getSnippetReflection().forObject(StringFormat.currentLayer());
+        var collect = guest.lookupMethod(guest.lookupType(StringFormat.class), "collectZeroDigits", Locale.class);
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
-        access.registerObjectReachabilityHandler(this::collectZeroDigits, Locale.class);
-    }
-
-    @SuppressWarnings("unused")
-    private void collectZeroDigits(Locale locale) {
-        /*
-         * DecimalFormatSymbols is not thread-safe, so we protect the zero digit computation with a
-         * concurrent map.
-         */
-        char zeroDigit = seenLocales.computeIfAbsent(locale, l -> DecimalFormatSymbols.getInstance(l).getZeroDigit());
-        EconomicMap<Locale, Character> zeroChars = StringFormat.currentLayer().zeroChars;
-        if (zeroDigit != '0' && !zeroChars.containsKey(locale)) {
-            zeroChars.put(locale, Character.valueOf(zeroDigit));
-        }
+        access.registerObjectReachabilityHandler(locale -> guest.invoke(collect, singleton, locale), guest.lookupType(Locale.class));
     }
 }

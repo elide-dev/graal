@@ -31,8 +31,8 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.graal.meta.SubstrateBasicLoweringProvider;
+import com.oracle.svm.shared.meta.GuestFold;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.CompressEncoding;
 
 /**
@@ -47,7 +47,7 @@ import jdk.graal.compiler.core.common.CompressEncoding;
  * </p>
  */
 public interface ReferenceAccess {
-    @Fold
+    @GuestFold
     static ReferenceAccess singleton() {
         return ImageSingletons.lookup(ReferenceAccess.class);
     }

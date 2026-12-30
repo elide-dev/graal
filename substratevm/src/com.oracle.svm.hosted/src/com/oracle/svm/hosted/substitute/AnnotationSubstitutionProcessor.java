@@ -144,6 +144,7 @@ public class AnnotationSubstitutionProcessor extends SubstitutionProcessor {
      */
     private final Map<Object, AnnotationValue> deleteAnnotations;
     private final Map<ResolvedJavaType, ResolvedJavaType> typeSubstitutions;
+    private final Map<String, ResolvedJavaType> isolatedSubstitutions = new HashMap<>();
     private final Map<ResolvedJavaMethod, ResolvedJavaMethod> methodSubstitutions;
     private final Map<ResolvedJavaMethod, ResolvedJavaMethod> polymorphicMethodSubstitutions;
     private final Map<ResolvedJavaField, ResolvedJavaField> fieldSubstitutions;
@@ -185,7 +186,13 @@ public class AnnotationSubstitutionProcessor extends SubstitutionProcessor {
     private ResolvedJavaType findTypeSubstitution(ResolvedJavaType type) {
         ResolvedJavaType substitution = typeSubstitutions.get(type);
         if (substitution != null) {
-            return substitution;
+            /*
+             * Multiple aliases can target a single class. Only the alias declaring an injected
+             * field is registered directly against the InjectedFieldsType. Resolve the other
+             * aliases to the same type even when one of them reaches analysis first.
+             */
+            ResolvedJavaType injected = typeSubstitutions.get(substitution);
+            return injected instanceof InjectedFieldsType ? injected : substitution;
         }
         if (type.isArray()) {
             ResolvedJavaType elementalType = type.getElementalType();
@@ -414,8 +421,22 @@ public class AnnotationSubstitutionProcessor extends SubstitutionProcessor {
         annotatedClasses.sort(Comparator.comparing(ResolvedJavaType::getName));
 
         for (ResolvedJavaType annotatedClass : annotatedClasses) {
+            if (guestAccess.isFullyIsolated()) {
+                isolatedSubstitutions.put(annotatedClass.toClassName(), annotatedClass);
+            }
             handleClass(annotatedClass);
         }
+    }
+
+    /**
+     * Generated plugins also target compiler methods with no guest counterpart. Only the
+     * substitution classes discovered in the guest can require remapping in that case.
+     */
+    ResolvedJavaType lookupPluginSubstitution(Class<?> declaringClass) {
+        if (guestAccess.isFullyIsolated()) {
+            return isolatedSubstitutions.get(declaringClass.getName());
+        }
+        return metaAccess.lookupJavaType(declaringClass);
     }
 
     protected List<ResolvedJavaType> findTargetClasses() {
@@ -1085,7 +1106,7 @@ public class AnnotationSubstitutionProcessor extends SubstitutionProcessor {
             if (!recomputeAnnotation.declClass().equals(guestAccess.lookupType(RecomputeFieldValue.class))) {
                 guarantee(recomputeAnnotation.declClassName().isEmpty(), "Both class and class name specified");
                 targetType = recomputeAnnotation.declClass();
-            } else if (!recomputeAnnotation.declClassName().isEmpty()) {
+            } else if (kind != RecomputeFieldValue.Kind.Custom && !recomputeAnnotation.declClassName().isEmpty()) {
                 targetType = imageClassLoader.guestTypes.findType(recomputeAnnotation.declClassName()).getOrFail();
             }
         }
@@ -1128,19 +1149,7 @@ public class AnnotationSubstitutionProcessor extends SubstitutionProcessor {
                 yield new AtomicFieldUpdaterOffsetFieldValueTransformer(original);
             }
             case TranslateFieldOffset -> new TranslateFieldOffsetFieldValueTransformer(original, targetType);
-            case Custom -> {
-                if (guestAccess.lookupType(JVMCIFieldValueTransformer.class).isAssignableFrom(targetType)) {
-                    /*
-                     * In fully isolated mode, this should not be possible because
-                     * JVMCIFieldValueTransformer should not be reachable from the guest. This is
-                     * just a transitional situation.
-                     */
-                    Class<?> targetClass = OriginalClassProvider.getJavaClass(targetType);
-                    yield (JVMCIFieldValueTransformer) ReflectionUtil.newInstance(targetClass);
-                } else {
-                    yield WrappedFieldValueTransformer.create(JVMCIReflectionUtil.newInstance(targetType));
-                }
-            }
+            case Custom -> createCustomFieldValueTransformer(annotated, targetType, recomputeAnnotation.declClassName());
         };
 
         if (newTransformer != null) {
@@ -1157,6 +1166,27 @@ public class AnnotationSubstitutionProcessor extends SubstitutionProcessor {
         }
 
         return new AliasField(original, annotated, isFinal);
+    }
+
+    private JVMCIFieldValueTransformer createCustomFieldValueTransformer(ResolvedJavaField annotated, ResolvedJavaType declaredType, String className) {
+        ResolvedJavaType type = declaredType;
+        if (!className.isEmpty()) {
+            /*
+             * Guest staging substitutions can refer to a builder JVMCI transformer by name.
+             * Neither the transformer nor its JVMCI interface is visible in an isolated guest.
+             */
+            if (guestAccess.isFullyIsolated() && !imageClassLoader.guestTypes.isUserType(annotated.getDeclaringClass())) {
+                Class<? extends JVMCIFieldValueTransformer> builderType = imageClassLoader.findBuilderClass(className, JVMCIFieldValueTransformer.class);
+                if (builderType != null) {
+                    return ReflectionUtil.newInstance(builderType);
+                }
+            }
+            type = imageClassLoader.guestTypes.findType(className).getOrFail();
+        }
+        if (!guestAccess.isFullyIsolated() && guestAccess.lookupType(JVMCIFieldValueTransformer.class).isAssignableFrom(type)) {
+            return (JVMCIFieldValueTransformer) ReflectionUtil.newInstance(OriginalClassProvider.getJavaClass(type));
+        }
+        return WrappedFieldValueTransformer.create(JVMCIReflectionUtil.newInstance(type));
     }
 
     private static ResolvedJavaField getField(ResolvedJavaField annotated, ResolvedJavaType targetType, String targetName) {

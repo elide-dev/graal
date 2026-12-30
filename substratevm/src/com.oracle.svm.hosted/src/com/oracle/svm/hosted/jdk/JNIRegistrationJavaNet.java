@@ -49,7 +49,7 @@ class JNIRegistrationJavaNet extends JNIRegistrationUtil implements InternalFeat
     @Override
     public void duringSetup(DuringSetupAccess a) {
         /* jdk.net.ExtendedSocketOptions is only available if the jdk.net module is loaded. */
-        this.hasPlatformSocketOptions = a.findClassByName("jdk.net.ExtendedSocketOptions$PlatformSocketOptions") != null;
+        this.hasPlatformSocketOptions = optionalType(a, "jdk.net.ExtendedSocketOptions$PlatformSocketOptions").isPresent();
         initializeAtRunTime(a, "java.net.DatagramPacket", "java.net.NetworkInterface",
                         /*
                          * InetAddress would be enough ("initialized-at-runtime" is propagated to

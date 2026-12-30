@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.guest.staging.core.headers.LibC;
@@ -77,6 +78,7 @@ class DarwinPhysicalMemorySupportFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(PlatformPhysicalMemorySupport.class)) {
             ImageSingletons.add(PlatformPhysicalMemorySupport.class, new DarwinPhysicalMemorySupportImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(DarwinPhysicalMemorySupportImpl.class, PlatformPhysicalMemorySupport.class);
         }
     }
 }

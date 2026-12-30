@@ -29,7 +29,7 @@ import static com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
@@ -43,6 +43,7 @@ import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
 @AutomaticallyRegisteredFeature
@@ -52,6 +53,27 @@ public class DynamicHubSupportFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(DynamicHubSupport.class, new DynamicHubSupport());
+        GuestImageSingletonSupport.installRuntimeInstance(DynamicHubSupport.class, DynamicHubSupport.class);
+    }
+
+    private static JavaConstant currentLayer() {
+        GuestAccess guest = GuestAccess.get();
+        return guest.invokeStatic(guest.lookupMethod(guest.lookupType(DynamicHubSupport.class), "currentLayer"));
+    }
+
+    /** Publish the results of the builder's type assignment and reference map encoding together. */
+    public static void installReferenceMaps() {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            DynamicHubSupport data = DynamicHubSupport.currentLayer();
+            var install = guest.lookupMethod(guest.lookupType(DynamicHubSupport.class), "install", int.class, int.class, byte[].class);
+            guest.invoke(install, currentLayer(), JavaConstant.forInt(data.getMaxTypeId()), JavaConstant.forInt(data.getMaxInterfaceId()),
+                            guest.getSnippetReflection().forObject(data.getReferenceMapEncoding()));
+        }
+    }
+
+    public static JavaConstant referenceMapEncoding() {
+        return JVMCIReflectionUtil.readInstanceField(currentLayer(), GuestAccess.get().lookupType(DynamicHubSupport.class), "referenceMapEncoding");
     }
 
     @Override
@@ -71,7 +93,7 @@ public class DynamicHubSupportFeature implements InternalFeature {
     public void beforeCompilation(BeforeCompilationAccess access) {
         BeforeCompilationAccessImpl a = (BeforeCompilationAccessImpl) access;
         ScanReason reason = new OtherReason("Manual rescan triggered before compilation from " + DynamicHubSupport.class);
-        a.getHeapScanner().rescanField(DynamicHubSupport.currentLayer(), referenceMapEncodingField, reason);
+        a.getHeapScanner().rescanFieldConstant(currentLayer(), referenceMapEncodingField, reason);
     }
 
     /**
@@ -82,8 +104,7 @@ public class DynamicHubSupportFeature implements InternalFeature {
      * the image heap manually.
      */
     private static void addReferenceMapEncodingToImageHeap(NativeImageHeap heap, HostedUniverse hUniverse) {
-        byte[] referenceMapEncoding = DynamicHubSupport.currentLayer().getReferenceMapEncoding();
-        ImageHeapConstant singletonConstant = (ImageHeapConstant) hUniverse.getSnippetReflection().forObject(referenceMapEncoding);
+        JavaConstant singletonConstant = heap.aUniverse.getHeapScanner().getImageHeapConstant(referenceMapEncoding());
         heap.addConstant(singletonConstant, false, ImageHeapReasonSupport.singleton().description("Registered as a required heap constant within DynamicHubSupportFeature"));
     }
 }

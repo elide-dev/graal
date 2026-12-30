@@ -25,6 +25,9 @@
 
 package com.oracle.svm.core.jdk.resources;
 
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import jdk.vm.ci.meta.JavaConstant;
+import com.oracle.svm.util.GuestAccess;
 import java.util.Arrays;
 import java.util.function.Consumer;
 
@@ -288,6 +291,18 @@ public final class ResourceStorageEntry extends ResourceStorageEntryBase {
         compressedData = new CompressedBlob[hostedData.length];
         Arrays.fill(compressedData, group);
         data = null;
+    }
+
+    /** The guest already has the raw data and root IDs from analysis. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void installCompression(JavaConstant entry, CompressedBlob.GuestCopies copies) {
+        if (compressedData != null) {
+            GuestAccess guest = GuestAccess.get();
+            var type = guest.lookupType(ResourceStorageEntry.class);
+            guest.writeField(JVMCIReflectionUtil.getUniqueDeclaredField(type, "firstChunk"), entry, JavaConstant.forInt(firstChunk));
+            guest.writeField(JVMCIReflectionUtil.getUniqueDeclaredField(type, "compressedData"), entry, copies.copy(compressedData));
+            guest.writeField(JVMCIReflectionUtil.getUniqueDeclaredField(type, "data"), entry, JavaConstant.NULL_POINTER);
+        }
     }
 
     /** The byte arrays this entry stores in the image heap: compressed frames or raw contents. */

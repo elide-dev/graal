@@ -124,7 +124,7 @@ import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
-public class HotSpotAllocationSnippets extends AllocationSnippets {
+public class HotSpotAllocationSnippets extends AllocationSnippets<AllocationSnippets.AllocationProfilingData> {
 
     private final GraalHotSpotVMConfig config;
     private final Register threadRegister;
@@ -485,6 +485,11 @@ public class HotSpotAllocationSnippets extends AllocationSnippets {
     }
 
     @Override
+    protected final AllocationSnippetCounters getSnippetCounters(AllocationProfilingData profilingData) {
+        return profilingData.snippetCounters;
+    }
+
+    @Override
     protected final void profileAllocation(AllocationProfilingData profilingData, UnsignedWord size) {
         if (doProfile(INJECTED_OPTIONVALUES)) {
             String name = createName(INJECTED_OPTIONVALUES, profilingData);
@@ -634,7 +639,8 @@ public class HotSpotAllocationSnippets extends AllocationSnippets {
             if (ProfileAllocations.getValue(localOptions)) {
                 // Create one object per snippet instantiation - this kills the snippet caching as
                 // we need to add the object as a constant to the snippet.
-                String typeContext = type == null ? null : type.toJavaName(false);
+                // Dynamic allocations still need a non-null counter name when grouping by type.
+                String typeContext = type == null ? "dynamic type" : type.toJavaName(false);
                 return new HotSpotAllocationProfilingData(snippetCounters, path, typeContext);
             } else if (profilingData == null) {
                 profilingData = new HotSpotAllocationProfilingData(snippetCounters, null, null);

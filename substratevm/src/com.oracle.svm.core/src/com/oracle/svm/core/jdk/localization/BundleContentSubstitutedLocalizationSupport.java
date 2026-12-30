@@ -44,16 +44,16 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
-import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.localization.bundles.DelayedBundle;
 import com.oracle.svm.core.jdk.localization.bundles.ExtractedBundle;
 import com.oracle.svm.core.jdk.localization.bundles.StoredBundle;
 import com.oracle.svm.core.jdk.localization.substitutions.Target_java_util_ListResourceBundle_SubstituteLoadLookup;
 import com.oracle.svm.core.jdk.localization.substitutions.modes.SubstituteLoadLookup;
-import com.oracle.svm.core.meta.MethodRefUtils;
+import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.c.function.InvokeJavaFunctionPointer;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.guest.staging.meta.MethodRefAccess;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.shared.NeverInline;
@@ -62,11 +62,13 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.debug.GraalError;
+import jdk.internal.access.SharedSecrets;
 import sun.util.resources.OpenListResourceBundle;
 import sun.util.resources.ParallelListResourceBundle;
 
@@ -163,7 +165,7 @@ public class BundleContentSubstitutedLocalizationSupport extends LocalizationSup
                 return storedBundle.getContent(bundle);
             }
         }
-        if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+        if (!BuilderImageLayerBuildingSupport.buildingImageLayer()) {
             /*
              * In non-layered images, pass the singleton directly so analysis can propagate a
              * constant receiver into the non-inlined helper. An indexed load from the layer array
@@ -198,7 +200,7 @@ public class BundleContentSubstitutedLocalizationSupport extends LocalizationSup
             var target = SubstrateUtil.cast(bundle, Target_java_util_ListResourceBundle_SubstituteLoadLookup.class);
             if (target.lookup == null) {
                 // The class lookup already selected the implementation; do not dispatch to prepared overrides.
-                BundleContentsGetter getter = MethodRefUtils.asCodePointer(unpreparedBundleGetters[getterIndex]);
+                BundleContentsGetter getter = MethodRefAccess.asCodePointer(unpreparedBundleGetters[getterIndex]);
                 Object[][] content = getter.invoke(bundle);
                 // Keep the lookup map type shared with prepared bundles for compiled lookup performance.
                 target.lookup = new ExtractedBundle(content);
@@ -241,17 +243,50 @@ public class BundleContentSubstitutedLocalizationSupport extends LocalizationSup
         }
     }
 
+    /** Get the method in the VM that owns the class, including inherited implementations. */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void prepareUnpreparedBundle(Class<?> clazz, Function<Method, MethodRef> createGetter) throws ReflectiveOperationException {
-        // Prepared bundles use extracted contents or a DelayedBundle; no additional getter is needed.
-        if (!isPreparedBundle(clazz)) {
-            synchronized (unpreparedBundleGetterIndices) {
-                if (!unpreparedBundleGetterIndices.containsKey(clazz)) {
-                    MethodRef getter = createGetter.apply(DelayedBundle.findGetContentsMethod(clazz));
-                    int index = hostedBundleGetters.size();
-                    hostedBundleGetters.add(getter);
-                    unpreparedBundleGetterIndices.put(clazz, index);
+    public Method findUnpreparedBundleGetter(Class<?> clazz) throws ReflectiveOperationException {
+        if (isPreparedBundle(clazz) || hasUnpreparedBundleGetter(clazz)) {
+            return null;
+        }
+        return DelayedBundle.findGetContentsMethod(clazz);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void installBundleGetter(Class<?> clazz, MethodRef getter) {
+        synchronized (unpreparedBundleGetterIndices) {
+            if (!unpreparedBundleGetterIndices.containsKey(clazz)) {
+                int index = hostedBundleGetters.size();
+                hostedBundleGetters.add(getter);
+                unpreparedBundleGetterIndices.put(clazz, index);
+            }
+        }
+    }
+
+    /** Locale providers and their caches belong to the VM that supplies the image heap. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void prepareLocaleData() {
+        forEachJDKBundle((bundle, _) -> {
+            for (ResourceBundle cur = bundle; cur != null; cur = SharedSecrets.getJavaUtilResourceBundleAccess().getParent(cur)) {
+                if (!isPreparedBundle(cur.getClass())) {
+                    onBundlePrepared(cur);
                 }
+            }
+        }, (_, _) -> {
+            // The builder registers negative lookups.
+        });
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void prepareAdditionalBundle(Class<?> clazz, String name, boolean delayed) {
+        if (name != null) {
+            existingBundles.add(name);
+        }
+        if (isBundleSupported(clazz) && !isPreparedBundle(clazz)) {
+            if (delayed) {
+                onClassBundlePrepared(clazz);
+            } else {
+                onBundlePrepared(ReflectionUtil.newInstance(clazz.asSubclass(ResourceBundle.class)));
             }
         }
     }

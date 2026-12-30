@@ -24,101 +24,88 @@
  */
 package com.oracle.svm.hosted;
 
-import java.util.List;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
-import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.jdk.ClassValueSupport;
-import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
-import org.graalvm.collections.EconomicSet;
+
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
- * This feature reads ClassValues created by the hosted environment and stores them into the image.
- * See {@link ClassValueSupport}.
+ * Retains entries that were computed in the guest for reachable classes and ClassValue instances.
+ * Both the ClassValue and its replacement ConcurrentHashMap remain in the guest.
  */
 @AutomaticallyRegisteredFeature
 public final class ClassValueFeature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        /*
-         * We must record all ClassValue instances seen to ensure they are properly patched from the
-         * hosted environment into the substrate world.
-         */
-        Map<ClassValue<?>, Map<Class<?>, Object>> values = ClassValueSupport.getValues();
-        access.registerObjectReachabilityHandler(obj -> values.computeIfAbsent(obj, _ -> new ConcurrentHashMap<>()), ClassValue.class);
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType map = guest.lookupType(ConcurrentHashMap.class);
+        Map<JavaConstant, JavaConstant> values = ClassValueSupport.getValues();
+        var setup = (JVMCIFeatureAccess.DuringSetupAccess) access;
+        setup.registerObjectReachabilityHandler(obj -> values.computeIfAbsent(obj, _ -> JVMCIReflectionUtil.newInstance(map)), guest.lookupType(ClassValue.class));
     }
-
-    private static final java.lang.reflect.Field IDENTITY = ReflectionUtil.lookupField(ClassValue.class, "identity");
-    private static final java.lang.reflect.Field CLASS_VALUE_MAP = ReflectionUtil.lookupField(Class.class, "classValueMap");
 
     @Override
     public void duringAnalysis(DuringAnalysisAccess access) {
-        /*
-         * Checking all ClassValues to see if there is anything stored in the hosted environment
-         * which needs to be patched into the substrate world.
-         */
-        Map<ClassValue<?>, Map<Class<?>, Object>> values = ClassValueSupport.getValues();
+        Map<JavaConstant, JavaConstant> values = ClassValueSupport.getValues();
+        if (values.isEmpty()) {
+            return;
+        }
 
-        FeatureImpl.DuringAnalysisAccessImpl impl = (FeatureImpl.DuringAnalysisAccessImpl) access;
-        List<AnalysisType> types = impl.getUniverse().getTypes();
+        GuestAccess guest = GuestAccess.get();
+        var reflection = guest.getProviders().getConstantReflection();
+        var classValue = guest.lookupType(ClassValue.class);
+        var map = guest.lookupType(Map.class);
+        var identity = JVMCIReflectionUtil.getUniqueDeclaredField(classValue, "identity");
+        var classValueMap = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(Class.class), "classValueMap");
+        var containsKey = guest.lookupMethod(map, "containsKey", Object.class);
+        var get = guest.lookupMethod(classValue, "get", Class.class);
+        var put = guest.lookupMethod(map, "put", Object.class, Object.class);
+        var support = guest.lookupType(ClassValueSupport.class);
+        support.initialize();
+        JavaConstant nullMarker = JVMCIReflectionUtil.readStaticField(support, "NULL_MARKER");
 
-        EconomicSet<Object> mapsToRescan = EconomicSet.create();
-        try {
-            for (AnalysisType t : types) {
-                if (!t.isReachable()) {
-                    continue;
-                    /*
-                     * If the type is not reachable, then ClassValues associated with it are
-                     * unneeded.
-                     */
-                }
-
-                /*
-                 * Directly calling ClassValue.get(Class) will cause a value to be computed.
-                 * Therefore, instead we query the Class#classValueMap. For a given class, its
-                 * classValueMap will contain a map of all user ClassValue objects which have a
-                 * value for the class.
-                 */
-                var clazz = OriginalClassProvider.getJavaClass(t);
-                var classValueMap = (Map<?, ?>) CLASS_VALUE_MAP.get(clazz);
-                if (classValueMap == null) {
-                    continue;
-                }
-
-                /*
-                 * Check all reachable ClassValues instances to see if new mappings exist within the
-                 * hostedCallValueMap which need to be placed within the svm objects.
-                 */
-                for (Map.Entry<ClassValue<?>, Map<Class<?>, Object>> svmClassValueEntry : values.entrySet()) {
-                    Map<Class<?>, Object> svmClassValueMap = svmClassValueEntry.getValue();
-                    if (!svmClassValueMap.containsKey(clazz)) {
-                        ClassValue<?> classValue = svmClassValueEntry.getKey();
-                        Object classValueMapKey = IDENTITY.get(classValue);
-                        if (classValueMap.containsKey(classValueMapKey)) {
-                            Object value = classValue.get(clazz);
-                            svmClassValueMap.put(clazz, value == null ? ClassValueSupport.NULL_MARKER : value);
-                            if (value != null) {
-                                mapsToRescan.add(svmClassValueMap);
-                            }
-                        }
+        var impl = (FeatureImpl.DuringAnalysisAccessImpl) access;
+        Set<JavaConstant> changed = new HashSet<>();
+        for (AnalysisType type : impl.getUniverse().getTypes()) {
+            if (!type.isReachable()) {
+                continue;
+            }
+            JavaConstant mirror = reflection.asJavaClass(OriginalClassProvider.getOriginalType(type));
+            JavaConstant existing = reflection.readFieldValue(classValueMap, mirror);
+            if (existing.isNull()) {
+                continue;
+            }
+            for (var entry : values.entrySet()) {
+                JavaConstant runtimeMap = entry.getValue();
+                if (!guest.invoke(containsKey, runtimeMap, mirror).asBoolean()) {
+                    /* ClassValue.get would run user code for an absent entry. Test identity first. */
+                    JavaConstant key = reflection.readFieldValue(identity, entry.getKey());
+                    if (guest.invoke(containsKey, existing, key).asBoolean()) {
+                        JavaConstant value = guest.invoke(get, entry.getKey(), mirror);
+                        guest.invoke(put, runtimeMap, mirror, value.isNull() ? nullMarker : value);
+                        changed.add(runtimeMap);
                     }
                 }
             }
-        } catch (IllegalAccessException ex) {
-            throw VMError.shouldNotReachHere(ex);
         }
 
         int numTypes = impl.getUniverse().getTypes().size();
-        ScanReason reason = new OtherReason("Manual rescan triggered from " + ClassValueFeature.class);
-        mapsToRescan.forEach(obj -> impl.rescanObject(obj, reason));
+        var reason = new OtherReason("Manual rescan triggered from " + ClassValueFeature.class);
+        changed.forEach(obj -> impl.getUniverse().getHeapScanner().rescanConstant(obj, reason));
         if (numTypes != impl.getUniverse().getTypes().size()) {
             access.requireAnalysisIteration();
         }

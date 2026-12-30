@@ -31,6 +31,7 @@ import static java.lang.constant.ConstantDescs.CD_MethodHandles_Lookup;
 import static java.lang.constant.ConstantDescs.CD_MethodType;
 import static java.lang.constant.ConstantDescs.CD_Object;
 import static java.lang.constant.ConstantDescs.CD_String;
+import static java.lang.constant.ConstantDescs.CD_int;
 
 import java.lang.classfile.ClassFile;
 import java.lang.constant.ClassDesc;
@@ -58,9 +59,8 @@ import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 
 /**
  * Tests the {@code registerBuildTimeBootstrapIndy} and {@code registerBuildTimeBootstrapCondy}
- * APIs by generating a class with ASM that uses custom bootstrap methods for invokedynamic and
- * constantdynamic, registering those bootstrap methods via the Feature API, and verifying that they
- * are resolved at build time.
+ * APIs by generating a class with the Class-File API. Registered bootstrap methods must resolve
+ * at build time. Unregistered methods must receive the declared argument types at run time.
  */
 public class BootstrapMethodTest {
 
@@ -145,6 +145,18 @@ public class BootstrapMethodTest {
         return "runtime-condy-resolved";
     }
 
+    @SuppressWarnings("unused")
+    public static Object runtimeArguments(MethodHandles.Lookup lookup, String name, Class<?> type, Class<?> marker, Object boxed, int... values) {
+        if (ImageInfo.inImageBuildtimeCode() || marker != BootstrapMethodTest.class || lookup.lookupClass() != generatedClass) {
+            throw new AssertionError("Unexpected bootstrap method context");
+        }
+        int sum = (Integer) boxed;
+        for (int value : values) {
+            sum += value;
+        }
+        return Integer.toString(sum);
+    }
+
     public static class TestFeature implements Feature {
         @Override
         public void duringSetup(DuringSetupAccess access) {
@@ -161,9 +173,16 @@ public class BootstrapMethodTest {
                 access.registerBuildTimeBootstrapIndy(indyBsm);
                 access.registerBuildTimeBootstrapCondy(condyBsm);
 
-                JVMCIFeatureAccess.DuringSetupAccess jvmciAccess = (JVMCIFeatureAccess.DuringSetupAccess) access;
-                jvmciAccess.registerBuildTimeBootstrapIndy(jvmciAccess.getMetaAccess().lookupJavaMethod(jvmciIndyBsm));
-                jvmciAccess.registerBuildTimeBootstrapCondy(jvmciAccess.getMetaAccess().lookupJavaMethod(jvmciCondyBsm));
+                if (FeatureTestUtils.inIsolatedGuest(access)) {
+                    // The isolated guest sees only the SDK. The feature bridge resolves each
+                    // executable in its defining VM and invokes the builder's JVMCI overload.
+                    access.registerBuildTimeBootstrapIndy(jvmciIndyBsm);
+                    access.registerBuildTimeBootstrapCondy(jvmciCondyBsm);
+                } else {
+                    JVMCIFeatureAccess.DuringSetupAccess jvmciAccess = (JVMCIFeatureAccess.DuringSetupAccess) access;
+                    jvmciAccess.registerBuildTimeBootstrapIndy(jvmciAccess.getMetaAccess().lookupJavaMethod(jvmciIndyBsm));
+                    jvmciAccess.registerBuildTimeBootstrapCondy(jvmciAccess.getMetaAccess().lookupJavaMethod(jvmciCondyBsm));
+                }
             } catch (NoSuchMethodException e) {
                 throw new RuntimeException(e);
             }
@@ -213,6 +232,11 @@ public class BootstrapMethodTest {
         DirectMethodHandleDesc runtimeCondyBsmHandle = MethodHandleDesc.ofMethod(
                         DirectMethodHandleDesc.Kind.STATIC, testClassDesc, "myRuntimeCondyBootstrap", condyBsmDesc);
 
+        MethodTypeDesc argumentsDesc = MethodTypeDesc.of(CD_Object, CD_MethodHandles_Lookup, CD_String, CD_Class, CD_Class, CD_Object, CD_int.arrayType());
+        DirectMethodHandleDesc arguments = MethodHandleDesc.ofMethod(DirectMethodHandleDesc.Kind.STATIC, testClassDesc, "runtimeArguments", argumentsDesc);
+        DynamicConstantDesc<?> withArgs = DynamicConstantDesc.ofNamed(arguments, "withArgs", CD_String, testClassDesc, 37, 2, 3);
+        DynamicConstantDesc<?> emptyArgs = DynamicConstantDesc.ofNamed(arguments, "emptyArgs", CD_String, testClassDesc, 37);
+
         MethodTypeDesc stringReturnDesc = MethodTypeDesc.of(CD_String);
 
         DynamicCallSiteDesc indyCallSite = DynamicCallSiteDesc.of(indyBsmHandle, "getValue", stringReturnDesc);
@@ -226,6 +250,9 @@ public class BootstrapMethodTest {
             cb.withVersion(ClassFile.JAVA_21_VERSION, 0);
             cb.withSuperclass(CD_Object);
             cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_SUPER);
+
+            cb.withMethodBody("withArgs", stringReturnDesc, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.ldc(withArgs).areturn());
+            cb.withMethodBody("emptyArgs", stringReturnDesc, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.ldc(emptyArgs).areturn());
 
             cb.withMethod("callIndy", stringReturnDesc, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
                             mb -> mb.withCode(code -> {
@@ -329,6 +356,12 @@ public class BootstrapMethodTest {
         Method loadRuntimeCondy = generatedClass.getDeclaredMethod("loadRuntimeCondy");
         String result = (String) loadRuntimeCondy.invoke(null);
         Assert.assertEquals("runtime-condy-resolved", result);
+    }
+
+    @Test
+    public void testBoxedAndVariableArityArguments() throws Exception {
+        Assert.assertEquals("42", generatedClass.getDeclaredMethod("withArgs").invoke(null));
+        Assert.assertEquals("37", generatedClass.getDeclaredMethod("emptyArgs").invoke(null));
     }
 
     @Test

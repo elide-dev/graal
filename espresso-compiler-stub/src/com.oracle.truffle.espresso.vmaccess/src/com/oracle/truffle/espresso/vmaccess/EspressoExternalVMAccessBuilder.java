@@ -128,6 +128,8 @@ public final class EspressoExternalVMAccessBuilder implements VMAccess.Builder {
         Context.Builder builder = Context.newBuilder();
         builder.option("java.ExposeJVMCIHelper", "true");
         builder.allowAllAccess(true);
+        // System.exit in the guest must terminate only this context.
+        builder.useSystemExit(false);
 
         if (classpath != null) {
             builder.option("java.Classpath", String.join(File.pathSeparator, classpath));
@@ -152,8 +154,12 @@ public final class EspressoExternalVMAccessBuilder implements VMAccess.Builder {
 
         Context context = builder.build();
         context.enter();
+        boolean ready = false;
         try {
             context.initialize("java");
+            VMAccess access = new EspressoExternalVMAccess(context);
+            ready = true;
+            return access;
         } catch (PolyglotException e) {
             if (e.isGuestException()) {
                 Value o = e.getGuestObject();
@@ -166,8 +172,12 @@ public final class EspressoExternalVMAccessBuilder implements VMAccess.Builder {
                 }
             }
             throw e;
+        } finally {
+            if (!ready) {
+                context.leave();
+                context.close(true);
+            }
         }
-        return new EspressoExternalVMAccess(context);
     }
 
     private static void processVmOption(String vmOption, Context.Builder builder) {

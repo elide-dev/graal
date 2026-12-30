@@ -27,11 +27,8 @@ package com.oracle.svm.util.dynamicaccess;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 
+import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.RuntimeJNIAccess;
-
-import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.OriginalFieldProvider;
-import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -48,7 +45,7 @@ public final class JVMCIRuntimeJNIAccess {
      */
     public static void register(ResolvedJavaType... types) {
         for (ResolvedJavaType type : types) {
-            RuntimeJNIAccess.register(OriginalClassProvider.getJavaClass(type));
+            JVMCIRegistrationSupport.forJNI().register(AccessCondition.unconditional(), false, type);
         }
     }
 
@@ -57,7 +54,7 @@ public final class JVMCIRuntimeJNIAccess {
      */
     public static void register(ResolvedJavaMethod... methods) {
         for (ResolvedJavaMethod method : methods) {
-            RuntimeJNIAccess.register(OriginalMethodProvider.getJavaMethod(method));
+            JVMCIRegistrationSupport.forJNI().register(AccessCondition.unconditional(), false, method);
         }
     }
 
@@ -66,7 +63,7 @@ public final class JVMCIRuntimeJNIAccess {
      */
     public static void register(ResolvedJavaField... fields) {
         for (ResolvedJavaField field : fields) {
-            RuntimeJNIAccess.register(OriginalFieldProvider.getJavaField(field));
+            JVMCIRegistrationSupport.forJNI().register(AccessCondition.unconditional(), false, false, field);
         }
     }
 

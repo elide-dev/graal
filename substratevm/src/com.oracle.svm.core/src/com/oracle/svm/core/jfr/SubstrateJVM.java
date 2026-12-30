@@ -304,15 +304,6 @@ public class SubstrateJVM {
         return get().eventThrottler;
     }
 
-    @Fold
-    public static boolean shouldRegisterVThreadsEagerly() {
-        /*
-         * In a signal handler, we can only execute async-signal-safe code. Registering vthreads
-         * in the thread repository is therefore impossible, and we need to do that eagerly.
-         */
-        return HasJfrSupport.get() && JfrOptions.SignalHandlerBasedExecutionSampler.getValue();
-    }
-
     @Uninterruptible(reason = "Prevent races with VM operations that start/stop recording.", callerMustBe = true)
     protected boolean isRecording() {
         return recording;

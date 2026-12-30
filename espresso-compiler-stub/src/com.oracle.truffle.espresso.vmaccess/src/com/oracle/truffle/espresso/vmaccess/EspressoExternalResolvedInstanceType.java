@@ -287,7 +287,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
     @Override
     public void link() {
         try {
-            access.invokeJVMCIHelper("link", metaObject);
+            access.linkInGuest(this);
         } catch (PolyglotException e) {
             throw throwHostException(e);
         }
@@ -319,7 +319,8 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     public String getSourceFileName() {
-        return access.invokeJVMCIHelper("getSourceFileName", getMetaObject()).asString();
+        Value sourceFile = access.invokeJVMCIHelper("getSourceFileName", getMetaObject());
+        return sourceFile.isNull() ? null : sourceFile.asString();
     }
 
     private boolean isLocalOrAnonymousClass() {
@@ -364,7 +365,16 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     public ResolvedJavaMethod getEnclosingMethod() {
-        throw JVMCIError.unimplemented();
+        try {
+            Value mirror = getMetaObject().getMember("class");
+            Value executable = mirror.invokeMember("getEnclosingMethod");
+            if (executable.isNull()) {
+                executable = mirror.invokeMember("getEnclosingConstructor");
+            }
+            return executable.isNull() ? null : EspressoExternalConstantReflectionProvider.methodAsJavaResolvedMethod(executable, access);
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
     }
 
     @Override

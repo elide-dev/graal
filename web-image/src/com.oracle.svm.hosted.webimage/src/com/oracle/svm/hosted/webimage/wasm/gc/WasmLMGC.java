@@ -65,7 +65,7 @@ import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.core.hub.InteriorObjRefWalker;
 import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.thread.NativeVMOperation;
 import com.oracle.svm.core.thread.NativeVMOperationData;
@@ -402,13 +402,13 @@ public class WasmLMGC implements GC {
              * NullPointerExceptions fatal errors. This ensures that we fail early at the place
              * where the fatal error reporting can still dump the full stack trace.
              */
-            ImplicitExceptions.activateImplicitExceptionsAreFatal();
+            ImplicitExceptionRuntimeCalls.activateImplicitExceptionsAreFatal();
             try {
                 WasmLMGC.getGC().collectOperation((CollectionVMOperationData) data);
             } catch (Throwable t) {
                 throw VMError.shouldNotReachHere(t);
             } finally {
-                ImplicitExceptions.deactivateImplicitExceptionsAreFatal();
+                ImplicitExceptionRuntimeCalls.deactivateImplicitExceptionsAreFatal();
             }
         }
 

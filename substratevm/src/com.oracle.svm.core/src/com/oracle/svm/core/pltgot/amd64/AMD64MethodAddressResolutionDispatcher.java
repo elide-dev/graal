@@ -26,15 +26,16 @@ package com.oracle.svm.core.pltgot.amd64;
 
 import static com.oracle.svm.core.pltgot.ExitMethodAddressResolutionNode.exitMethodAddressResolution;
 
-import com.oracle.svm.shared.NeverInline;
-import com.oracle.svm.shared.Uninterruptible;
+import org.graalvm.word.impl.Word;
+
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.pltgot.MethodAddressResolutionDispatcher;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.StubCallingConvention;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.nodes.UnreachableNode;
-import org.graalvm.word.impl.Word;
 
 public final class AMD64MethodAddressResolutionDispatcher extends MethodAddressResolutionDispatcher {
     /**

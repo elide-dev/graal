@@ -28,8 +28,8 @@ import java.util.HashSet;
 import java.util.Set;
 
 import com.oracle.svm.core.graal.code.CGlobalDataIndirectReference;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 import com.oracle.svm.hosted.code.HostedPatcher;
 import com.oracle.svm.hosted.image.NativeImage;
 

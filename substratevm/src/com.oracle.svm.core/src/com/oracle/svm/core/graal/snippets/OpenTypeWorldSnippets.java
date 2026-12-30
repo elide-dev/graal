@@ -43,6 +43,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.core.graal.snippets.OpenTypeWorldTypeCheck;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
@@ -51,8 +52,6 @@ import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
@@ -64,6 +63,7 @@ import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.Node.ConstantNodeParameter;
 import jdk.graal.compiler.graph.Node.NodeIntrinsic;
+import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.PiNode;
 import jdk.graal.compiler.nodes.SnippetAnchorNode;
@@ -92,10 +92,15 @@ import jdk.vm.ci.meta.JavaTypeProfile;
  */
 public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippets {
     private static final SubstrateForeignCallDescriptor OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK = SnippetRuntime.findForeignCall(
-                    OpenTypeWorldSnippets.class, "outlinedIterativeInterfaceTypeCheck", NO_SIDE_EFFECT);
+                    OpenTypeWorldTypeCheck.class, "outlinedIterativeInterfaceTypeCheck", NO_SIDE_EFFECT);
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK);
+    }
+
+    @Fold
+    static ForeignCallDescriptor interfaceTypeCheckDescriptor() {
+        return OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK;
     }
 
     @NodeIntrinsic(ForeignCallNode.class)
@@ -301,33 +306,10 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
             return hashedInterfaceTypeCheck(interfaceID, checkedHub) ? trueValue : falseValue;
         }
         if (outlineIterativeTypeCheck) {
-            return callOutlinedIterativeInterfaceTypeCheck(OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK, interfaceID, checkedHub) ? trueValue : falseValue;
+            return callOutlinedIterativeInterfaceTypeCheck(interfaceTypeCheckDescriptor(), interfaceID, checkedHub) ? trueValue : falseValue;
         } else {
-            return iterativeInterfaceTypeCheck(interfaceID, checkedHub) ? trueValue : falseValue;
+            return OpenTypeWorldTypeCheck.iterativeInterfaceTypeCheck(interfaceID, checkedHub) ? trueValue : falseValue;
         }
-    }
-
-    @DuplicatedInNativeCode
-    private static boolean iterativeInterfaceTypeCheck(int interfaceID, DynamicHub checkedHub) {
-        int numClassTypes = checkedHub.getNumClassTypes();
-        int numInterfaceTypes = checkedHub.getNumIterableInterfaceTypes();
-        int[] checkedTypeIds = checkedHub.getOpenTypeWorldTypeCheckSlots();
-        for (int i = 0; i < numInterfaceTypes * 2; i += 2) {
-            // int checkedInterfaceId = checkedTypeIds[numClassTypes + i];
-            int offset = (int) ObjectLayoutCompilerSupport.getArrayElementOffset(ImageSingletons.lookup(ObjectLayout.class), JavaKind.Int, numClassTypes + i);
-            // GR-51603 can make a floating read
-            int checkedInterfaceId = ObjectAccess.readInt(checkedTypeIds, offset, NamedLocationIdentity.FINAL_LOCATION);
-            if (checkedInterfaceId == interfaceID) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    @Uninterruptible(reason = "Only calls accessors that read immutable type-check metadata.", calleeMustBe = false)
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    private static boolean outlinedIterativeInterfaceTypeCheck(int interfaceID, Object checkedHub) {
-        return iterativeInterfaceTypeCheck(interfaceID, GraalDirectives.uncheckedCast(checkedHub, DynamicHub.class));
     }
 
     /**
@@ -420,7 +402,7 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
         /// hierarchy assumptions are unavailable.
         protected SnippetTemplate.Arguments makeArgumentsForInexactType(InstanceOfUsageReplacer replacer, LoweringTool tool, InstanceOfNode node, DynamicHub hub) {
             SnippetTemplate.Arguments args = new SnippetTemplate.Arguments(instanceOf, node.graph(), tool.getLoweringStage());
-            TypeSnippets.Hints hints = createHints(node);
+            TypeSnippets.Hints hints = createHints(node, tool);
             args.addVarargs("hints", DynamicHub.class, StampFactory.forKind(JavaKind.Object), hints.hubs());
             args.addVarargs("hintIsPositive", boolean.class, StampFactory.forKind(JavaKind.Boolean), hints.isPositive());
             args.add("object", node.getValue());
@@ -438,16 +420,16 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
         }
 
         /** Creates exact-hub hints for a type check, or an empty set if no profile is available. */
-        private TypeSnippets.Hints createHints(InstanceOfNode node) {
+        private TypeSnippets.Hints createHints(InstanceOfNode node, LoweringTool tool) {
             if (node.profile() == null) {
-                return new TypeSnippets.Hints(new DynamicHub[0], new boolean[0]);
+                return new TypeSnippets.Hints(new ConstantNode[0], new boolean[0]);
             }
             JavaTypeProfile profile = node.profile();
             OptionValues optionValues = node.getOptions();
             Assumptions assumptions = node.graph().getAssumptions();
             int maxHints = getTypeCheckMaxHints(node.getCheckedStamp().type().isInterface(), optionValues);
             TypeCheckHints hintInfo = new TypeCheckHints(node.type(), profile, assumptions, getTypeCheckMinProfileHitProbability(optionValues), maxHints);
-            return TypeSnippets.createHints(hintInfo, false);
+            return TypeSnippets.createHints(hintInfo, false, tool, node);
         }
     }
 

@@ -26,19 +26,14 @@
 
 package com.oracle.svm.core.option;
 
-import com.oracle.svm.shared.option.CommonOptionNames;
-
-import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 
 /**
- * Common options handled in the driver. See usages of {@link CommonOptionNames}.
+ * Aliases for the common option keys shared with the runtime parser.
  */
 public class CommonOptions {
 
-    @Option(name = CommonOptionNames.PrintFlags, help = "Show available options based on comma-separated option-types (allowed categories: User, Expert, Debug).")//
-    public static final OptionKey<String> PrintFlags = new OptionKey<>(null);
+    public static final OptionKey<String> PrintFlags = com.oracle.svm.guest.staging.option.CommonOptions.PrintFlags;
 
-    @Option(name = CommonOptionNames.PrintFlagsWithExtraHelp, help = "Print extra help, if available, based on comma-separated option names. Pass * to show all options that contain extra help.")//
-    public static final OptionKey<String> PrintFlagsWithExtraHelp = new OptionKey<>(null);
+    public static final OptionKey<String> PrintFlagsWithExtraHelp = com.oracle.svm.guest.staging.option.CommonOptions.PrintFlagsWithExtraHelp;
 }

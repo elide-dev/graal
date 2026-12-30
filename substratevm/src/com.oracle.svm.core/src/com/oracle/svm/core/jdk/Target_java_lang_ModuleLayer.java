@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,19 +27,14 @@ package com.oracle.svm.core.jdk;
 import static com.oracle.svm.core.annotate.RecomputeFieldValue.Kind.None;
 
 import java.lang.module.Configuration;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
-
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
-import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
-import jdk.internal.loader.ClassLoaderValue;
 import jdk.internal.module.ServicesCatalog;
 
 @SuppressWarnings("unused")
@@ -56,14 +51,6 @@ final class Target_java_lang_ModuleLayer {
     @Alias volatile Set<Module> modules;
 
     @Alias volatile ServicesCatalog servicesCatalog;
-
-    @Substitute
-    public static ModuleLayer boot() {
-        return RuntimeModuleSupport.singleton().getBootLayer();
-    }
-
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ModuleLayerCLVTransformer.class, isFinal = true) //
-    static ClassLoaderValue<List<ModuleLayer>> CLV;
 }
 
 final class ModuleLayerSubstitutionsSupport {
@@ -90,12 +77,5 @@ final class ModuleLayerSubstitutionsSupport {
          * augmentation ran.
          */
         target.servicesCatalog = null;
-    }
-}
-
-final class ModuleLayerCLVTransformer implements FieldValueTransformer {
-    @Override
-    public Object transform(Object receiver, Object originalValue) {
-        return originalValue != null ? RuntimeClassLoaderValueSupport.instance().moduleLayerCLV : null;
     }
 }

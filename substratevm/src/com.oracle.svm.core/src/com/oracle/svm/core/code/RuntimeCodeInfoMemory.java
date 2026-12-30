@@ -48,6 +48,7 @@ import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
@@ -56,7 +57,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.internal.misc.Unsafe;
 
 /**
@@ -74,7 +74,7 @@ import jdk.internal.misc.Unsafe;
 public class RuntimeCodeInfoMemory {
     private static final int MAX_CODE_INFO_ENTRIES_TO_PRINT = 500_000;
 
-    @Fold
+    @GuestFold
     public static RuntimeCodeInfoMemory singleton() {
         return ImageSingletons.lookup(RuntimeCodeInfoMemory.class);
     }

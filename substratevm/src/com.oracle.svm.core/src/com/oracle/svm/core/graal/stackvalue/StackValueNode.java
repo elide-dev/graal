@@ -27,6 +27,8 @@ package com.oracle.svm.core.graal.stackvalue;
 import org.graalvm.nativeimage.StackValue;
 
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.snippets.StackValueRuntimeCalls;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.PermanentBailoutException;
@@ -35,8 +37,14 @@ import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.nodeinfo.NodeCycles;
 import jdk.graal.compiler.nodeinfo.NodeInfo;
 import jdk.graal.compiler.nodeinfo.NodeSize;
+import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
+import jdk.graal.compiler.nodes.ConstantNode;
+import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.calc.IntegerEqualsNode;
+import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode.BytecodeExceptionKind;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /** @see LoweredStackValueNode */
@@ -90,7 +98,18 @@ public class StackValueNode extends AbstractStackValueNode {
      */
     public static ValueNode create(long numElements, long elementSize, GraphBuilderContext b, boolean disallowVirtualThread) {
         int sizeInBytes = computeSizeInBytes(numElements, elementSize);
-        return create(sizeInBytes, b.getGraph().method(), b.bci(), disallowVirtualThread);
+        if (needsVirtualThreadCheck(b.getMethod(), disallowVirtualThread)) {
+            /*
+             * Retain the exception edge at the original call site, including when this method is
+             * inlined into a caller with a handler. Lowering selects a preallocated exception
+             * when heap access is restricted.
+             */
+            ResolvedJavaMethod isVirtual = JVMCIReflectionUtil.getUniqueDeclaredMethod(b.getMetaAccess(), StackValueRuntimeCalls.class, "isVirtualThread");
+            b.handleReplacedInvoke(InvokeKind.Static, isVirtual, ValueNode.EMPTY_ARRAY, false);
+            var platformThread = b.add(IntegerEqualsNode.create(b.pop(JavaKind.Int), b.add(ConstantNode.forInt(0)), NodeView.DEFAULT));
+            b.emitBytecodeExceptionCheck(platformThread, true, BytecodeExceptionKind.ILLEGAL_THREAD_STATE);
+        }
+        return create(sizeInBytes, b.getMethod(), b.bci(), false);
     }
 
     public static ValueNode createShared(long numElements, long elementSize, GraphBuilderContext b, boolean disallowVirtualThread) {

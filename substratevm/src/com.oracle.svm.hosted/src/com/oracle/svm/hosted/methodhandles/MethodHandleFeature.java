@@ -32,20 +32,14 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
 import java.lang.ref.SoftReference;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Member;
-import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.ObjectScanner;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
@@ -54,27 +48,30 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.NewEmptyArrayFieldValueTransformer;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.invoke.MethodHandleIntrinsic;
-import com.oracle.svm.core.methodhandles.MethodTypeInternTable;
-import com.oracle.svm.guest.staging.util.AbstractImageHeapList;
-import com.oracle.svm.guest.staging.util.ImageHeapList;
+import com.oracle.svm.guest.staging.core.invoke.MethodHandleCaches;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.vmaccess.VMAccess;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 import sun.invoke.util.ValueConversions;
 import sun.invoke.util.Wrapper;
 
@@ -107,12 +104,13 @@ import sun.invoke.util.Wrapper;
 @SuppressWarnings("unused")
 public class MethodHandleFeature implements InternalFeature {
 
-    private Method memberNameIsMethod;
-    private Method memberNameIsConstructor;
-    private Method memberNameIsField;
-    private Method memberNameGetMethodType;
-    private Field typedAccessors;
-    private Field typedCollectors;
+    private ResolvedJavaMethod memberNameIsMethod;
+    private ResolvedJavaMethod memberNameIsConstructor;
+    private ResolvedJavaMethod memberNameIsField;
+    private ResolvedJavaMethod memberNameGetMethodType;
+    private ResolvedJavaMethod lookupMember;
+    private ResolvedJavaField typedAccessors;
+    private ResolvedJavaField typedCollectors;
 
     /**
      * Deduplicate {@link MethodType} instances reached from code and persisted layers before adding
@@ -122,145 +120,136 @@ public class MethodHandleFeature implements InternalFeature {
      * equivalent image heap object is not part of the table and subsequently fails a comparison.
      * Only the application layer collects the types for the runtime table.
      */
-    private final EconomicSet<MethodType> registeredMethodTypes = EconomicSet.create();
-    private AbstractImageHeapList<MethodType> initialTypes;
+    private JavaConstant runtimeMethodTypeInternTable;
+    private ResolvedJavaMethod referencedKeySetAdd;
 
     private final Object heapSpeciesDataLock = new Object();
-    private EconomicSet<Object> heapSpeciesData = EconomicSet.create();
+    private EconomicSet<JavaConstant> heapSpeciesData = EconomicSet.create();
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        Class<?> memberNameClass = ReflectionUtil.lookupClass("java.lang.invoke.MemberName");
-        memberNameIsMethod = ReflectionUtil.lookupMethod(memberNameClass, "isMethod");
-        memberNameIsConstructor = ReflectionUtil.lookupMethod(memberNameClass, "isConstructor");
-        memberNameIsField = ReflectionUtil.lookupMethod(memberNameClass, "isField");
-        memberNameGetMethodType = ReflectionUtil.lookupMethod(memberNameClass, "getMethodType");
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType memberNameClass = guest.lookupBootClassLoaderType("java.lang.invoke.MemberName");
+        memberNameIsMethod = guest.lookupMethod(memberNameClass, "isMethod");
+        memberNameIsConstructor = guest.lookupMethod(memberNameClass, "isConstructor");
+        memberNameIsField = guest.lookupMethod(memberNameClass, "isField");
+        memberNameGetMethodType = guest.lookupMethod(memberNameClass, "getMethodType");
+        ResolvedJavaType caches = guest.lookupType(MethodHandleCaches.class);
+        lookupMember = guest.lookupMethod(caches, "lookupMember", Member.class, MethodType.class, boolean.class);
 
-        Class<?> arrayAccessorClass = ReflectionUtil.lookupClass("java.lang.invoke.MethodHandleImpl$ArrayAccessor");
-        typedAccessors = ReflectionUtil.lookupField(arrayAccessorClass, "TYPED_ACCESSORS");
-        Class<?> makersClass = ReflectionUtil.lookupClass("java.lang.invoke.MethodHandleImpl$Makers");
-        typedCollectors = ReflectionUtil.lookupField(makersClass, "TYPED_COLLECTORS");
+        typedAccessors = field("java.lang.invoke.MethodHandleImpl$ArrayAccessor", "TYPED_ACCESSORS");
+        typedCollectors = field("java.lang.invoke.MethodHandleImpl$Makers", "TYPED_COLLECTORS");
 
         var accessImpl = (DuringSetupAccessImpl) access;
         if (ImageLayerBuildingSupport.lastImageBuild()) {
-            initialTypes = ImageHeapList.create(MethodType.class, Comparator.comparing(MethodType::toMethodDescriptorString));
-            accessImpl.registerObjectReachabilityHandler(this::registerHeapMethodType, MethodType.class);
+            ResolvedJavaType referencedKeySet = guest.lookupBootClassLoaderType("jdk.internal.util.ReferencedKeySet");
+            ResolvedJavaMethod create = guest.lookupMethod(referencedKeySet, "create", boolean.class, Supplier.class);
+            JavaConstant supplier = guest.invokeStatic(guest.lookupMethod(caches, "internTableSupplier"));
+            runtimeMethodTypeInternTable = guest.invokeStatic(create, JavaConstant.forBoolean(false), supplier);
+            referencedKeySetAdd = guest.lookupMethod(referencedKeySet, "add", Object.class);
+            accessImpl.registerObjectReachabilityHandler(this::registerHeapMethodType, guest.lookupType(MethodType.class));
         }
 
         MethodHandleInvokerRenamingSubstitutionProcessor substitutionProcessor = new MethodHandleInvokerRenamingSubstitutionProcessor(accessImpl.getBigBang());
         ImageSingletons.add(MethodHandleInvokerRenamingSubstitutionProcessor.class, substitutionProcessor);
         accessImpl.registerSubstitutionProcessor(substitutionProcessor);
 
-        accessImpl.registerObjectReachabilityHandler(member -> registerHeapMemberName((Member) member), memberNameClass);
-        Class<?> speciesDataClass = ReflectionUtil.lookupClass("java.lang.invoke.BoundMethodHandle$SpeciesData");
-        accessImpl.registerObjectReachabilityHandler(this::registerHeapSpeciesData, speciesDataClass);
+        accessImpl.registerObjectReachabilityHandler(this::registerHeapMemberName, memberNameClass);
+        accessImpl.registerObjectReachabilityHandler(this::registerHeapSpeciesData, guest.lookupBootClassLoaderType("java.lang.invoke.BoundMethodHandle$SpeciesData"));
+    }
+
+    private static ResolvedJavaField field(String className, String fieldName) {
+        return JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupBootClassLoaderType(className), fieldName);
+    }
+
+    private abstract static class CacheTransformer implements JVMCIFieldValueTransformerWithAvailability {
+        @Override
+        public boolean isAvailable() {
+            return BuildPhaseProvider.isHostedUniverseBuilt();
+        }
+    }
+
+    /** Copy only the cache entries selected by analysis. Leave both keys and values in the guest. */
+    private static JavaConstant filterCache(JavaConstant original, JavaConstant result, Predicate<JavaConstant> include) {
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaMethod entries = guest.lookupMethod(guest.lookupType(MethodHandleCaches.class), "entries", Map.class);
+        ResolvedJavaMethod getKey = guest.lookupMethod(guest.lookupType(Map.Entry.class), "getKey");
+        ResolvedJavaMethod getValue = guest.lookupMethod(guest.lookupType(Map.Entry.class), "getValue");
+        ResolvedJavaMethod put = guest.lookupMethod(guest.lookupType(Map.class), "put", Object.class, Object.class);
+        guest.asGuestArrayElements(guest.invokeStatic(entries, original), guest.lookupType(Object.class)).forEach(entry -> {
+            JavaConstant value = guest.invoke(getValue, entry);
+            if (include.test(value)) {
+                guest.invoke(put, result, guest.invoke(getKey, entry), value);
+            }
+        });
+        return result;
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         var access = (BeforeAnalysisAccessImpl) a;
 
-        /*
-         * MethodType can share its immutable parameter array when changing the return type.
-         * Whether this happened in the builder depends on which method type was interned first.
-         * Canonicalize the image field only, keeping class identity and parameter order intact.
-         */
-        var parameterArrays = new ConcurrentHashMap<List<Class<?>>, Class<?>[]>();
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(MethodType.class, "ptypes"), (_, original) -> {
-            Class<?>[] types = (Class<?>[]) original;
-            return types.length == 0 ? types : parameterArrays.computeIfAbsent(Arrays.asList(types), _ -> types.clone());
-        });
-
-        eagerlyInitializeMHImplFunctions();
-        eagerlyInitializeMHImplConstantHandles();
-        eagerlyInitializeInvokersFunctions();
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType methodHandleImpl = guest.lookupBootClassLoaderType("java.lang.invoke.MethodHandleImpl");
+        eagerlyInitializeFunctions(methodHandleImpl, "NFS", "getFunction", byte.class);
+        eagerlyInitializeFunctions(methodHandleImpl, "HANDLES", "getConstantHandle", int.class);
+        eagerlyInitializeFunctions(guest.lookupBootClassLoaderType("java.lang.invoke.Invokers"), "NFS", "getFunction", byte.class);
         eagerlyInitializeValueConversionsCaches();
         eagerlyInitializeCallSite();
         eagerlyInitializeLazyInitializingVarHandle();
 
-        access.registerSubtypeReachabilityHandler(MethodHandleFeature::registerVarHandleMethodsForReflection, VarHandle.class);
-        access.registerSubtypeReachabilityHandler(MethodHandleFeature::scanBoundMethodHandle, ReflectionUtil.lookupClass("java.lang.invoke.BoundMethodHandle"));
+        access.registerSubtypeReachabilityHandler(MethodHandleFeature::registerVarHandleMethodsForReflection, guest.lookupType(VarHandle.class));
+        access.registerSubtypeReachabilityHandler(MethodHandleFeature::scanBoundMethodHandle, guest.lookupBootClassLoaderType("java.lang.invoke.BoundMethodHandle"));
 
         AnalysisMetaAccess metaAccess = access.getMetaAccess();
         ImageHeapScanner heapScanner = access.getUniverse().getHeapScanner();
-        var hostedValuesProvider = access.getUniverse().getHostedValuesProvider();
-
-        access.registerFieldValueTransformer(
-                        ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.invoke.ClassSpecializer"), "cache"),
-                        new FieldValueTransformerWithAvailability() {
-                            // JVMCI migration blocked by GR-72590: Migrate MethodHandleFeature to
-                            // terminus
-                            private static final Class<?> SPECIES_DATA_CLASS = ReflectionUtil.lookupClass("java.lang.invoke.ClassSpecializer$SpeciesData");
-
-                            /*
-                             * The value of the ClassSpecializer.cache is not seen by the analysis
-                             * because the transformer declares the AfterAnalysis availability. This
-                             * is unsafe, and it relies on the fact that the underlying data
-                             * structure, a ConcurrentHashMap, was already seen by the analysis from
-                             * other uses, and that the analysis already has a full view of its type
-                             * structure. GR-46027 will implement a safe solution.
-                             */
-                            @Override
-                            public boolean isAvailable() {
-                                return BuildPhaseProvider.isHostedUniverseBuilt();
-                            }
-
-                            @Override
-                            @SuppressWarnings("unchecked")
-                            public Object transform(Object receiver, Object originalValue) {
-                                ConcurrentHashMap<Object, Object> originalMap = (ConcurrentHashMap<Object, Object>) originalValue;
-                                EconomicSet<Object> reachableSpeciesData = takeReachableSpeciesData();
-                                ConcurrentHashMap<Object, Object> filteredMap = new ConcurrentHashMap<>();
-                                originalMap.forEach((key, speciesData) -> {
-                                    if (reachableSpeciesData.contains(speciesData)) {
-                                        filteredMap.put(key, speciesData);
-                                    }
-                                });
-                                return filteredMap;
-                            }
-                        });
-        access.registerFieldValueTransformer(
-                        JVMCIReflectionUtil.getUniqueDeclaredField(access.findTypeByName("java.lang.invoke.DirectMethodHandle").unwrapTowardsOriginalType(), "ACCESSOR_FORMS"),
-                        NewEmptyArrayFieldValueTransformer.INSTANCE);
+        /*
+         * The cache is not seen by analysis until the hosted universe is built. This still relies
+         * on ConcurrentHashMap having been reached and fully analysed through other uses (GR-46027).
+         */
+        access.registerFieldValueTransformer(field("java.lang.invoke.ClassSpecializer", "cache"), new CacheTransformer() {
+            @Override
+            public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                JavaConstant filtered = JVMCIReflectionUtil.newInstance(guest.lookupType(ConcurrentHashMap.class));
+                return filterCache(originalValue, filtered, takeReachableSpeciesData()::contains);
+            }
+        });
+        access.registerFieldValueTransformer(field("java.lang.invoke.DirectMethodHandle", "ACCESSOR_FORMS"), NewEmptyArrayFieldValueTransformer.INSTANCE);
         if (ImageLayerBuildingSupport.lastImageBuild()) {
-            access.registerFieldValueTransformer(ReflectionUtil.lookupField(MethodTypeInternTable.class, "initialTypes"), (receiver, originalValue) -> initialTypes);
+            access.registerFieldValueTransformer(
+                            field("java.lang.invoke.MethodType", "internTable"),
+                            (receiver, originalValue) -> runtimeMethodTypeInternTable);
             if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
                 /*
                  * Shared layer code can use MethodTypes that are never visited by this layer's
                  * reachability callbacks. Keep them in the runtime intern table so that runtime
                  * lookups return the same objects as those embedded in shared layer code.
                  */
-                HostedImageLayerBuildingSupport.singleton().getLoader().forEachPersistedMethodType(this::registerHeapMethodType);
+                HostedImageLayerBuildingSupport.singleton().getLoader().forEachPersistedMethodType(type -> registerHeapMethodType(guest.getSnippetReflection().forObject(type)));
             }
         }
 
         // We initialize most of method-handle-related classes eagerly.
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.lang.invoke.MethodHandleImpl", "ARRAYS"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.lang.invoke.ClassSpecializer$SpeciesData", "factories"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.lang.invoke.ClassSpecializer$SpeciesData", "nominalGetters"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.lang.invoke.MethodType", "form"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.lang.invoke.SimpleMethodHandle", "BMH_SPECIES"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("jdk.internal.reflect.ReflectionFactory", "config"));
+        access.allowStableFieldFoldingBeforeAnalysis(field("java.lang.invoke.MethodHandleImpl", "ARRAYS"));
+        access.allowStableFieldFoldingBeforeAnalysis(field("java.lang.invoke.ClassSpecializer$SpeciesData", "factories"));
+        access.allowStableFieldFoldingBeforeAnalysis(field("java.lang.invoke.ClassSpecializer$SpeciesData", "nominalGetters"));
+        access.allowStableFieldFoldingBeforeAnalysis(field("java.lang.invoke.MethodType", "form"));
+        access.allowStableFieldFoldingBeforeAnalysis(field("java.lang.invoke.SimpleMethodHandle", "BMH_SPECIES"));
+        access.allowStableFieldFoldingBeforeAnalysis(field("jdk.internal.reflect.ReflectionFactory", "config"));
 
-        FieldValueTransformerWithAvailability methodHandleArrayTransformer = new FieldValueTransformerWithAvailability() {
-            // JVMCI migration blocked by GR-72590: Migrate MethodHandleFeature to terminus
+        CacheTransformer methodHandleArrayTransformer = new CacheTransformer() {
             @Override
-            public boolean isAvailable() {
-                return BuildPhaseProvider.isHostedUniverseBuilt();
-            }
-
-            @Override
-            @SuppressWarnings("unchecked")
-            public Object transform(Object receiver, Object originalValue) {
-                MethodHandle[] originalArray = (MethodHandle[]) originalValue;
-                MethodHandle[] filteredArray = new MethodHandle[originalArray.length];
-                for (int i = 0; i < originalArray.length; i++) {
-                    MethodHandle handle = originalArray[i];
-                    if (handle != null && heapScanner.isObjectReachable(hostedValuesProvider.forObject(handle))) {
-                        filteredArray[i] = handle;
+            public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                var reflection = guest.getProviders().getConstantReflection();
+                int length = reflection.readArrayLength(originalValue);
+                JavaConstant filtered = JVMCIReflectionUtil.newArrayInstance(guest.lookupType(MethodHandle.class), length);
+                for (int i = 0; i < length; i++) {
+                    JavaConstant handle = reflection.readArrayElement(originalValue, i);
+                    if (!handle.isNull() && heapScanner.isObjectReachable(handle)) {
+                        guest.writeArrayElement(filtered, i, handle);
                     }
                 }
-                return filteredArray;
+                return filtered;
             }
         };
 
@@ -272,56 +261,33 @@ public class MethodHandleFeature implements InternalFeature {
          * handle that was not yet cached during static analysis, in which case image building would
          * fail because new types would be made reachable after analysis.
          */
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.invoke.ClassSpecializer$SpeciesData"), "transformHelpers"), methodHandleArrayTransformer);
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.invoke.MethodHandleImpl"), "ARRAYS"), methodHandleArrayTransformer);
+        access.registerFieldValueTransformer(field("java.lang.invoke.ClassSpecializer$SpeciesData", "transformHelpers"), methodHandleArrayTransformer);
+        access.registerFieldValueTransformer(field("java.lang.invoke.MethodHandleImpl", "ARRAYS"), methodHandleArrayTransformer);
 
-        /*
-         * StringConcatFactory$InlineHiddenClassStrategy was added in JDK 24, as well as its CACHE
-         * field, so there is no need to filter for previous JDK versions.
-         */
-        Class<?> referencedKeyMapClazz = ReflectionUtil.lookupClass("jdk.internal.util.ReferencedKeyMap");
-        Method createMethod = ReflectionUtil.lookupMethod(referencedKeyMapClazz, "create", boolean.class, Supplier.class);
-        Method concurrentHashMapSupplierMethod = ReflectionUtil.lookupMethod(referencedKeyMapClazz, "concurrentHashMapSupplier");
-        Class<?> methodHandlePair = ReflectionUtil.lookupClass("java.lang.invoke.StringConcatFactory$InlineHiddenClassStrategy$MethodHandlePair");
-        Method constructorGetter = ReflectionUtil.lookupMethod(methodHandlePair, "constructor");
-        Method concatenatorGetter = ReflectionUtil.lookupMethod(methodHandlePair, "concatenator");
-
-        /*
-         * StringConcatFactory$InlineHiddenClassStrategy.CACHE is a cache like
-         * SpeciesData.transformHelpers, so it needs a similar transformation for the same reasons.
-         */
-        access.registerFieldValueTransformer(
-                        ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.invoke.StringConcatFactory$InlineHiddenClassStrategy"), "CACHE"),
-                        new FieldValueTransformerWithAvailability() {
-                            // JVMCI migration blocked by GR-72590: Migrate MethodHandleFeature to
-                            // terminus
-                            @Override
-                            public boolean isAvailable() {
-                                return BuildPhaseProvider.isHostedUniverseBuilt();
-                            }
-
-                            @Override
-                            @SuppressWarnings("unchecked")
-                            public Object transform(Object receiver, Object originalValue) {
-                                Map<Object, SoftReference<Object>> cache = (Map<Object, SoftReference<Object>>) originalValue;
-                                Map<Object, Object> result = ReflectionUtil.invokeMethod(createMethod, null, true, ReflectionUtil.invokeMethod(concurrentHashMapSupplierMethod, null));
-
-                                for (var entry : cache.entrySet()) {
-                                    SoftReference<Object> value = entry.getValue();
-                                    Object object = value.get();
-                                    if (object != null) {
-                                        MethodHandle constructor = ReflectionUtil.invokeMethod(constructorGetter, object);
-                                        MethodHandle concatenator = ReflectionUtil.invokeMethod(concatenatorGetter, object);
-                                        if (constructor != null && concatenator != null && heapScanner.isObjectReachable(hostedValuesProvider.forObject(constructor)) &&
-                                                        heapScanner.isObjectReachable(hostedValuesProvider.forObject(concatenator))) {
-                                            result.put(entry.getKey(), value);
-                                        }
-                                    }
-                                }
-
-                                return result;
-                            }
-                        });
+        /* Only retain string concatenation pairs for which both handles are already reachable. */
+        String strategy = "java.lang.invoke.StringConcatFactory$InlineHiddenClassStrategy";
+        ResolvedJavaType referencedKeyMap = guest.lookupBootClassLoaderType("jdk.internal.util.ReferencedKeyMap");
+        ResolvedJavaMethod create = guest.lookupMethod(referencedKeyMap, "create", boolean.class, Supplier.class);
+        ResolvedJavaMethod supplier = guest.lookupMethod(referencedKeyMap, "concurrentHashMapSupplier");
+        ResolvedJavaType pair = guest.lookupBootClassLoaderType(strategy + "$MethodHandlePair");
+        ResolvedJavaMethod constructorGetter = guest.lookupMethod(pair, "constructor");
+        ResolvedJavaMethod concatenatorGetter = guest.lookupMethod(pair, "concatenator");
+        ResolvedJavaMethod get = guest.lookupMethod(guest.lookupType(SoftReference.class), "get");
+        access.registerFieldValueTransformer(field(strategy, "CACHE"), new CacheTransformer() {
+            @Override
+            public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                JavaConstant result = guest.invokeStatic(create, JavaConstant.forBoolean(true), guest.invokeStatic(supplier));
+                return filterCache(originalValue, result, value -> {
+                    JavaConstant object = guest.invoke(get, value);
+                    if (object.isNull()) {
+                        return false;
+                    }
+                    JavaConstant constructor = guest.invoke(constructorGetter, object);
+                    JavaConstant concatenator = guest.invoke(concatenatorGetter, object);
+                    return !constructor.isNull() && !concatenator.isNull() && heapScanner.isObjectReachable(constructor) && heapScanner.isObjectReachable(concatenator);
+                });
+            }
+        });
 
         /*
          * Retrieve all six basic types from the java.lang.invoke.LambdaForm$BasicType class (void,
@@ -332,16 +298,11 @@ public class MethodHandleFeature implements InternalFeature {
          * method Feature.beforeCompilation()), thereby registering new elements into the image heap
          * (elements that were not tracked in the analysis).
          */
-        Class<?> lambdaFormClass = ReflectionUtil.lookupClass("java.lang.invoke.LambdaForm");
-        Class<?> basicTypeClass = ReflectionUtil.lookupClass("java.lang.invoke.LambdaForm$BasicType");
-        Method createFormsForMethod = ReflectionUtil.lookupMethod(lambdaFormClass, "createIdentityForm", basicTypeClass);
-        try {
-            for (Object type : (Object[]) ReflectionUtil.readStaticField(basicTypeClass, "ALL_TYPES")) {
-                createFormsForMethod.invoke(null, type);
-            }
-        } catch (ReflectiveOperationException e) {
-            VMError.shouldNotReachHere("Can not invoke createFormsForm method to register base types from the java.lang.invoke.LambdaForm$BasicType class.");
-        }
+        ResolvedJavaType lambdaFormClass = guest.lookupBootClassLoaderType("java.lang.invoke.LambdaForm");
+        ResolvedJavaType basicTypeClass = guest.lookupBootClassLoaderType("java.lang.invoke.LambdaForm$BasicType");
+        ResolvedJavaMethod createIdentityForm = JVMCIReflectionUtil.getUniqueDeclaredMethod(lambdaFormClass, "createIdentityForm", basicTypeClass);
+        basicTypeClass.initialize();
+        guest.asGuestArrayElements(JVMCIReflectionUtil.readStaticField(basicTypeClass, "ALL_TYPES"), basicTypeClass).forEach(type -> guest.invokeStatic(createIdentityForm, type));
 
         /*
          * Allocating PerfCounter objects at run-time is not supported. For more details see the
@@ -349,14 +310,16 @@ public class MethodHandleFeature implements InternalFeature {
          * java.lang.invoke.LambdaForm.LF_FAILED is initialized and is allowed to be folded before
          * analysis to eliminate any code paths that would try initializing it.
          */
-        Method failedCompilationCounterMethod = ReflectionUtil.lookupMethod(lambdaFormClass, "failedCompilationCounter");
-        ReflectionUtil.invokeMethod(failedCompilationCounterMethod, null);
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField(lambdaFormClass, "LF_FAILED"));
+        guest.invokeStatic(guest.lookupMethod(lambdaFormClass, "failedCompilationCounter"));
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(lambdaFormClass, "LF_FAILED"));
 
-        // The following call sites produce side effects by generating BoundMethodHandle
-        // species, which are subsequently referenced by java.lang.invoke.LambdaForm$Holder.
-        MethodHandles.constant(long.class, 0L);
-        MethodHandles.constant(float.class, 0.0f);
+        // Generate BoundMethodHandle species referenced by LambdaForm$Holder.
+        ResolvedJavaMethod constant = guest.lookupMethod(guest.lookupType(MethodHandles.class), "constant", Class.class, Object.class);
+        var reflection = guest.getProviders().getConstantReflection();
+        JavaConstant zeroLong = guest.boxPrimitive(JavaConstant.forLong(0));
+        JavaConstant zeroFloat = guest.boxPrimitive(JavaConstant.forFloat(0));
+        guest.invokeStatic(constant, reflection.asJavaClass(guest.lookupType(long.class)), zeroLong);
+        guest.invokeStatic(constant, reflection.asJavaClass(guest.lookupType(float.class)), zeroFloat);
 
         if (RuntimeClassLoading.isSupported()) {
             /*
@@ -378,36 +341,19 @@ public class MethodHandleFeature implements InternalFeature {
             access.registerAsRoot(bmhCtor, true, "This can be accessed by generated code when crema is enabled");
 
             // DirectMethodHandle$Holder helpers
-            for (Method method : ReflectionUtil.lookupClass("java.lang.invoke.DirectMethodHandle$Holder").getDeclaredMethods()) {
+            for (AnalysisMethod method : access.findTypeByName("java.lang.invoke.DirectMethodHandle$Holder").getDeclaredMethods(false)) {
                 access.registerAsRoot(method, true, "This can be accessed by generated code when crema is enabled");
             }
         }
     }
 
-    private static void eagerlyInitializeMHImplFunctions() {
-        var methodHandleImplClass = ReflectionUtil.lookupClass("java.lang.invoke.MethodHandleImpl");
-        int count = ((Object[]) ReflectionUtil.readStaticField(methodHandleImplClass, "NFS")).length;
-        var getFunctionMethod = ReflectionUtil.lookupMethod(methodHandleImplClass, "getFunction", byte.class);
+    private static void eagerlyInitializeFunctions(ResolvedJavaType holder, String arrayField, String getter, Class<?> indexType) {
+        GuestAccess guest = GuestAccess.get();
+        holder.initialize();
+        int count = guest.getProviders().getConstantReflection().readArrayLength(JVMCIReflectionUtil.readStaticField(holder, arrayField));
+        ResolvedJavaMethod method = guest.lookupMethod(holder, getter, indexType);
         for (int i = 0; i < count; i++) {
-            ReflectionUtil.invokeMethod(getFunctionMethod, null, (byte) i);
-        }
-    }
-
-    private static void eagerlyInitializeMHImplConstantHandles() {
-        var methodHandleImplClass = ReflectionUtil.lookupClass("java.lang.invoke.MethodHandleImpl");
-        int count = ((Object[]) ReflectionUtil.readStaticField(methodHandleImplClass, "HANDLES")).length;
-        var getConstantHandleMethod = ReflectionUtil.lookupMethod(methodHandleImplClass, "getConstantHandle", int.class);
-        for (int i = 0; i < count; i++) {
-            ReflectionUtil.invokeMethod(getConstantHandleMethod, null, i);
-        }
-    }
-
-    private static void eagerlyInitializeInvokersFunctions() {
-        var invokerksClass = ReflectionUtil.lookupClass("java.lang.invoke.Invokers");
-        int count = ((Object[]) ReflectionUtil.readStaticField(invokerksClass, "NFS")).length;
-        var getFunctionMethod = ReflectionUtil.lookupMethod(invokerksClass, "getFunction", byte.class);
-        for (int i = 0; i < count; i++) {
-            ReflectionUtil.invokeMethod(getFunctionMethod, null, (byte) i);
+            guest.invokeStatic(method, indexType == byte.class ? JavaConstant.forByte((byte) i) : JavaConstant.forInt(i));
         }
     }
 
@@ -417,29 +363,41 @@ public class MethodHandleFeature implements InternalFeature {
      * consistent snapshot that does not change after analysis when the JDK needs more conversions.
      */
     private static void eagerlyInitializeValueConversionsCaches() {
-        ValueConversions.ignore();
-
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType conversions = guest.lookupType(ValueConversions.class);
+        ResolvedJavaType wrapper = guest.lookupType(Wrapper.class);
+        wrapper.initialize();
+        guest.invokeStatic(guest.lookupMethod(conversions, "ignore"));
+        ResolvedJavaMethod box = guest.lookupMethod(conversions, "boxExact", Wrapper.class);
+        ResolvedJavaMethod unbox = guest.lookupMethod(conversions, "unboxExact", Wrapper.class, boolean.class);
+        ResolvedJavaMethod widen = guest.lookupMethod(conversions, "unboxWiden", Wrapper.class);
+        ResolvedJavaMethod cast = guest.lookupMethod(conversions, "unboxCast", Wrapper.class);
+        ResolvedJavaMethod convert = guest.lookupMethod(conversions, "convertPrimitive", Wrapper.class, Wrapper.class);
         for (Wrapper src : Wrapper.values()) {
-            if (src != Wrapper.VOID && src.primitiveType().isPrimitive()) {
-                ValueConversions.boxExact(src);
-
-                ValueConversions.unboxExact(src, false);
-                ValueConversions.unboxExact(src, true);
-                ValueConversions.unboxWiden(src);
-                ValueConversions.unboxCast(src);
+            if (src == Wrapper.VOID) {
+                continue;
             }
-
+            JavaConstant source = JVMCIReflectionUtil.readStaticField(wrapper, src.name());
+            if (src.primitiveType().isPrimitive()) {
+                guest.invokeStatic(box, source);
+                guest.invokeStatic(unbox, source, JavaConstant.forBoolean(false));
+                guest.invokeStatic(unbox, source, JavaConstant.forBoolean(true));
+                guest.invokeStatic(widen, source);
+                guest.invokeStatic(cast, source);
+            }
             for (Wrapper dst : Wrapper.values()) {
-                if (src != Wrapper.VOID && dst != Wrapper.VOID && (src == dst || (src.primitiveType().isPrimitive() && dst.primitiveType().isPrimitive()))) {
-                    ValueConversions.convertPrimitive(src, dst);
+                if (dst != Wrapper.VOID && (src == dst || (src.primitiveType().isPrimitive() && dst.primitiveType().isPrimitive()))) {
+                    guest.invokeStatic(convert, source, JVMCIReflectionUtil.readStaticField(wrapper, dst.name()));
                 }
             }
         }
     }
 
     private static void eagerlyInitializeCallSite() {
-        ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(CallSite.class, "getTargetHandle"), null);
-        ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(CallSite.class, "uninitializedCallSiteHandle"), null);
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType callSite = guest.lookupType(CallSite.class);
+        guest.invokeStatic(guest.lookupMethod(callSite, "getTargetHandle"));
+        guest.invokeStatic(guest.lookupMethod(callSite, "uninitializedCallSiteHandle"));
     }
 
     /**
@@ -447,71 +405,58 @@ public class MethodHandleFeature implements InternalFeature {
      * registration after analysis.
      */
     private static void eagerlyInitializeLazyInitializingVarHandle() {
-        Class<?> lazyInitializingVarHandleClass = ReflectionUtil.lookupClass(true, "java.lang.invoke.LazyInitializingVarHandle");
-        if (lazyInitializingVarHandleClass != null) {
-            ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(lazyInitializingVarHandleClass, "ensureInitializedMh"), null);
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType lazy = guest.lookupBootClassLoaderType("java.lang.invoke.LazyInitializingVarHandle");
+        if (lazy != null) {
+            guest.invokeStatic(guest.lookupMethod(lazy, "ensureInitializedMh"));
         }
     }
 
-    private static void registerVarHandleMethodsForReflection(FeatureAccess access, Class<?> subtype) {
-        if (subtype.getPackage().getName().equals(JLI_PACKAGE) && subtype != VarHandle.class) {
-            JVMCIRuntimeReflection.register(((DuringAnalysisAccessImpl) access).getMetaAccess().lookupJavaType(subtype).getDeclaredMethods(false));
+    private static void registerVarHandleMethodsForReflection(JVMCIFeatureAccess.DuringAnalysisAccess access, ResolvedJavaType subtype) {
+        ResolvedJavaType original = OriginalClassProvider.getOriginalType(subtype);
+        if (JVMCIReflectionUtil.getPackageName(original).equals(JLI_PACKAGE) && !original.equals(GuestAccess.get().lookupType(VarHandle.class))) {
+            JVMCIRuntimeReflection.register(original.getDeclaredMethods(false));
         }
     }
 
-    public void registerHeapMethodType(MethodType methodType) {
+    private void registerHeapMethodType(JavaConstant methodType) {
         assert ImageLayerBuildingSupport.lastImageBuild();
-        synchronized (registeredMethodTypes) {
-            if (registeredMethodTypes.add(methodType)) {
-                initialTypes.add(methodType);
-            }
-        }
+        GuestAccess.get().invoke(referencedKeySetAdd, runtimeMethodTypeInternTable, methodType);
     }
 
-    public void registerHeapMemberName(Member memberName) {
+    private void registerHeapMemberName(JavaConstant memberName) {
         /*
-         * We used to register only MemberName instances which are reachable from MethodHandle
-         * objects, but code optimizations can eliminate a MethodHandle object which might never
-         * become reachable otherwise and leave a MemberName object behind which is still used for a
-         * call or field access. Therefore, we register all MemberName instances in the image heap,
-         * which should only come into existence via MethodHandle objects, in any case.
+         * Optimizations can eliminate the MethodHandle and leave a MemberName which is still used
+         * for a call or a field access. Resolve it in the same VM as its declaring class.
          */
-        try {
-            Class<?> declaringClass = memberName.getDeclaringClass();
-            boolean isMethod = (boolean) memberNameIsMethod.invoke(memberName);
-            boolean isConstructor = (boolean) memberNameIsConstructor.invoke(memberName);
-            boolean isField = (boolean) memberNameIsField.invoke(memberName);
-            String name = (isMethod || isField) ? memberName.getName() : null;
-            Class<?>[] paramTypes = null;
-            if (isMethod || isConstructor) {
-                MethodType methodType = (MethodType) memberNameGetMethodType.invoke(memberName);
-                paramTypes = methodType.parameterArray();
+        GuestAccess guest = GuestAccess.get();
+        boolean constructor = guest.invoke(memberNameIsConstructor, memberName).asBoolean();
+        boolean method = guest.invoke(memberNameIsMethod, memberName).asBoolean();
+        if (!method && !constructor && !guest.invoke(memberNameIsField, memberName).asBoolean()) {
+            return;
+        }
+        JavaConstant methodType = method || constructor ? guest.invoke(memberNameGetMethodType, memberName) : JavaConstant.NULL_POINTER;
+        JavaConstant member = guest.invokeStatic(lookupMember, memberName, methodType, JavaConstant.forBoolean(constructor));
+        if (!member.isNull()) {
+            if (method || constructor) {
+                JVMCIRuntimeReflection.register(guest.asResolvedJavaMethod(member));
+            } else {
+                JVMCIRuntimeReflection.register(guest.asResolvedJavaField(member));
             }
-            if (isMethod) {
-                RuntimeReflection.register(declaringClass.getDeclaredMethod(name, paramTypes));
-            } else if (isConstructor) {
-                RuntimeReflection.register(declaringClass.getDeclaredConstructor(paramTypes));
-            } else if (isField) {
-                RuntimeReflection.register(declaringClass.getDeclaredField(name));
-            }
-        } catch (NoSuchMethodException | NoSuchFieldException e) {
-            /* Internal, malformed or illegal member name, we do not need to register it */
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere(e);
         }
     }
 
-    public void registerHeapSpeciesData(Object speciesData) {
+    private void registerHeapSpeciesData(JavaConstant speciesData) {
         synchronized (heapSpeciesDataLock) {
             VMError.guarantee(heapSpeciesData != null, "The collected SpeciesData objects have already been processed.");
             heapSpeciesData.add(speciesData);
         }
     }
 
-    private EconomicSet<Object> takeReachableSpeciesData() {
+    private EconomicSet<JavaConstant> takeReachableSpeciesData() {
         synchronized (heapSpeciesDataLock) {
             VMError.guarantee(heapSpeciesData != null, "The collected SpeciesData objects have already been processed.");
-            EconomicSet<Object> result = heapSpeciesData;
+            EconomicSet<JavaConstant> result = heapSpeciesData;
             /*
              * No uses of heapSpeciesData should be needed after this point. Setting it to null while
              * holding the lock prevents concurrent object-reachable callbacks from silently adding
@@ -529,25 +474,26 @@ public class MethodHandleFeature implements InternalFeature {
         ScanReason reason = new ObjectScanner.OtherReason("Manual rescan triggered during analysis from " + MethodHandleFeature.class);
         access.rescanRoot(typedAccessors, reason);
         access.rescanRoot(typedCollectors, reason);
+        if (ImageLayerBuildingSupport.lastImageBuild()) {
+            access.rescanConstant(runtimeMethodTypeInternTable, reason);
+        }
         if (numTypes != access.getUniverse().getTypes().size()) {
             access.requireAnalysisIteration();
         }
     }
 
-    private static void scanBoundMethodHandle(DuringAnalysisAccess a, Class<?> bmhSubtype) {
-        /* Allow access to species class args at runtime */
-        for (Field field : bmhSubtype.getDeclaredFields()) {
-            if (field.getName().startsWith("arg")) {
-                RuntimeReflection.register(field);
-                if (!field.getType().isPrimitive()) {
-                    field.setAccessible(true);
-                }
+    private static void scanBoundMethodHandle(JVMCIFeatureAccess.DuringAnalysisAccess a, ResolvedJavaType subtype) {
+        ResolvedJavaType bmhSubtype = OriginalClassProvider.getOriginalType(subtype);
+        /* Allow access to species class args at runtime. */
+        for (ResolvedJavaField arg : bmhSubtype.getInstanceFields(false)) {
+            if (arg.getName().startsWith("arg")) {
+                JVMCIRuntimeReflection.register(arg);
             }
         }
 
         DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
         access.getBigBang().postTask(unused -> {
-            Field bmhSpeciesField = ReflectionUtil.lookupField(true, bmhSubtype, "BMH_SPECIES");
+            ResolvedJavaField bmhSpeciesField = JVMCIReflectionUtil.getUniqueDeclaredField(true, bmhSubtype, "BMH_SPECIES");
             if (bmhSpeciesField != null) {
                 if (RuntimeClassLoading.isSupported()) {
                     /*

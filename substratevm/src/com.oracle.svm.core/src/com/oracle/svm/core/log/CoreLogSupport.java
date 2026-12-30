@@ -32,9 +32,11 @@ import org.graalvm.nativeimage.Platform.HOSTED_ONLY;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CodePointer;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.guest.staging.log.Log;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.meta.GuestFold;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 /** Core implementations of the static access operations exposed by {@link Log}. */
 public final class CoreLogSupport {
@@ -43,6 +45,12 @@ public final class CoreLogSupport {
     public static void finalizeDefaultLogHandler(LogHandler handler) {
         if (!ImageSingletons.contains(LogHandler.class)) {
             ImageSingletons.add(LogHandler.class, new FunctionPointerLogHandler(handler));
+        }
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated() && !GuestImageSingletonSupport.contains(LogHandler.class)) {
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(FunctionPointerLogHandler.class), guest.lookupType(LogHandler.class));
+            var delegate = JVMCIReflectionUtil.newInstance(guest.lookupType(handler.getClass()));
+            GuestImageSingletonSupport.add(LogHandler.class, guest.invoke(constructor, null, delegate));
         }
     }
 
@@ -53,17 +61,17 @@ public final class CoreLogSupport {
         return log();
     }
 
-    @Fold
+    @GuestFold
     public static Log log() {
         return Loggers.realLog;
     }
 
-    @Fold
+    @GuestFold
     public static PrintStream logStream() {
         return Loggers.logStream;
     }
 
-    @Fold
+    @GuestFold
     public static Log noopLog() {
         return Loggers.noopLog;
     }

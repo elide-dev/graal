@@ -24,6 +24,10 @@
  */
 package com.oracle.svm.core.compress;
 
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import jdk.vm.ci.meta.JavaConstant;
+import com.oracle.svm.util.GuestAccess;
+import java.util.IdentityHashMap;
 import java.util.Arrays;
 import java.util.function.Consumer;
 
@@ -96,6 +100,59 @@ public final class CompressedBlob {
 
     /** Marks a chunk whose bytes are stored uncompressed. Offsets never use the sign bit. */
     private static final int RAW_CHUNK = 0x80000000;
+
+    /**
+     * Copy only the finalized compressed representation. A resource group can share both a
+     * blob and a dictionary. Keep their identities across the group, and register the same
+     * guest arrays as immutable that we published to the image.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static final class GuestCopies {
+        private final GuestAccess guest = GuestAccess.get();
+        private final IdentityHashMap<Object, JavaConstant> copies = new IdentityHashMap<>();
+
+        public JavaConstant copy(Object value) {
+            if (value == null) {
+                return JavaConstant.NULL_POINTER;
+            }
+            JavaConstant prior = copies.get(value);
+            if (prior != null) {
+                return prior;
+            }
+            JavaConstant result = switch (value) {
+                case byte[] bytes -> guest.getSnippetReflection().forObject(bytes);
+                case int[] indexes -> guest.getSnippetReflection().forObject(indexes);
+                case ZstdDictionary dictionary -> {
+                    var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(ZstdDictionary.class), guest.lookupType(byte[].class));
+                    yield guest.invoke(constructor, null, copy(dictionary.getBytes()));
+                }
+                case CompressedBlob blob -> copyBlob(blob);
+                case CompressedBlob[] blobs -> {
+                    JavaConstant[] elements = new JavaConstant[blobs.length];
+                    for (int i = 0; i < blobs.length; i++) {
+                        elements[i] = copy(blobs[i]);
+                    }
+                    yield guest.asArrayConstant(guest.lookupType(CompressedBlob.class), elements);
+                }
+                default -> throw VMError.shouldNotReachHere("Unexpected compressed data component: " + value.getClass());
+            };
+            copies.put(value, result);
+            return result;
+        }
+
+        private JavaConstant copyBlob(CompressedBlob blob) {
+            var type = guest.lookupType(CompressedBlob.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.lookupType(byte[].class), guest.lookupType(int[].class), guest.lookupType(int[].class),
+                            guest.lookupType(ZstdDictionary.class));
+            JavaConstant result = guest.invoke(constructor, null, copy(blob.compressed), copy(blob.chunkStarts), copy(blob.chunkCompressedEnds), copy(blob.dictionary));
+            if (blob.isOutlinedHosted()) {
+                guest.writeField(JVMCIReflectionUtil.getUniqueDeclaredField(type, "outlinedReference"), result, JavaConstant.forInt(blob.outlinedReference));
+                guest.writeField(JVMCIReflectionUtil.getUniqueDeclaredField(type, "firstOutlinedChunk"), result, JavaConstant.forInt(blob.firstOutlinedChunk));
+                guest.writeField(JVMCIReflectionUtil.getUniqueDeclaredField(type, "sidecarDigests"), result, copy(blob.sidecarDigests));
+            }
+            return result;
+        }
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private CompressedBlob(byte[] compressed, int[] chunkStarts, int[] chunkCompressedEnds, ZstdDictionary dictionary) {

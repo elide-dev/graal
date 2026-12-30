@@ -37,13 +37,14 @@ import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
-import com.oracle.svm.core.stack.JavaFrameAnchor;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
 import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -59,7 +60,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  * and can't be accessed because we can't assume a specific layout for native frames.
  */
 public abstract class FrameAccess {
-    @Fold
+    @GuestFold
     public static FrameAccess singleton() {
         return ImageSingletons.lookup(FrameAccess.class);
     }

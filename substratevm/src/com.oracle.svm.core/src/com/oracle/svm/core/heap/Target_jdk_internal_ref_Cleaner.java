@@ -39,9 +39,12 @@ import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.thread.VMThreads;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.misc.InnocuousThread;
+import jdk.vm.ci.meta.JavaConstant;
 
 @TargetClass(className = "jdk.internal.ref.Cleaner")
 public final class Target_jdk_internal_ref_Cleaner {
@@ -109,11 +112,11 @@ final class Target_jdk_internal_ref_CleanerImpl {
 
 @TargetClass(className = "jdk.internal.ref.PhantomCleanable")
 final class Target_jdk_internal_ref_PhantomCleanable {
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = GetCleanableListSingletonTransformer.class) //
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.heap.GetCleanableListSingletonTransformer") //
     Target_jdk_internal_ref_CleanerImpl_CleanableList list;
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset) //
     Target_jdk_internal_ref_CleanerImpl_CleanableList_Node node;
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ResetToMinusOneTransformer.class) //
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.heap.ResetToMinusOneTransformer") //
     int index;
 
     @AnnotateOriginal
@@ -146,20 +149,19 @@ final class HolderObjectFieldTransformer implements FieldValueTransformer {
     }
 }
 
-final class Target_jdk_internal_ref_CleanerImpl_CleanableList_Singleton {
-    static final Object list = ReflectionUtil.newInstance(ReflectionUtil.lookupClass("jdk.internal.ref.CleanerImpl$CleanableList"));
-}
+final class GetCleanableListSingletonTransformer implements JVMCIFieldValueTransformer {
+    /* Share an empty list within this build, never the build VM's active list. */
+    private final JavaConstant list = JVMCIReflectionUtil.newInstance(GuestAccess.get().lookupType("jdk.internal.ref.CleanerImpl$CleanableList"));
 
-final class GetCleanableListSingletonTransformer implements FieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        return Target_jdk_internal_ref_CleanerImpl_CleanableList_Singleton.list;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        return list;
     }
 }
 
-final class ResetToMinusOneTransformer implements FieldValueTransformer {
+final class ResetToMinusOneTransformer implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        return -1;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        return JavaConstant.forInt(-1);
     }
 }

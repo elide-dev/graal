@@ -154,6 +154,16 @@ public class ReflectionRegistrationTest {
                 assert e.getMessage().startsWith("Cannot use null value");
             }
 
+            if (!FeatureTestUtils.inIsolatedGuest(access)) {
+                checkBuilderReflectivityFilter();
+            }
+
+            RuntimeReflection.register(FieldLookupTarget.class);
+            RuntimeReflection.registerFieldLookup(FieldLookupTarget.class, "value");
+            RuntimeReflection.register(InheritanceTarget.class);
+        }
+
+        private static void checkBuilderReflectivityFilter() {
             var reflectivityFilter = SubstitutionReflectivityFilter.singleton();
             try {
                 reflectivityFilter.shouldExclude((Class<?>) null);
@@ -173,14 +183,17 @@ public class ReflectionRegistrationTest {
             } catch (NullPointerException e) {
                 // expected
             }
-
-            RuntimeReflection.register(FieldLookupTarget.class);
-            RuntimeReflection.registerFieldLookup(FieldLookupTarget.class, "value");
-            RuntimeReflection.register(InheritanceTarget.class);
         }
 
         @Override
         public void afterAnalysis(AfterAnalysisAccess access) {
+            if (FeatureTestUtils.inIsolatedGuest(access)) {
+                // The registry lives in the builder. Query the result through the guest SDK.
+                if (!access.isReachable(FieldLookupTarget.class)) {
+                    throw new AssertionError(FieldLookupTarget.class.getName() + " is not reachable");
+                }
+                return;
+            }
             Set<String> knownClassNames = ImageSingletons.lookup(ReflectionHostedSupport.class).getKnownClassNames();
             if (!knownClassNames.contains(FieldLookupTarget.class.getName())) {
                 throw new AssertionError(FieldLookupTarget.class.getName() + " is missing from reflection metadata");

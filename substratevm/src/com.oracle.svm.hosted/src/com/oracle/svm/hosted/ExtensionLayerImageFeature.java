@@ -36,11 +36,11 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeCompilationAccessImpl;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
@@ -130,7 +130,7 @@ final class ExtensionLayerImageFeature implements InternalFeature {
          * This type is meant to be only accessed in the application layer if the application needs
          * a main routine, so it should not be checked here.
          */
-        extensionLayerCoreTypes.add(GuestAccess.get().lookupType("com.oracle.svm.core.JavaRunMainRoutinePointerHolder"));
+        extensionLayerCoreTypes.add(GuestAccess.get().lookupType("com.oracle.svm.guest.staging.JavaRunMainRoutinePointerHolder"));
 
         for (var type : universe.getTypes()) {
             if (extensionLayerCoreTypes.contains(type.getWrapped())) {

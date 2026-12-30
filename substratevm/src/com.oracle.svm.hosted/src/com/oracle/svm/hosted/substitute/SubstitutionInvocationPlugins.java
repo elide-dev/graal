@@ -37,7 +37,6 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAnnotationAccess;
-import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
@@ -60,9 +59,9 @@ public class SubstitutionInvocationPlugins extends InvocationPlugins {
     protected void register(Type declaringClass, InvocationPlugin plugin, boolean allowOverwrite) {
         Type targetClass;
         if (declaringClass instanceof Class<?> annotatedClass) {
-            ResolvedJavaType annotatedType = annotationSubstitutionProcessor.metaAccess.lookupJavaType(annotatedClass);
-            ResolvedJavaType targetType = annotationSubstitutionProcessor.getTargetType(annotatedType);
-            if (!targetType.equals(annotatedType)) {
+            ResolvedJavaType annotatedType = annotationSubstitutionProcessor.lookupPluginSubstitution(annotatedClass);
+            ResolvedJavaType targetType = annotatedType == null ? null : annotationSubstitutionProcessor.getTargetType(annotatedType);
+            if (targetType != null && !targetType.equals(annotatedType)) {
                 /* Found a target class. Check if it is included. */
                 ResolvedJavaMethod annotatedMethod = resolveJavaMethod(annotatedType, plugin);
                 String originalName = AnnotationSubstitutionProcessor.findOriginalElementName(annotatedMethod, targetType);
@@ -78,7 +77,7 @@ public class SubstitutionInvocationPlugins extends InvocationPlugins {
                                     InvocationPlugins cannot yet deal with substitution methods that set the target name via the @TargetElement(name = ...) property.
                                     Annotated method "%s" vs target method "%s".""", plugin.name, originalName));
                 }
-                targetClass = OriginalClassProvider.getJavaClass(targetType);
+                targetClass = new TypeSymbol(targetType);
             } else {
                 targetClass = declaringClass;
             }

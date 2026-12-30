@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,8 @@
  */
 package com.oracle.svm.core.genscavenge.remset;
 
-import static com.oracle.svm.core.genscavenge.graal.BarrierSnippets.CARD_REMEMBERED_SET_LOCATION;
+import static com.oracle.svm.core.genscavenge.remset.CardTableBarrier.cardLocation;
+import static com.oracle.svm.core.genscavenge.remset.CardTableBarrier.readEntry;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.lang.ref.Reference;
@@ -53,10 +54,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.shared.util.UnsignedUtils;
 
-import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
-import jdk.graal.compiler.nodes.extended.BranchProbabilityNode;
-import jdk.graal.compiler.replacements.ReplacementsUtil;
 
 /**
  * A card table is a remembered set that summarizes pointer stores into a region. A card is "dirty"
@@ -114,20 +112,15 @@ public final class CardTable {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static void setDirty(Pointer table, UnsignedWord index) {
-        byte valueBefore = table.readByte(index, CARD_REMEMBERED_SET_LOCATION);
-        // Using a likely probability should typically avoid placing the write below at a separate
-        // location with an extra jump back to after the barrier for more compact code.
-        if (BranchProbabilityNode.probability(BranchProbabilityNode.LIKELY_PROBABILITY, valueBefore != DIRTY_ENTRY)) {
-            table.writeByte(index, DIRTY_ENTRY, CARD_REMEMBERED_SET_LOCATION);
-        }
+        CardTableBarrier.setDirty(table, index);
     }
 
     /** Records the state chosen by the GC for a card containing a runtime reference. */
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static void setEntryInGC(Pointer table, UnsignedWord index, byte cardState) {
-        if (table.readByte(index, CARD_REMEMBERED_SET_LOCATION) != cardState) {
-            table.writeByte(index, cardState, CARD_REMEMBERED_SET_LOCATION);
+        if (table.readByte(index, cardLocation()) != cardState) {
+            table.writeByte(index, cardState, cardLocation());
         }
     }
 
@@ -217,19 +210,8 @@ public final class CardTable {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private static int readEntry(Pointer table, UnsignedWord index) {
-        byte entry = table.readByte(index, CARD_REMEMBERED_SET_LOCATION);
-        if (GraalDirectives.inIntrinsic()) {
-            ReplacementsUtil.dynamicAssert(entry == CLEAN_ENTRY || entry == DIRTY_ENTRY || entry == OLD_ONLY_ENTRY, "valid entry");
-        } else {
-            assert entry == CLEAN_ENTRY || entry == DIRTY_ENTRY || entry == OLD_ONLY_ENTRY;
-        }
-        return entry;
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static UnsignedWord memoryOffsetToIndex(UnsignedWord offset) {
-        return offset.unsignedDivide(BYTES_COVERED_BY_ENTRY);
+        return CardTableBarrier.memoryOffsetToIndex(offset);
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -301,7 +283,7 @@ public final class CardTable {
         Pointer wordLimit = PointerUtils.roundDown(cardTableEnd, wordSize);
         Pointer pos = cardTableStart;
         while (pos.belowThan(wordLimit)) {
-            UnsignedWord entries = pos.readWord(0, CARD_REMEMBERED_SET_LOCATION);
+            UnsignedWord entries = pos.readWord(0, cardLocation());
             if (entries.and(forbiddenBits).notEqual(0)) {
                 break;
             }
@@ -325,7 +307,7 @@ public final class CardTable {
 
         /* Locate the exact invalid card, or check the remaining bytes after the last whole word. */
         while (pos.belowThan(cardTableEnd)) {
-            byte entry = pos.readByte(0, CARD_REMEMBERED_SET_LOCATION);
+            byte entry = pos.readByte(0, cardLocation());
             if (entry != DIRTY_ENTRY && entry != CLEAN_ENTRY && (!allowsOldOnly || entry != OLD_ONLY_ENTRY)) {
                 Log.log().string("Card at ").zhex(pos).string(" has an invalid state: ").zhex(entry).newline();
                 return false;

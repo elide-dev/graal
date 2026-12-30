@@ -58,11 +58,12 @@ import com.oracle.svm.core.code.FrameInfoQueryResult.ValueInfo;
 import com.oracle.svm.guest.staging.core.deopt.Specialize;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.core.collections.RingBuffer;
+import com.oracle.svm.guest.staging.snippets.ExceptionUnwindRuntimeCalls;
+import com.oracle.svm.shared.StubCallingConvention;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.deopt.DeoptimizedFrame.DeoptTargetTier;
 import com.oracle.svm.core.deopt.DeoptimizedFrame.RelockObjectData;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
 import com.oracle.svm.core.graal.nodes.ShadowStackOffSlotNode;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
@@ -76,7 +77,6 @@ import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.log.StringBuilderLog;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.monitor.MonitorSupport;
-import com.oracle.svm.core.snippets.ExceptionUnwind;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaStackWalker;
@@ -129,7 +129,7 @@ import jdk.vm.ci.meta.SpeculationLog.SpeculationReason;
  * can be used freely by lazy and eager deoptimization.
  * <p>
  * With both eager and lazy deoptimization, returns to a deoptimized method are intercepted to enter
- * the deopt stub. Alternatively, {@link ExceptionUnwind} can "far-return" directly to the deopt
+ * the deopt stub. Alternatively, {@link ExceptionUnwindRuntimeCalls} can "far-return" directly to the deopt
  * stub for dispatching an exception while unwinding the stack, in which case the exception object
  * will be passed as if it was the return value from the callee.
  * <p>
@@ -1101,9 +1101,9 @@ public final class Deoptimizer {
             assert Options.LazyDeoptimization.getValue();
             assert VMThreads.StatusSupport.isStatusJava() : "Deopt stub execution must not be visible to other threads.";
 
-            boolean hasException = ExceptionUnwind.getLazyDeoptStubShouldReturnToExceptionHandler();
+            boolean hasException = ExceptionUnwindRuntimeCalls.getLazyDeoptStubShouldReturnToExceptionHandler();
             if (hasException) {
-                ExceptionUnwind.setLazyDeoptStubShouldReturnToExceptionHandler(false);
+                ExceptionUnwindRuntimeCalls.setLazyDeoptStubShouldReturnToExceptionHandler(false);
             }
             Object gpReturnValueObject = null;
             if (isNonNullObjectValue(gpReturnValue)) {
@@ -1137,7 +1137,7 @@ public final class Deoptimizer {
             assert PointerUtils.isAMultiple(KnownIntrinsics.readStackPointer(), Word.unsigned(SubstrateTarget.singleton().stackAlignment));
             assert Options.LazyDeoptimization.getValue();
             assert VMThreads.StatusSupport.isStatusJava() : "Deopt stub execution must not be visible to other threads.";
-            assert !ExceptionUnwind.getLazyDeoptStubShouldReturnToExceptionHandler();
+            assert !ExceptionUnwindRuntimeCalls.getLazyDeoptStubShouldReturnToExceptionHandler();
 
             lazyDeoptStubCore(originalStackPointer, gpReturnValue, fpReturnValue, false, null, entryShadowStackPointer);
             throw UnreachableNode.unreachable();
@@ -1177,7 +1177,7 @@ public final class Deoptimizer {
              * being deoptimized handle the exception, because it might have been invalidated due to
              * incorrect assumptions.
              */
-            ExceptionUnwind.unwindExceptionSkippingCaller(ex, originalStackPointer);
+            ExceptionUnwindRuntimeCalls.unwindExceptionSkippingCaller(ex, originalStackPointer);
             throw UnreachableNode.unreachable();
         }
         DeoptimizedFrame deoptFrame = (DeoptimizedFrame) prepared;

@@ -27,12 +27,20 @@ package com.oracle.svm.hosted;
 import java.lang.reflect.Method;
 
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.internal.loader.ClassLoaders;
+import jdk.vm.ci.meta.JavaConstant;
 
 public class BootLoaderSupport {
 
     private static ClassLoader bootLoader;
+
+    /** The built-in loader object has its own unnamed module, distinct from the null loader. */
+    public static JavaConstant getGuestBootLoader() {
+        GuestAccess guest = GuestAccess.get();
+        return guest.invokeStatic(guest.lookupMethod(guest.lookupType(ClassLoaders.class), "bootLoader"));
+    }
 
     public static ClassLoader getBootLoader() {
         if (bootLoader != null) {

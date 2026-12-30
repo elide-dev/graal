@@ -54,6 +54,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -65,7 +66,6 @@ import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 import org.graalvm.nativeimage.impl.RuntimeResourceSupport;
-import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.svm.configure.ConfigurationFile;
 import com.oracle.svm.configure.ResourceConfigurationParser;
@@ -80,6 +80,7 @@ import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.configure.ConfigurationFiles;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.jdk.ResourceLoaderKeys;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.resources.NativeImageResourceFileAttributes;
@@ -116,6 +117,8 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GlobUtils;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.NativeImageResourcePathRepresentation;
+import com.oracle.svm.util.OriginalClassProvider;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
 
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
@@ -127,6 +130,7 @@ import jdk.graal.compiler.options.OptionType;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.util.json.JsonWriter;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * <p>
@@ -163,7 +167,8 @@ public class ResourcesFeature implements InternalFeature {
 
     @Override
     public List<Class<? extends Feature>> getRequiredFeatures() {
-        return List.of(ClassLoaderFeature.class);
+        // The prototype boot layer provides the identities for resources in guest modules.
+        return List.of(ClassLoaderFeature.class, ModuleLayerFeature.class);
     }
 
     public static class Options {
@@ -195,6 +200,7 @@ public class ResourcesFeature implements InternalFeature {
 
     private Set<ConditionalPattern> resourcePatternWorkSet = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private Set<ConditionalPattern> globWorkSet = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private IsolatedResources isolatedResources;
     private final Set<ConditionalPattern> excludedResourcePatterns = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     private ImageClassLoader imageClassLoader;
@@ -227,7 +233,38 @@ public class ResourcesFeature implements InternalFeature {
 
         private final EconomicSet<String> alreadyAddedResources = EconomicSet.create();
 
+        /* Features can register resources before ModuleLayerFeature creates the boot layer. */
+        private List<Runnable> pendingModuleRegistrations = new ArrayList<>();
+
         ResourcesRegistryImpl() {
+        }
+
+        void withNamedModule(String name, Consumer<Module> registration) {
+            abortIfSealed();
+            if (imageClassLoader.isBuildTimeOnlyGuestModule(name)) {
+                return;
+            }
+            whenModulesReady(() -> registration.accept(imageClassLoader.findResourceModule(name).orElseThrow(
+                            () -> UserError.abort("Could not find module '%s' for resource registration.", name))));
+        }
+
+        private void whenModulesReady(Runnable action) {
+            synchronized (this) {
+                if (pendingModuleRegistrations != null) {
+                    pendingModuleRegistrations.add(action);
+                    return;
+                }
+            }
+            action.run();
+        }
+
+        void resolvePendingModules() {
+            List<Runnable> pending;
+            synchronized (this) {
+                pending = pendingModuleRegistrations;
+                pendingModuleRegistrations = null;
+            }
+            pending.forEach(Runnable::run);
         }
 
         @Override
@@ -253,10 +290,8 @@ public class ResourcesFeature implements InternalFeature {
          * tracked when compiling this layer, even if no resource currently matches.
          */
         private void registerTypeReachedTracking(AccessCondition condition) {
-            VMError.guarantee(condition instanceof TypeReachabilityCondition, "Condition must be TypeReachabilityCondition.");
-            TypeReachabilityCondition typeReachabilityCondition = (TypeReachabilityCondition) condition;
-            if (typeReachabilityCondition.isRuntimeChecked() && !typeReachabilityCondition.isAlwaysTrue()) {
-                classInitializationSupport.addForTypeReachedTracking(GuestAccess.get().lookupType(typeReachabilityCondition.getType()));
+            if (condition != AccessCondition.unconditional() && JVMCIAccessCondition.isRuntimeChecked(condition)) {
+                classInitializationSupport.addForTypeReachedTracking(JVMCIAccessCondition.getType(condition));
             }
         }
 
@@ -266,14 +301,16 @@ public class ResourcesFeature implements InternalFeature {
         }
 
         private void addCondition(AccessCondition condition, Module module, String resourcePath, boolean preserved) {
-            VMError.guarantee(condition instanceof TypeReachabilityCondition, "Condition must be TypeReachabilityCondition.");
-            TypeReachabilityCondition typeReachabilityCondition = (TypeReachabilityCondition) condition;
-            if (!typeReachabilityCondition.isRuntimeChecked() && !typeReachabilityCondition.isAlwaysTrue()) {
+            if (condition != AccessCondition.unconditional() && !JVMCIAccessCondition.isRuntimeChecked(condition)) {
                 return;
             }
             registerTypeReachedTracking(condition);
 
-            Resources.currentLayer().addResourceCondition(module, resourcePath, condition, preserved);
+            if (module != null && module.isNamed()) {
+                whenModulesReady(() -> Resources.currentLayer().addResourceCondition(module, resourcePath, condition, preserved));
+            } else {
+                Resources.currentLayer().addResourceCondition(module, resourcePath, condition, preserved);
+            }
         }
 
         @Override
@@ -295,10 +332,7 @@ public class ResourcesFeature implements InternalFeature {
         }
 
         private void addResourceEntry(RuntimeDynamicAccessMetadata dynamicAccessMetadata, Module module, String resourcePath, Object origin) {
-            String resPath = resourcePath;
-            if (resourcePath.startsWith("/")) {
-                resPath = resourcePath.substring(1);
-            }
+            String resPath = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
 
             if (!shouldRegisterResource(module, resPath)) {
                 Resources.currentLayer().addResourceMetadata(module, resPath, dynamicAccessMetadata);
@@ -306,7 +340,7 @@ public class ResourcesFeature implements InternalFeature {
             }
 
             if (module != null && module.isNamed()) {
-                processResourceFromModule(dynamicAccessMetadata, module, resPath, origin);
+                whenModulesReady(() -> processResourceFromModule(dynamicAccessMetadata, module, resPath, origin));
             } else {
                 processResourceFromClasspath(dynamicAccessMetadata, resPath, origin);
             }
@@ -315,6 +349,14 @@ public class ResourcesFeature implements InternalFeature {
         @Override
         public void injectResource(Module module, String resourcePath, byte[] resourceContent, Object origin) {
             abortIfSealed();
+            if (module != null && module.isNamed()) {
+                whenModulesReady(() -> injectResourceEntry(module, resourcePath, resourceContent, origin));
+            } else {
+                injectResourceEntry(module, resourcePath, resourceContent, origin);
+            }
+        }
+
+        private void injectResourceEntry(Module module, String resourcePath, byte[] resourceContent, Object origin) {
             ClassLoader owner = resolveInjectedResourceOwner(module);
             EmbeddedResourcesInfo.singleton().declareResourceAsRegistered(owner, module, resourcePath, "INJECTED", origin);
             Resources.currentLayer().registerResource(owner, module, resourcePath, resourceContent);
@@ -373,6 +415,21 @@ public class ResourcesFeature implements InternalFeature {
 
         private void processResourceFromModule(RuntimeDynamicAccessMetadata dynamicAccessMetadata, Module module, String resourcePath, Object origin) {
             try {
+                /*
+                 * An application module defined only in the guest has no builder-side loader
+                 * from which to obtain the bytes. Read the original module path entry directly.
+                 */
+                if (GuestAccess.get().isFullyIsolated()) {
+                    var reference = imageClassLoader.guestModules.find(module.getName());
+                    if (reference.isPresent()) {
+                        ClassLoader owner = resolveModuleResourceOwner(module);
+                        try (var reader = reference.get().open()) {
+                            registerResource(dynamicAccessMetadata, owner, module, resourcePath, false, reader.open(resourcePath).orElse(null), null);
+                        }
+                        reference.get().location().ifPresent(uri -> EmbeddedResourcesInfo.singleton().declareResourceAsRegistered(owner, module, resourcePath, uri.toString(), origin));
+                        return;
+                    }
+                }
                 String resourcePackage = jdk.internal.module.Resources.toPackageName(resourcePath);
                 if (!resourcePackage.isEmpty()) {
                     /* if processing resource package, make sure that module exports that package */
@@ -519,6 +576,19 @@ public class ResourcesFeature implements InternalFeature {
         ImageSingletons.add(RuntimeResourceSupport.class, resourcesRegistry);
         EmbeddedResourcesInfo embeddedResourcesInfo = new EmbeddedResourcesInfo(collectEmbeddedResourcesInfo());
         ImageSingletons.add(EmbeddedResourcesInfo.class, embeddedResourcesInfo);
+    }
+
+    /** Register a resource by name even when the application module exists only in the guest. */
+    public static void registerModuleResource(AccessCondition condition, boolean preserved, String moduleName, String path, Object origin) {
+        withResourceModule(moduleName, module -> resourceRegistryImpl().addResource(condition, module, path, origin, preserved));
+    }
+
+    static void withResourceModule(String name, Consumer<Module> registration) {
+        if (name == null) {
+            registration.accept(null);
+        } else {
+            resourceRegistryImpl().withNamedModule(name, registration);
+        }
     }
 
     private static ResourcesRegistryImpl resourceRegistryImpl() {
@@ -714,6 +784,7 @@ public class ResourcesFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
+        resourceRegistryImpl().resolvePendingModules();
         /* load and parse resource configuration files */
         AccessConditionResolver<AccessCondition> conditionResolver = new NativeImageConditionResolver(access.getImageClassLoader(),
                         ClassInitializationSupport.singleton());
@@ -734,6 +805,9 @@ public class ResourcesFeature implements InternalFeature {
                         .map(entry -> new CompressedGlobTrie.GlobWithInfo<>(entry.pattern(), new ConditionWithOrigin(entry.condition(), entry.origin()))).toList();
         GlobTrieNode<ConditionWithOrigin> trie = CompressedGlobTrie.CompressedGlobTrieBuilder.build(patternsWithInfo);
         Resources.currentLayer().setResourcesTrieRoot(trie);
+        if (GuestAccess.get().isFullyIsolated()) {
+            isolatedResources = new IsolatedResources(imageClassLoader, patternsWithInfo);
+        }
 
         /*
          * GR-58701: The SVM core is currently not included in the base layer of a Layered Image.
@@ -956,6 +1030,20 @@ public class ResourcesFeature implements InternalFeature {
     }
 
     @Override
+    public void duringAnalysis(DuringAnalysisAccess access) {
+        if (isolatedResources != null) {
+            isolatedResources.update((FeatureImpl.DuringAnalysisAccessImpl) access);
+        }
+    }
+
+    @Override
+    public void afterCompilation(AfterCompilationAccess access) {
+        if (isolatedResources != null) {
+            isolatedResources.registerImmutableData((FeatureImpl.AfterCompilationAccessImpl) access);
+        }
+    }
+
+    @Override
     public void afterAnalysis(AfterAnalysisAccess access) {
         resourcesRegistry.seal();
         Resources.currentLayer().releaseResourceMetadataIndex();
@@ -972,7 +1060,8 @@ public class ResourcesFeature implements InternalFeature {
 
         /* prepare resources GlobTrie for runtime */
         GlobTrieNode<ConditionWithOrigin> root = Resources.currentLayer().getResourcesTrieRoot();
-        CompressedGlobTrie.removeNodes(root, (conditionWithOrigin) -> !access.isReachable(((TypeReachabilityCondition) conditionWithOrigin.condition()).getType()));
+        var reachability = (JVMCIFeatureAccess.AfterAnalysisAccess) access;
+        CompressedGlobTrie.removeNodes(root, entry -> !reachability.isReachable(JVMCIAccessCondition.getType(entry.condition())));
         CompressedGlobTrie.finalize(root);
     }
 
@@ -986,14 +1075,15 @@ public class ResourcesFeature implements InternalFeature {
                         ReflectionUtil.lookupMethod(Class.class, "getResource", String.class),
                         ReflectionUtil.lookupMethod(Class.class, "getResourceAsStream", String.class)
         };
-        Method resolveResourceName = ReflectionUtil.lookupMethod(Class.class, "resolveName", String.class);
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaMethod resolveResourceName = guest.lookupMethod(guest.lookupType(Class.class), "resolveName", String.class);
 
         for (Method method : resourceMethods) {
             registerResourceRegistrationPlugin(plugins.getInvocationPlugins(), method, resolveResourceName, reason);
         }
     }
 
-    private void registerResourceRegistrationPlugin(InvocationPlugins plugins, Method method, Method resolveResourceName, ParsingReason reason) {
+    private void registerResourceRegistrationPlugin(InvocationPlugins plugins, Method method, ResolvedJavaMethod resolveResourceName, ParsingReason reason) {
         List<Class<?>> parameterTypes = new ArrayList<>();
         assert !Modifier.isStatic(method.getModifiers());
         parameterTypes.add(InvocationPlugin.Receiver.class);
@@ -1008,16 +1098,17 @@ public class ResourcesFeature implements InternalFeature {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode arg) {
                 VMError.guarantee(!resourcesRegistry.isSealed(), "All bytecode parsing happens before the analysis, i.e., before the registry is sealed");
-                Class<?> clazz = SubstrateGraphBuilderPlugins.asConstantObject(b, Class.class, receiver.get(false));
+                ValueNode object = receiver.get(false);
+                if (!object.isJavaConstant()) {
+                    return false;
+                }
+                ResolvedJavaType clazz = b.getConstantReflection().asJavaType(object.asJavaConstant());
                 String resource = SubstrateGraphBuilderPlugins.asConstantObject(b, String.class, arg);
                 if (clazz != null && resource != null) {
-                    String resourceName;
-                    try {
-                        resourceName = (String) resolveResourceName.invoke(clazz, resource);
-                    } catch (ReflectiveOperationException e) {
-                        throw VMError.shouldNotReachHere(e);
-                    }
-                    b.add(ReachabilityCallbackNode.create(() -> RuntimeResourceAccess.addResource(clazz.getModule(), resourceName), reason));
+                    GuestAccess guest = GuestAccess.get();
+                    var mirror = guest.getProviders().getConstantReflection().asJavaClass(OriginalClassProvider.getOriginalType(clazz));
+                    String resourceName = guest.asHostString(guest.invoke(resolveResourceName, mirror, guest.asGuestString(resource)));
+                    b.add(ReachabilityCallbackNode.create(() -> RuntimeResourceAccess.addResource(imageClassLoader.resourceModule(clazz), resourceName), reason));
                     if (inferenceLog != null) {
                         inferenceLog.logRegistration(b, reason, targetMethod, clazz, new String[]{resource});
                     }

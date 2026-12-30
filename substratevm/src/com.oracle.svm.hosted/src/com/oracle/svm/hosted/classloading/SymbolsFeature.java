@@ -24,13 +24,11 @@
  */
 package com.oracle.svm.hosted.classloading;
 
-import java.lang.reflect.Field;
+import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
-
-import org.graalvm.nativeimage.ImageSingletons;
-
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.NewInstanceFieldValueTransformer;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
@@ -50,18 +48,15 @@ public class SymbolsFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(SymbolsSupport.class, new SymbolsSupport());
+        GuestImageSingletonSupport.installRuntimeInstance(SymbolsSupport.class, SymbolsSupport.class);
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
-        Field strongMapField = access.findField("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl", "strongMap");
-        access.registerFieldValueTransformer(strongMapField, new NewInstanceFieldValueTransformer());
-        Field weakMapField = access.findField("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl", "weakMap");
-        access.registerFieldValueTransformer(weakMapField, new NewInstanceFieldValueTransformer());
-        /* The runtime maps start empty. Their lock must not retain the builder's wait queue. */
-        Field lockField = access.findField("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl", "readWriteLock");
-        access.registerFieldValueTransformer(lockField, new NewInstanceFieldValueTransformer());
+        var symbols = access.getImageClassLoader().guestTypes.findType("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl").getOrFail();
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(symbols, "strongMap"), new NewInstanceFieldValueTransformer());
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(symbols, "weakMap"), new NewInstanceFieldValueTransformer());
     }
 
     @Override
@@ -73,13 +68,16 @@ public class SymbolsFeature implements InternalFeature {
     public void beforeHeapLayout(BeforeHeapLayoutAccess a) {
         if (symbolsSupportReachable) {
             /* Constant-pool hydration may still intern symbols during afterCompilation. */
-            SymbolsSupport.prepareSymbolsForImageHeap();
+            GuestAccess guest = GuestAccess.get();
+            var type = guest.lookupType(SymbolsSupport.class);
+            guest.invoke(guest.lookupMethod(type, "prepareSymbolsForImageHeap"), null);
             /*
              * Post-compilation heap verification may already have captured imageSymbols as null.
              * Rescanning the singleton does not refresh its fields.
              */
-            var imageSymbolsField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(SymbolsSupport.class), "imageSymbols");
-            ((BeforeHeapLayoutAccessImpl) a).getHeapScanner().rescanField(SymbolsSupport.hostedLookup(), imageSymbolsField, scanReason);
+            var imageSymbolsField = JVMCIReflectionUtil.getUniqueDeclaredField(type, "imageSymbols");
+            var receiver = guest.invoke(guest.lookupMethod(type, "hostedLookup"), null);
+            ((BeforeHeapLayoutAccessImpl) a).getHeapScanner().rescanFieldConstant(receiver, imageSymbolsField, scanReason);
         }
     }
 }

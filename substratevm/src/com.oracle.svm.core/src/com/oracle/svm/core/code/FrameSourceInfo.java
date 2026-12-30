@@ -37,6 +37,12 @@ import com.oracle.svm.shared.Uninterruptible;
 import jdk.graal.compiler.nodes.FrameState;
 
 public abstract class FrameSourceInfo {
+    static final Class<?> INVALID_CLASS = null;
+    static final String INVALID_METHOD_NAME = "";
+    // This can never be valid since it's not valid to be both PUBLIC and PRIVATE
+    static final int INVALID_METHOD_MODIFIERS = Constants.JVM_RECOGNIZED_METHOD_MODIFIERS;
+    static final String INVALID_METHOD_SIGNATURE = null;
+
     public static final int LINENUMBER_UNKNOWN = -1;
     public static final int LINENUMBER_NATIVE = -2;
 
@@ -61,11 +67,11 @@ public abstract class FrameSourceInfo {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     protected void init() {
-        sourceClass = CodeInfoEncoder.Encoders.INVALID_CLASS;
-        sourceMethodName = CodeInfoEncoder.Encoders.INVALID_METHOD_NAME;
+        sourceClass = INVALID_CLASS;
+        sourceMethodName = INVALID_METHOD_NAME;
         sourceLineNumber = LINENUMBER_UNKNOWN;
         encodedBci = -1;
-        sourceMethodFlags = CodeInfoEncoder.Encoders.INVALID_METHOD_MODIFIERS;
+        sourceMethodFlags = INVALID_METHOD_MODIFIERS;
     }
 
     public abstract FrameSourceInfo getCaller();
@@ -218,15 +224,15 @@ public abstract class FrameSourceInfo {
             assert (HIDDEN_METHOD_FLAG & Constants.JVM_RECOGNIZED_METHOD_MODIFIERS) == 0 : "HIDDEN_METHOD_FLAG collides with specified method modifier";
             assert (LAMBDA_FORM_COMPILED_METHOD_FLAG & Constants.JVM_RECOGNIZED_METHOD_MODIFIERS) == 0 : "LAMBDA_FORM_COMPILED_METHOD_FLAG collides with specified method modifier";
             assert (BYTECODE_HANDLER_STUB_METHOD_FLAG & Constants.JVM_RECOGNIZED_METHOD_MODIFIERS) == 0 : "BYTECODE_HANDLER_STUB_METHOD_FLAG collides with specified method modifier";
-            assert (CodeInfoEncoder.Encoders.INVALID_METHOD_MODIFIERS &
-                            Constants.JVM_RECOGNIZED_METHOD_MODIFIERS) == CodeInfoEncoder.Encoders.INVALID_METHOD_MODIFIERS : "INVALID_METHOD_MODIFIERS should only used specified method modifiers to avoid collitions with internal method flags";
+            assert (INVALID_METHOD_MODIFIERS &
+                            Constants.JVM_RECOGNIZED_METHOD_MODIFIERS) == INVALID_METHOD_MODIFIERS : "INVALID_METHOD_MODIFIERS should only used specified method modifiers to avoid collitions with internal method flags";
             assert (EXTRA_FLAGS_MASK & HIDDEN_METHOD_FLAG) == HIDDEN_METHOD_FLAG : "HIDDEN_METHOD_FLAG is not covered by EXTRA_FLAGS_MASK";
             assert (EXTRA_FLAGS_MASK & LAMBDA_FORM_COMPILED_METHOD_FLAG) == LAMBDA_FORM_COMPILED_METHOD_FLAG : "LAMBDA_FORM_COMPILED_METHOD_FLAG is not covered by EXTRA_FLAGS_MASK";
             assert (EXTRA_FLAGS_MASK & BYTECODE_HANDLER_STUB_METHOD_FLAG) == BYTECODE_HANDLER_STUB_METHOD_FLAG : "BYTECODE_HANDLER_STUB_METHOD_FLAG is not covered by EXTRA_FLAGS_MASK";
             /*
              * These properties are used by extra flag encoding/decoding when full modifiers are
              * not serialized. See `CodeInfoDecoder.getMethodFlags` and
-             * `CodeInfoEncoder.Encoders.encodeMethodTable`.
+             * `encodeMethodTable`.
              */
             assert EXTRA_FLAGS_BITS <= Byte.SIZE : "Extra method flags do not fit into one byte";
             assert Byte.SIZE % EXTRA_FLAGS_BITS == 0 : "The extra flag slot size must divide a byte";
@@ -276,7 +282,7 @@ public abstract class FrameSourceInfo {
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
         public static boolean hasValidMethodModifiers(int flags) {
-            return getMethodModifiers(flags) != CodeInfoEncoder.Encoders.INVALID_METHOD_MODIFIERS;
+            return getMethodModifiers(flags) != INVALID_METHOD_MODIFIERS;
         }
     }
 }

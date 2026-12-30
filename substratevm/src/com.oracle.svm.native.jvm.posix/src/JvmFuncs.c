@@ -46,6 +46,10 @@
 
 #include <jni.h>
 
+#ifdef __COSMOPOLITAN__
+extern void* svm_cosmo_dlopen(const char* name, int mode);
+#endif
+
 #define OS_OK 0
 #define OS_ERR -1
 
@@ -226,7 +230,7 @@ JNIEXPORT void* JNICALL JVM_LoadLibrary(const char* name) {
         return NULL;
     }
 #ifdef __COSMOPOLITAN__
-    return cosmo_dlopen(name, RTLD_LAZY);
+    return svm_cosmo_dlopen(name, RTLD_LAZY);
 #else
     return dlopen(name, RTLD_LAZY);
 #endif

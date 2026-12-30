@@ -28,8 +28,8 @@ import java.util.ResourceBundle;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.dynamicaccess.ResourceAccess;
+import org.graalvm.nativeimage.impl.RuntimeResourceSupport;
 
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.GuestType;
@@ -71,27 +71,18 @@ public final class ResourceAccessImpl implements ResourceAccess, JVMCIResourceAc
 
     @Override
     public void register(AccessCondition condition, ResolvedJavaModule module, String pattern) {
-        // TODO GR-71805: remove this fallback once resource registration accepts JVMCI modules.
-        Module reflectionModule = module == null ? null : ReflectionUtil.readField(module.getClass(), "module", module);
-        register(condition, reflectionModule, pattern);
+        registerInModule(condition, module == null ? null : module.getName(), pattern);
     }
 
-    /**
-     * Registers classpath resources matching {@code pattern} when {@code condition} is satisfied.
-     * This guest/JVMCI bridge accepts JVMCI constants. Named-module registration is unsupported;
-     * a non-null {@code module} constant is rejected.
-     *
-     * @param condition a {@link JavaConstant} representing the guest {@link AccessCondition}
-     * @param module a {@link JavaConstant} representing the guest {@link Module}, which must be null or a null constant
-     * @param pattern the guest classpath resource pattern to register
-     * @see ResourceAccess#register(AccessCondition, Module, String)
-     */
+    private void registerInModule(AccessCondition condition, String moduleName, String pattern) {
+        DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, pattern);
+        ResourcesFeature.withResourceModule(moduleName, module -> rdaInstance.register(condition, module, pattern));
+    }
+
+    /** Resolve the guest module against the image layer, without defining it in the builder. */
     @GuestInvoked
     public void registerResource(@GuestType(AccessCondition.class) JavaConstant condition, @GuestType(Module.class) JavaConstant module, String pattern) {
-        if (module != null && !module.isNull()) {
-            throw new UnsupportedOperationException("Guest feature resource registration for named modules is not supported.");
-        }
-        register(JVMCIAccessCondition.guestAccessCondition(condition), (ResolvedJavaModule) null, pattern);
+        registerInModule(JVMCIAccessCondition.guestAccessCondition(condition), GuestResourceAccess.moduleName(module), pattern);
     }
 
     @Override
@@ -99,18 +90,6 @@ public final class ResourceAccessImpl implements ResourceAccess, JVMCIResourceAc
         for (JavaConstant bundle : bundles) {
             registerResourceBundle(condition, bundle);
         }
-    }
-
-    /**
-     * Guest-invoked method for classpath resource registration.
-     *
-     * @param condition a {@link JavaConstant} representing the guest {@link AccessCondition}
-     * @param glob the classpath resource glob to register
-     * @see ResourceAccess#register(AccessCondition, String)
-     */
-    @GuestInvoked
-    public void registerResource(@GuestType(AccessCondition.class) JavaConstant condition, String glob) {
-        register(JVMCIAccessCondition.guestAccessCondition(condition), (ResolvedJavaModule) null, glob);
     }
 
     /**
@@ -128,7 +107,8 @@ public final class ResourceAccessImpl implements ResourceAccess, JVMCIResourceAc
     }
 
     private void registerResourceBundle(AccessCondition condition, @GuestType(ResourceBundle.class) JavaConstant bundle) {
-        // TODO GR-71805: register JVMCI resource bundles without materializing ResourceBundle.
-        registerResourceBundle(condition, GuestAccess.get().getSnippetReflection().asObject(ResourceBundle.class, bundle));
+        String name = GuestResourceAccess.bundleName(bundle);
+        DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, name);
+        RuntimeResourceSupport.singleton().addResourceBundles(condition, false, name);
     }
 }

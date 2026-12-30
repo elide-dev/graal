@@ -75,6 +75,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -121,6 +122,7 @@ import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.util.EconomicHashSet;
 import jdk.graal.compiler.vmaccess.InvocationException;
+import jdk.internal.misc.VM;
 import jdk.internal.module.Modules;
 import jdk.internal.module.Resources;
 import jdk.vm.ci.meta.JavaConstant;
@@ -154,7 +156,7 @@ public final class NativeImageClassLoaderSupport {
 
     private final ConcurrentHashMap<String, LinkedHashSet<String>> serviceProviders;
 
-    private final ClassLoader classLoader;
+    private final NativeImageClassLoader classLoader;
 
     public final ModuleFinder upgradeAndSystemModuleFinder;
     public final ModuleLayer moduleLayerForImageBuild;
@@ -294,9 +296,6 @@ public final class NativeImageClassLoaderSupport {
         adjustBootLayerQualifiedExports(moduleLayer);
         imageModulePathRequiredSystemModules = computeImageModulePathRequiredSystemModules(configuration, moduleNames);
         moduleLayerForImageBuild = moduleLayer;
-        allLayers(moduleLayerForImageBuild).stream()
-                        .flatMap(layer -> layer.modules().stream())
-                        .forEach(this::registerModulePathServiceProviders);
 
         modulepathModuleFinder = ModuleFinder.of(modulepath().toArray(Path[]::new));
 
@@ -327,6 +326,10 @@ public final class NativeImageClassLoaderSupport {
 
     public ClassLoader getClassLoader() {
         return classLoader;
+    }
+
+    Enumeration<URL> findConfigurationResources(String name, ModuleFinder guestModules) throws IOException {
+        return classLoader.getResources(name, GuestAccess.get().isFullyIsolated() ? guestModules.findAll() : Set.of());
     }
 
     /**
@@ -486,6 +489,22 @@ public final class NativeImageClassLoaderSupport {
     public void loadAllClasses(ForkJoinPool executor, ImageClassLoader imageClassLoader) {
         VMError.guarantee(!includeConfigSealed, "This method should be executed only once.");
 
+        GuestAccess guest = imageClassLoader.guestTypes.getGuestAccess();
+        if (guest.isFullyIsolated()) {
+            /* Only services from resolved guest system modules belong here. Guest module-path
+             * providers are registered when scanning the corresponding guest references. */
+            var boot = guest.bootModuleLayer();
+            upgradeAndSystemModuleFinder.findAll().stream()
+                            .map(ModuleReference::descriptor)
+                            .filter(descriptor -> boot.findModule(descriptor.name()).isPresent())
+                            .forEach(this::registerModulePathServiceProviders);
+        } else {
+            allLayers(moduleLayerForImageBuild).stream()
+                            .flatMap(layer -> layer.modules().stream())
+                            .map(Module::getDescriptor)
+                            .forEach(this::registerModulePathServiceProviders);
+        }
+
         if (isPreserveAll()) {
             String msg = """
                             This image build includes all classes from the classpath and the JDK via the %s option. This will lead to noticeably bigger images and increased startup times.
@@ -508,9 +527,10 @@ public final class NativeImageClassLoaderSupport {
             preserveSelectors.addModule(ALL_UNNAMED, origin);
         }
 
-        layerSelectors.verifyAndResolve();
-        preserveSelectors.verifyAndResolve();
-        dynamicAccessSelectors.verifyAndResolve();
+        ModuleFinder guestModules = GuestAccess.get().isFullyIsolated() ? imageClassLoader.guestModules : ModuleFinder.of();
+        layerSelectors.verifyAndResolve(guestModules);
+        preserveSelectors.verifyAndResolve(guestModules);
+        dynamicAccessSelectors.verifyAndResolve(guestModules);
 
         includeConfigSealed = true;
 
@@ -641,8 +661,7 @@ public final class NativeImageClassLoaderSupport {
         }
     }
 
-    private void registerModulePathServiceProviders(Module module) {
-        ModuleDescriptor descriptor = module.getDescriptor();
+    private void registerModulePathServiceProviders(ModuleDescriptor descriptor) {
         for (ModuleDescriptor.Provides provides : descriptor.provides()) {
             serviceProviders(provides.service()).addAll(provides.providers());
         }
@@ -722,27 +741,28 @@ public final class NativeImageClassLoaderSupport {
             processListModulesOption(moduleLayerForImageBuild);
         }
 
-        imageExports = processOption(NativeImageClassLoaderOptions.AddExports).filter(NativeImageClassLoaderSupport::hasPackage).toList();
+        if (GuestAccess.get().isFullyIsolated()) {
+            // Guest module options are passed to the guest VM. Resolve the image grants once the
+            // prototype layer includes the application modules, which have no builder identities.
+            return;
+        }
+        resolveImageGrants(this::findModule);
         for (var export : imageExports) {
-            if (export.targetModules.isEmpty()) {
+            if (export.allUnnamed) {
                 Modules.addExportsToAllUnnamed(export.module, export.packageName);
-            } else {
-                for (Module target : export.targetModules) {
-                    Modules.addExports(export.module, export.packageName, target);
-                }
+            }
+            for (Module target : export.targetModules) {
+                Modules.addExports(export.module, export.packageName, target);
             }
         }
-        imageOpens = processOption(NativeImageClassLoaderOptions.AddOpens).filter(NativeImageClassLoaderSupport::hasPackage).toList();
         for (var open : imageOpens) {
-            if (open.targetModules.isEmpty()) {
+            if (open.allUnnamed) {
                 Modules.addOpensToAllUnnamed(open.module, open.packageName);
-            } else {
-                for (Module target : open.targetModules) {
-                    Modules.addOpens(open.module, open.packageName, target);
-                }
+            }
+            for (Module target : open.targetModules) {
+                Modules.addOpens(open.module, open.packageName, target);
             }
         }
-        imageReads = processOption(NativeImageClassLoaderOptions.AddReads).toList();
         for (var read : imageReads) {
             if (read.allUnnamed) {
                 ReflectionUtil.invokeMethod(implAddReadsAllUnnamed, read.module);
@@ -849,11 +869,17 @@ public final class NativeImageClassLoaderSupport {
         return allLayers;
     }
 
-    private Stream<AddExportsAndOpensAndReadsFormatValue> processOption(OptionKey<AccumulatingLocatableMultiOptionValue.Strings> specificOption) {
+    void resolveImageGrants(Function<String, Optional<Module>> resolver) {
+        imageExports = processOption(NativeImageClassLoaderOptions.AddExports, resolver).filter(NativeImageClassLoaderSupport::hasPackage).toList();
+        imageOpens = processOption(NativeImageClassLoaderOptions.AddOpens, resolver).filter(NativeImageClassLoaderSupport::hasPackage).toList();
+        imageReads = processOption(NativeImageClassLoaderOptions.AddReads, resolver).toList();
+    }
+
+    private Stream<AddExportsAndOpensAndReadsFormatValue> processOption(OptionKey<AccumulatingLocatableMultiOptionValue.Strings> specificOption, Function<String, Optional<Module>> resolver) {
         var valuesWithOrigins = specificOption.getValue(parsedHostedOptions).getValuesWithOrigins();
         return valuesWithOrigins.flatMap(valWithOrig -> {
             try {
-                return Stream.of(asAddExportsAndOpensAndReadsFormatValue(specificOption, valWithOrig));
+                return Stream.of(asAddExportsAndOpensAndReadsFormatValue(specificOption, valWithOrig, resolver));
             } catch (FindException e) {
                 warn(e.getMessage());
                 return Stream.empty();
@@ -903,6 +929,32 @@ public final class NativeImageClassLoaderSupport {
         this.layerFile = layerFile;
     }
 
+    record BuilderPackageGrant(Module source, String packageName, String targetName) {
+    }
+
+    /**
+     * Return builder startup grants separately from the options for the image. ModuleBootstrap
+     * consumes these properties, but the VM keeps their original values.
+     */
+    static List<BuilderPackageGrant> builderPackageGrants(String propertyPrefix) {
+        List<BuilderPackageGrant> grants = new ArrayList<>();
+        for (int index = 0;; index++) {
+            String value = VM.getSavedProperty(propertyPrefix + index);
+            if (value == null) {
+                return grants;
+            }
+            int slash = value.indexOf('/');
+            int equals = value.indexOf('=');
+            Module source = ModuleLayer.boot().findModule(value.substring(0, slash)).orElse(null);
+            if (source != null) {
+                String packageName = value.substring(slash + 1, equals);
+                for (String targetName : value.substring(equals + 1).split(",")) {
+                    grants.add(new BuilderPackageGrant(source, packageName, targetName));
+                }
+            }
+        }
+    }
+
     List<AddExportsAndOpensAndReadsFormatValue> getImageExports() {
         return imageExports;
     }
@@ -927,7 +979,8 @@ public final class NativeImageClassLoaderSupport {
                     List<Module> targetModules, boolean allUnnamed) {
     }
 
-    private AddExportsAndOpensAndReadsFormatValue asAddExportsAndOpensAndReadsFormatValue(OptionKey<?> option, ValueWithOrigin<String> valueOrigin) {
+    static AddExportsAndOpensAndReadsFormatValue asAddExportsAndOpensAndReadsFormatValue(OptionKey<?> option, ValueWithOrigin<String> valueOrigin,
+                    Function<String, Optional<Module>> resolver) {
         OptionOrigin optionOrigin = valueOrigin.origin();
         String optionValue = valueOrigin.value();
 
@@ -979,20 +1032,12 @@ public final class NativeImageClassLoaderSupport {
             }
         }
 
-        Module module = findModule(moduleName).orElseThrow(() -> {
-            throw userWarningModuleNotFound(option, moduleName);
-        });
+        Module module = resolver.apply(moduleName).orElseThrow(() -> userWarningModuleNotFound(option, moduleName));
         boolean allUnnamed = targetModuleNamesList.contains(ALL_UNNAMED);
-        List<Module> targetModules;
-        if (allUnnamed && !reads) {
-            targetModules = Collections.emptyList();
-        } else {
-            targetModules = targetModuleNamesList.stream()
-                            .filter(mn -> !mn.equals(ALL_UNNAMED))
-                            .map(mn -> findModule(mn)
-                                            .orElseThrow(() -> userWarningModuleNotFound(option, mn)))
-                            .collect(Collectors.toList());
-        }
+        List<Module> targetModules = targetModuleNamesList.stream()
+                        .filter(mn -> !mn.equals(ALL_UNNAMED))
+                        .map(mn -> resolver.apply(mn).orElseThrow(() -> userWarningModuleNotFound(option, mn)))
+                        .toList();
         return new AddExportsAndOpensAndReadsFormatValue(module, packageName, targetModules, allUnnamed);
     }
 
@@ -1067,6 +1112,7 @@ public final class NativeImageClassLoaderSupport {
 
         private final ForkJoinPool executor;
         private final ImageClassLoader imageClassLoader;
+        private final boolean isolated;
 
         LongAdder entriesProcessed;
         volatile String currentlyProcessedEntry;
@@ -1078,6 +1124,7 @@ public final class NativeImageClassLoaderSupport {
         private LoadClassHandler(ForkJoinPool executor, ImageClassLoader imageClassLoader) {
             this.executor = executor;
             this.imageClassLoader = imageClassLoader;
+            this.isolated = imageClassLoader.guestTypes.getGuestAccess().isFullyIsolated();
 
             entriesProcessed = new LongAdder();
             currentlyProcessedEntry = "Unknown Entry";
@@ -1185,50 +1232,41 @@ public final class NativeImageClassLoaderSupport {
                     initModule(moduleReference, true);
                 }
 
+                if (isolated) {
+                    /*
+                     * The builder's module layer excludes the guest module path. Even a shared
+                     * module can come from a different JAR in each context. Scan the very same
+                     * modules we passed to VMAccess without resolving them in the builder.
+                     */
+                    for (ModuleReference guestModule : imageClassLoader.guestModules.findAll()) {
+                        registerModulePathServiceProviders(guestModule.descriptor());
+                        scanModule(guestModule, null, true);
+                    }
+                }
                 classpath().forEach(this::loadClassesFromPath);
             } finally {
                 scheduledExecutor.shutdown();
             }
         }
 
-        /**
-         * Determines if {@code moduleReference} refers to a module that is visible to the guest
-         * context. This is a temporary measure for Terminus to limit scanning of classes to only
-         * those visible to the guest context when it differs from the host context.
-         */
-        private boolean isVisibleToGuest(ModuleReference moduleReference) {
-            if (!imageClassLoader.guestTypes.getGuestAccess().isFullyIsolated()) {
-                // Guest and host see the same paths
-                return true;
+        private void initModule(ModuleReference moduleReference, boolean registerTypes) {
+            if (registerTypes || !isolated) {
+                findModule(moduleReference.descriptor().name()).ifPresent(module -> scanModule(moduleReference, module, registerTypes));
             }
-            URI uri = moduleReference.location().get();
-            for (var jar : imageProvidedJars) {
-                if (jar.toUri().equals(uri)) {
-                    return true;
-                }
-            }
-            return false;
         }
 
-        private void initModule(ModuleReference moduleReference, boolean registerTypes) {
-            String moduleReferenceLocation = moduleReference.location().map(URI::toString).orElse("UnknownModuleReferenceLocation");
+        /** A null builder module means that the module is being scanned only in the guest. */
+        private void scanModule(ModuleReference moduleReference, Module builderModule, boolean registerTypes) {
+            String moduleName = moduleReference.descriptor().name();
+            URI container = moduleReference.location().orElseThrow();
+            String moduleReferenceLocation = container.toString();
             currentlyProcessedEntry = moduleReferenceLocation;
-            Optional<Module> optionalModule = findModule(moduleReference.descriptor().name());
-            if (optionalModule.isEmpty()) {
-                return;
-            }
-
-            boolean visibleToGuest = isVisibleToGuest(moduleReference);
-            if (!visibleToGuest && !registerTypes) {
-                return;
-            }
-
             try (ModuleReader moduleReader = moduleReference.open()) {
-                Module module = optionalModule.get();
-                final boolean includeUnconditionally = layerSelectors.moduleNames().contains(module.getName());
-                final boolean preserveModule = preserveSelectors.moduleNames().contains(module.getName());
-                var container = moduleReference.location().orElseThrow();
-                final boolean isBuilderContainer = ModuleLayer.boot().equals(module.getLayer());
+                /* SDK C types live in a system module shared with the builder. */
+                final boolean scanGuest = !isolated || builderModule == null || moduleName.equals("org.graalvm.nativeimage");
+                final boolean includeUnconditionally = layerSelectors.moduleNames().contains(moduleName);
+                final boolean preserveModule = preserveSelectors.moduleNames().contains(moduleName);
+                final boolean isBuilderContainer = builderModule == null ? imageProvidedJars.contains(Path.of(container)) : ModuleLayer.boot().equals(builderModule.getLayer());
                 if (isBuilderContainer) {
                     imageClassLoader.guestTypes.builderURILocations.add(container);
                 }
@@ -1240,13 +1278,15 @@ public final class NativeImageClassLoaderSupport {
                         String className = extractClassName(moduleResource, fileSystemSeparatorChar);
                         if (className != null) {
                             currentlyProcessedEntry = moduleReferenceLocation + fileSystemSeparatorChar + moduleResource;
-                            if (visibleToGuest) {
-                                executor.execute(() -> handleClassFileName(container, module, className, includeUnconditionally, registerTypes, preserveModule, isBuilderContainer));
-                            } else {
-                                executor.execute(() -> {
-                                    handleBuilderModuleClassFileName(module, className, registerTypes);
-                                });
-                            }
+                            executor.execute(() -> {
+                                if (builderModule != null) {
+                                    handleClassFileNameInBuilderContext(builderModule, className, registerTypes);
+                                }
+                                if (scanGuest) {
+                                    handleGuestClassFileName(container, moduleName, className, includeUnconditionally, registerTypes, preserveModule, isBuilderContainer);
+                                }
+                                imageClassLoader.watchdog.recordActivity();
+                            });
                         }
                         if (isInImageModulePathOfLayeredBuild) {
                             executor.execute(() -> PathDigests.storePathFileDigest(container, moduleResource, isJar, pathDigests.mpDigests));
@@ -1316,6 +1356,9 @@ public final class NativeImageClassLoaderSupport {
         private static final String CLASS_EXTENSION = ".class";
 
         private void loadClassesFromPath(URI container, Path root, Path excludeRoot, Set<Path> excludes, boolean includeUnconditionally, boolean includeAllMetadata, boolean isJar) {
+            // A classpath entry may be explicitly shared between the builder and the guest.
+            boolean scanBuilder = !isolated || buildcp.contains(Path.of(container));
+            boolean scanGuest = !isolated || imagecp.contains(Path.of(container));
             boolean useFilter = root.equals(excludeRoot);
             if (useFilter) {
                 String excludesStr = excludes.stream().map(Path::toString).collect(Collectors.joining(", "));
@@ -1342,7 +1385,15 @@ public final class NativeImageClassLoaderSupport {
                     String className = extractClassName(fileName, fileSystemSeparatorChar);
                     if (className != null) {
                         currentlyProcessedEntry = file.toUri().toString();
-                        executor.execute(() -> handleClassFileName(container, null, className, includeUnconditionally, true, includeAllMetadata, false));
+                        executor.execute(() -> {
+                            if (scanBuilder) {
+                                handleClassFileNameInBuilderContext(null, className, true);
+                            }
+                            if (scanGuest) {
+                                handleGuestClassFileName(container, null, className, includeUnconditionally, true, includeAllMetadata, false);
+                            }
+                            imageClassLoader.watchdog.recordActivity();
+                        });
                     }
                     if (isInImageClassPathOfLayeredBuild) {
                         executor.execute(() -> PathDigests.storePathFileDigest(container, fileName, isJar, pathDigests.cpDigests));
@@ -1429,16 +1480,10 @@ public final class NativeImageClassLoaderSupport {
             return strippedClassFileName.equals("module-info") ? null : strippedClassFileName.replace(fileSystemSeparatorChar, '.');
         }
 
-        /**
-         * Processes the name of a class discovered while scanning a classpath or module-path
-         * origin.
-         */
-        private void handleClassFileName(URI container, Module module, String className, boolean includeUnconditionally, boolean registerTypes, boolean preserveReflectionMetadata,
+        private void handleGuestClassFileName(URI container, String moduleName, String className, boolean includeUnconditionally, boolean registerTypes, boolean preserveReflectionMetadata,
                         boolean isBuilderContainer) {
-            handleClassFileNameInBuilderContext(module, className, registerTypes);
-
             imageClassLoader.guestTypes.handleClassFileName(container,
-                            module,
+                            moduleName,
                             className,
                             packageName(className),
                             includeUnconditionally,
@@ -1447,8 +1492,6 @@ public final class NativeImageClassLoaderSupport {
                             isBuilderContainer,
                             includePackages,
                             preservePackages);
-
-            imageClassLoader.watchdog.recordActivity();
         }
 
         private void handleClassFileNameInBuilderContext(Module module, String className, boolean registerTypes) {
@@ -1463,25 +1506,12 @@ public final class NativeImageClassLoaderSupport {
             }
 
             if (clazz != null && registerTypes) {
-                imageClassLoader.registerClass(clazz);
+                if (isolated) {
+                    imageClassLoader.registerBuilderClass(clazz);
+                } else {
+                    imageClassLoader.registerClass(clazz);
+                }
             }
-        }
-
-        private void handleBuilderModuleClassFileName(Module module, String className, boolean registerTypes) {
-            Class<?> clazz = null;
-            try {
-                clazz = imageClassLoader.forName(className, module);
-            } catch (AssertionError error) {
-                VMError.shouldNotReachHere(error);
-            } catch (ClassNotFoundException | SecurityException | LinkageError t) {
-                LinkageError le = t instanceof LinkageError l ? l : (LinkageError) new NoClassDefFoundError(className).initCause(t);
-                ImageClassLoader.handleClassLoadingError(le, "host: resolving class %s in %s", className, module);
-            }
-
-            if (clazz != null && registerTypes) {
-                imageClassLoader.registerBuilderClass(clazz);
-            }
-            imageClassLoader.watchdog.recordActivity();
         }
     }
 
@@ -1539,8 +1569,8 @@ public final class NativeImageClassLoaderSupport {
             this.option = option;
         }
 
-        public void verifyAndResolve() {
-            verifyAllRequestedModulesPresent();
+        private void verifyAndResolve(ModuleFinder guestModules) {
+            verifyAllRequestedModulesPresent(guestModules);
             verifyClasspathEntriesPresentAndResolve();
         }
 
@@ -1601,9 +1631,9 @@ public final class NativeImageClassLoaderSupport {
         }
 
         /* Verify all requested modules are present on the module path */
-        private void verifyAllRequestedModulesPresent() {
+        private void verifyAllRequestedModulesPresent(ModuleFinder guestModules) {
             List<Map.Entry<String, IncludeOptionsSupport.ExtendedOptionWithOrigin>> missingModules = moduleNames.entrySet().stream()
-                            .filter(e -> findModule(e.getKey()).isEmpty())
+                            .filter(e -> findModule(e.getKey()).isEmpty() && guestModules.find(e.getKey()).isEmpty())
                             .toList();
             if (!missingModules.isEmpty()) {
                 boolean plural = missingModules.size() > 1;

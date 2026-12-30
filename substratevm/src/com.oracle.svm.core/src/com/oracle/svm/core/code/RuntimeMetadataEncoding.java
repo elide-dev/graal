@@ -135,6 +135,19 @@ public class RuntimeMetadataEncoding {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    public CompressedBlob getCompressedEncoding() {
+        return compressedEncoding;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void install(byte[] metadata, CompressedBlob compressed, byte[] reflectionMetadata) {
+        compressedEncoding = compressed;
+        encoding = metadata;
+        reflectionMetadataEncoding = reflectionMetadata;
+        reflectionMetadataEncodingSize = reflectionMetadata.length;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void setEncoding(byte[] encoding) {
         this.encoding = encoding;
         this.compressedEncoding = null;

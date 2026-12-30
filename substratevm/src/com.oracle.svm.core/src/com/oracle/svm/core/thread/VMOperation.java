@@ -31,13 +31,13 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.IsolateThread;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.guest.staging.core.thread.VMOperationExecution;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.core.heap.VMOperationInfo;
 import com.oracle.svm.core.jfr.JfrTicks;
 import com.oracle.svm.core.jfr.events.ExecuteVMOperationEvent;
 import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.core.thread.VMOperationControl.OpInProgress;
 import com.oracle.svm.shared.util.VMError;
 
 /**
@@ -100,7 +100,7 @@ public abstract class VMOperation {
         VMOperationControl control = ImageSingletons.lookup(VMOperationControl.class);
         VMOperation prevOperation = control.getInProgress().getOperation();
         IsolateThread prevQueuingThread = control.getInProgress().getQueuingThread();
-        IsolateThread prevExecutingThread = control.getInProgress().getExecutingThread();
+        IsolateThread prevExecutingThread = VMOperationExecution.getExecutingThread();
         IsolateThread requestingThread = getQueuingThread(data);
 
         control.setInProgress(this, requestingThread, CurrentIsolate.getCurrentThread(), true);
@@ -124,8 +124,7 @@ public abstract class VMOperation {
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean isInProgress() {
-        OpInProgress inProgress = VMOperationControl.get().getInProgress();
-        return isInProgress(inProgress);
+        return VMOperationExecution.isInProgress();
     }
 
     /**
@@ -134,17 +133,7 @@ public abstract class VMOperation {
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean isInProgressAtSafepoint() {
-        OpInProgress inProgress = VMOperationControl.get().getInProgress();
-        return isInProgress(inProgress) && inProgress.operation.getCausesSafepoint();
-    }
-
-    /**
-     * Returns true if the current thread is in the middle of executing a VM operation. Note that
-     * this includes VM operations that do not need a safepoint.
-     */
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static boolean isInProgress(OpInProgress inProgress) {
-        return inProgress.getExecutingThread() == CurrentIsolate.getCurrentThread();
+        return isInProgress() && VMOperationControl.get().getInProgress().operation.getCausesSafepoint();
     }
 
     /** Returns true if the current thread is in the middle of performing a garbage collection. */

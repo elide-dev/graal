@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
@@ -90,7 +91,16 @@ import jdk.vm.ci.meta.UnresolvedJavaType;
 final class EspressoExternalVMAccess implements VMAccess {
     private final EspressoExternalHostProxies hostProxies;
     private final Context context;
+    private boolean closed;
     private final EspressoExternalResolvedPrimitiveType[] primitives;
+    /*
+     * Use guest identity, including the defining loader and module layer. In particular, reporting
+     * code size visits every declaring class but needs each package and module name only once.
+     * Keep the wrappers local to this VMAccess so successive builds cannot share guest objects.
+     */
+    private final Map<Value, EspressoResolvedObjectType> objectTypes = new ConcurrentHashMap<>();
+    private final Map<Value, EspressoExternalResolvedJavaPackage> packages = new ConcurrentHashMap<>();
+    private final Map<Value, EspressoExternalResolvedJavaModule> modules = new ConcurrentHashMap<>();
     private final EspressoExternalMetaAccessProvider metaAccess;
     private final EspressoExternalConstantReflectionProvider constantReflection;
     private final MetaAccessExtensionProvider metaAccessExtensionProvider;
@@ -312,6 +322,33 @@ final class EspressoExternalVMAccess implements VMAccess {
     }
 
     @Override
+    public void close() {
+        if (!closed) {
+            // Balance the builder's enter. A natural close would wait for non-daemon
+            // threads started by features and reject a context with active analysis workers.
+            // Exit the guest VM like the builder exits its own VM, running guest shutdown
+            // hooks before tearing down any remaining threads.
+            context.leave();
+            closed = true;
+            try {
+                requireMetaObject("java.lang.System").invokeMember("exit", 0);
+            } catch (PolyglotException e) {
+                if (!e.isExit() || e.getExitStatus() != 0) {
+                    throw e;
+                }
+            } finally {
+                context.close(true);
+            }
+        }
+    }
+
+    @Override
+    public GuestScope enterGuestScope() {
+        context.enter();
+        return context::leave;
+    }
+
+    @Override
     public boolean isFullyIsolated() {
         return true;
     }
@@ -393,23 +430,32 @@ final class EspressoExternalVMAccess implements VMAccess {
 
     @Override
     public ResolvedJavaType lookupAppClassLoaderType(String name) {
+        return lookupType(name, getSystemClassLoader(), false);
+    }
+
+    @Override
+    public ResolvedJavaType lookupAppClassLoaderTypeForMetadata(String name) {
+        return lookupType(name, getSystemClassLoader(), true);
+    }
+
+    private JavaConstant getSystemClassLoader() {
         if (systemClassLoader == null) {
             ResolvedJavaType classLoaderType = providers.getMetaAccess().lookupJavaType(ClassLoader.class);
             Signature classLoaderGetterSignature = providers.getMetaAccess().parseMethodDescriptor("()Ljava/lang/ClassLoader;");
             ResolvedJavaMethod getSystemClassLoader = classLoaderType.findMethod("getSystemClassLoader", classLoaderGetterSignature);
             systemClassLoader = invoke(getSystemClassLoader, null);
         }
-        return lookupType(name, systemClassLoader);
+        return systemClassLoader;
     }
 
     @Override
     public ResolvedJavaType lookupPlatformClassLoaderType(String name) {
-        return lookupType(name, platformClassLoader);
+        return lookupType(name, platformClassLoader, false);
     }
 
     @Override
     public ResolvedJavaType lookupBootClassLoaderType(String name) {
-        return lookupType(name, JavaConstant.NULL_POINTER);
+        return lookupType(name, JavaConstant.NULL_POINTER, false);
     }
 
     @Override
@@ -419,8 +465,11 @@ final class EspressoExternalVMAccess implements VMAccess {
         if (!(module instanceof EspressoExternalObjectConstant espressoConstant)) {
             throw new IllegalArgumentException("Constant has unexpected type " + module.getClass() + ": " + module);
         }
-        Value value = espressoConstant.getValue();
-        return new EspressoExternalResolvedJavaModule(this, value);
+        return asModule(espressoConstant.getValue());
+    }
+
+    EspressoExternalResolvedJavaModule asModule(Value module) {
+        return modules.computeIfAbsent(module, value -> new EspressoExternalResolvedJavaModule(this, value));
     }
 
     @Override
@@ -433,8 +482,11 @@ final class EspressoExternalVMAccess implements VMAccess {
         if (!(pkg instanceof EspressoExternalObjectConstant espressoConstant)) {
             throw new IllegalArgumentException("Constant has unexpected type " + pkg.getClass() + ": " + pkg);
         }
-        Value value = espressoConstant.getValue();
-        return new EspressoExternalResolvedJavaPackage(this, value);
+        return asPackage(espressoConstant.getValue());
+    }
+
+    private EspressoExternalResolvedJavaPackage asPackage(Value pkg) {
+        return packages.computeIfAbsent(pkg, value -> new EspressoExternalResolvedJavaPackage(this, value));
     }
 
     @Override
@@ -467,7 +519,7 @@ final class EspressoExternalVMAccess implements VMAccess {
         }
     }
 
-    private ResolvedJavaType lookupType(String name, JavaConstant classLoader) {
+    private ResolvedJavaType lookupType(String name, JavaConstant classLoader, boolean preserveGuestException) {
         JavaConstant nameConstant = constantReflection.forString(name);
         JavaConstant cls;
         try {
@@ -478,7 +530,7 @@ final class EspressoExternalVMAccess implements VMAccess {
             if (java_lang_ClassNotFoundException.isInstance(exceptionObject)) {
                 return null;
             }
-            if (e.getCause() instanceof PolyglotException pe) {
+            if (!preserveGuestException && e.getCause() instanceof PolyglotException pe) {
                 throw throwHostException(pe);
             }
             throw e;
@@ -512,6 +564,43 @@ final class EspressoExternalVMAccess implements VMAccess {
     @Override
     public boolean owns(ResolvedJavaField value) {
         return value instanceof Element;
+    }
+
+    /*
+     * JVMCI callers need a host LinkageError. VMAccess callers retaining the error for the
+     * image need its guest identity. Leave exception conversion to the caller here.
+     */
+    void linkInGuest(EspressoExternalResolvedInstanceType type) {
+        jvmciHelper.invokeMember("link", type.getMetaObject());
+    }
+
+    @Override
+    public void link(ResolvedJavaType type) {
+        if (type instanceof EspressoExternalResolvedInstanceType instance) {
+            try {
+                linkInGuest(instance);
+            } catch (PolyglotException e) {
+                throw asInvocationException(e);
+            }
+        } else {
+            type.link();
+        }
+    }
+
+    InvocationException asInvocationException(PolyglotException e) {
+        if (e.isHostException()) {
+            Throwable hostException = e.asHostException();
+            hostException.setStackTrace(e.getStackTrace());
+            return new InvocationException(hostException);
+        }
+        Value guestException = e.getGuestObject();
+        if (guestException == null || guestException.isNull()) {
+            throw e;
+        }
+        // A handle to the EspressoException carrier must be unwrapped to the guest Throwable.
+        guestException = invokeJVMCIHelper("getExceptionObject", guestException);
+        assert maybeUnwrapHostException(guestException) == null;
+        return new InvocationException(new EspressoExternalObjectConstant(this, guestException), e);
     }
 
     @Override
@@ -698,7 +787,7 @@ final class EspressoExternalVMAccess implements VMAccess {
         if (constant instanceof EspressoExternalObjectConstant espressoConstant) {
             Value value = espressoConstant.getValue();
             if ("java.lang.Package".equals(value.getMetaObject().getMetaQualifiedName())) {
-                return new EspressoExternalResolvedJavaPackage(this, value);
+                return asPackage(value);
             }
         }
         return null;
@@ -974,6 +1063,10 @@ final class EspressoExternalVMAccess implements VMAccess {
             throw new IllegalArgumentException("No primitive type for basic type " + basicType);
         }
         return primitives[basicType];
+    }
+
+    EspressoResolvedObjectType objectType(Value mirror) {
+        return objectTypes.computeIfAbsent(mirror, key -> (EspressoResolvedObjectType) EspressoExternalConstantReflectionProvider.classAsType(key, this));
     }
 
     Value invokeJVMCIHelper(String method, Object... args) {

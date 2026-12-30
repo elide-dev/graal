@@ -26,6 +26,7 @@ package com.oracle.svm.core.jdk;
 
 import static com.oracle.svm.core.SubstrateOptions.ResourceProtocol;
 
+import java.util.function.Consumer;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -71,6 +72,7 @@ import com.oracle.svm.core.compress.HeapBlobCompression;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.ZstdDictionary;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.ClassLoaderSupport.ConditionWithOrigin;
 import com.oracle.svm.core.MissingRegistrationUtils;
@@ -109,6 +111,7 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GlobUtils;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.NativeImageResourcePathRepresentation;
 
 /**
@@ -135,6 +138,11 @@ public final class Resources {
      * @return the singleton corresponding to this layer's resources in a layered build, the unique
      *         singleton otherwise
      */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void prepareForImage(Consumer<Object> registerImmutable) {
+        ResourcesFeature.prepareForImage(registerImmutable);
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public static Resources currentLayer() {
         return LayeredImageSingletonSupport.singleton().lookup(Resources.class, false, true);
@@ -411,6 +419,43 @@ public final class Resources {
     @Platforms(Platform.HOSTED_ONLY.class)
     public UnmodifiableEconomicMap<ModuleResourceKey, ConditionalRuntimeValue<ResourceStorageEntryBase>> resources() {
         return resources;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public long hostedLastModifiedTime() {
+        return lastModifiedTime;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void forEachPattern(BiConsumer<RequestedPattern, RuntimeDynamicAccessMetadata> action) {
+        MapCursor<RequestedPattern, RuntimeDynamicAccessMetadata> entries = requestedPatterns.getEntries();
+        while (entries.advance()) {
+            action.accept(entries.getKey(), entries.getValue());
+        }
+    }
+
+    /** Store the resolved key directly. The original loader and module were mapped by the builder. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installResource(String loader, Module module, String name, ResourceStorageEntryBase value, Class<?>[] conditions, boolean preserved) {
+        ModuleResourceKey key = loader == null ? new FlatModuleResourceKey(module, name) : new LoaderModuleResourceKey(loader, module, name);
+        resources.put(key, new ConditionalRuntimeValue<>(RuntimeDynamicAccessMetadata.createDecoded(conditions, preserved), value));
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installPattern(String module, String pattern, Class<?>[] conditions, boolean preserved) {
+        requestedPatterns.put(new RequestedPattern(module, pattern), RuntimeDynamicAccessMetadata.createDecoded(conditions, preserved));
+    }
+
+    /** Only the shape of the trie survives in the image. Its registration origins stay hosted. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installGlobs(String[] globs, long timestamp) {
+        lastModifiedTime = timestamp;
+        List<CompressedGlobTrie.GlobWithInfo<ConditionWithOrigin>> patterns = new ArrayList<>(globs.length);
+        for (String glob : globs) {
+            patterns.add(new CompressedGlobTrie.GlobWithInfo<>(glob, new ConditionWithOrigin(AccessCondition.unconditional(), null)));
+        }
+        resourcesTrieRoot = CompressedGlobTrie.CompressedGlobTrieBuilder.build(patterns, false);
+        CompressedGlobTrie.finalize(resourcesTrieRoot);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -1406,12 +1451,21 @@ final class ResourcesFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             ImageSingletons.add(Resources.class, new Resources());
+            GuestImageSingletonSupport.installRuntimeInstance(Resources.class, Resources.class);
         }
         Resources.currentLayer().setEncoder(SymbolEncoder.singleton());
     }
 
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
+        if (GuestAccess.get().isFullyIsolated()) {
+            // IsolatedResources registers the corresponding guest arrays with the heap.
+            return;
+        }
+        prepareForImage(access::registerAsImmutable);
+    }
+
+    static void prepareForImage(Consumer<Object> registerImmutable) {
         /*
          * The resources embedded in the image heap are read-only at run time. Note that we do not
          * mark the collection data structures as read-only because Java collections have all sorts
@@ -1451,7 +1505,7 @@ final class ResourcesFeature implements InternalFeature {
             }
             ZstdDictionary dictionary = compression.trainDictionary(samples, "embedded resources");
             if (dictionary != null) {
-                dictionary.registerAsImmutable(access::registerAsImmutable);
+                dictionary.registerAsImmutable(registerImmutable);
             }
 
             /*
@@ -1493,7 +1547,7 @@ final class ResourcesFeature implements InternalFeature {
             }
         }
         for (ResourceStorageEntry storageEntry : entries) {
-            storageEntry.registerAsImmutable(access::registerAsImmutable);
+            storageEntry.registerAsImmutable(registerImmutable);
         }
     }
 

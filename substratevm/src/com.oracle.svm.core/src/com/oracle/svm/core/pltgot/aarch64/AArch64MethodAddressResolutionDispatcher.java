@@ -27,16 +27,16 @@ package com.oracle.svm.core.pltgot.aarch64;
 import static com.oracle.svm.core.pltgot.ExitMethodAddressResolutionNode.exitMethodAddressResolution;
 
 import org.graalvm.word.Pointer;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.shared.NeverInline;
-import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.core.pltgot.MethodAddressResolutionDispatcher;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.StubCallingConvention;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.nodes.UnreachableNode;
-import org.graalvm.word.impl.Word;
 
 public final class AArch64MethodAddressResolutionDispatcher extends MethodAddressResolutionDispatcher {
     /**

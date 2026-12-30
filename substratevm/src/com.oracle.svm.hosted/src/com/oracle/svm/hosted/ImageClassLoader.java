@@ -29,6 +29,8 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.annotation.Annotation;
 import java.lang.annotation.AnnotationFormatError;
+import java.lang.module.ModuleFinder;
+import java.lang.module.ModuleReference;
 import java.lang.reflect.AnnotatedElement;
 import java.net.URL;
 import java.nio.file.Path;
@@ -39,29 +41,42 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import com.oracle.svm.shared.option.HostedOptionValues;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.CContext;
+import org.graalvm.nativeimage.c.CHeader;
+import org.graalvm.nativeimage.c.constant.CEnum;
+import org.graalvm.nativeimage.c.function.CLibrary;
+import org.graalvm.nativeimage.c.struct.CPointerTo;
+import org.graalvm.nativeimage.c.struct.CStruct;
+import org.graalvm.nativeimage.c.struct.RawPointerTo;
+import org.graalvm.nativeimage.c.struct.RawStructure;
 
 import com.oracle.graal.pointsto.ExtensionPolicy;
 import com.oracle.graal.pointsto.flow.MethodFlowsGraph;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.util.HostedSubstrateUtil;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.imagelayer.LayeredDispatchTableFeature;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.HostedModuleSupport;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.TypeResult;
 
 import jdk.graal.compiler.options.OptionValues;
@@ -90,6 +105,64 @@ public final class ImageClassLoader {
     public final Platform platform;
 
     public final NativeImageClassLoaderSupport classLoaderSupport;
+    /** The module path used to create the guest, including modules invisible to the builder. */
+    final ModuleFinder guestModules;
+
+    /** Guest-only modules are represented by the prototypes maintained by ModuleLayerFeature. */
+    private Function<ResolvedJavaType, Module> resourceModule = type -> OriginalClassProvider.getJavaClass(type).getModule();
+
+    private Function<String, Optional<Module>> namedResourceModule = this::findModule;
+    private Function<Module, JavaConstant> guestResourceModule;
+
+    void setResourceModuleLookup(Function<ResolvedJavaType, Module> lookup, Function<String, Optional<Module>> namedLookup, Function<Module, JavaConstant> guestLookup) {
+        resourceModule = lookup;
+        namedResourceModule = namedLookup;
+        guestResourceModule = guestLookup;
+    }
+
+    /** Application modules that have no java.lang.Module in the builder's boot layer. */
+    public boolean isGuestApplicationModule(String name) {
+        return GuestAccess.get().isFullyIsolated() && guestModules.find(name).isPresent();
+    }
+
+    /** The isolated application layer has a single loader, so packages have at most one owner. */
+    public Optional<String> guestModuleForPackage(String packageName) {
+        return guestModules.findAll().stream().map(ModuleReference::descriptor)
+                        .filter(descriptor -> descriptor.packages().contains(packageName))
+                        .map(descriptor -> descriptor.name()).findFirst();
+    }
+
+    /**
+     * The isolated boot layer also contains the VMAccess bridge and private runtime bytecodes.
+     * These are visible to features enumerating the boot layer but are not image modules. Never
+     * use a same-named module in the builder as the source of their resources.
+     */
+    boolean isBuildTimeOnlyGuestModule(String name) {
+        GuestAccess guest = GuestAccess.get();
+        return guest.isFullyIsolated() && guestModules.find(name).isEmpty() && ModuleFinder.ofSystem().find(name).isEmpty() && guest.bootModuleLayer().findModule(name).isPresent();
+    }
+
+    Optional<Module> findResourceModule(String name) {
+        return namedResourceModule.apply(name);
+    }
+
+    JavaConstant guestResourceModule(Module module) {
+        return module == null ? JavaConstant.NULL_POINTER : guestResourceModule.apply(module);
+    }
+
+    Module resourceModule(ResolvedJavaType type) {
+        return resourceModule.apply(type);
+    }
+
+    /** Private guest code used for runtime substitutions and snippets, outside the image path. */
+    private final ModuleReference runtimeBytecodes;
+    private Set<String> guestRuntimeClasses = Set.of();
+
+    /** Returns whether this builder class is also packaged in the private guest archive. */
+    public boolean hasGuestRuntimeBytecodes(Class<?> type) {
+        return guestRuntimeClasses.contains(type.getName()) && getBuilderModules().contains(type.getModule());
+    }
+
     public final DeadlockWatchdog watchdog;
 
     /**
@@ -127,7 +200,9 @@ public final class ImageClassLoader {
      */
     private Set<ResolvedJavaModule> coreGuestModules;
 
-    ImageClassLoader(Platform platform, NativeImageClassLoaderSupport classLoaderSupport) {
+    ImageClassLoader(Platform platform, NativeImageClassLoaderSupport classLoaderSupport, ModuleFinder guestModules, ModuleReference runtimeBytecodes) {
+        this.guestModules = guestModules;
+        this.runtimeBytecodes = runtimeBytecodes;
         this.platform = platform;
         this.classLoaderSupport = classLoaderSupport;
 
@@ -157,6 +232,20 @@ public final class ImageClassLoader {
         classLoaderSupport.allClassesLoaded();
         guestTypes.reportBuilderClassesInApplication(classLoaderSupport.getParsedHostedOptions());
 
+    }
+
+    /**
+     * Register substitutions, native libraries, C entry points and C layouts from the private runtime archive.
+     * Avoid scanning unrelated snippet signatures, which can refer to compiler-only types.
+     * Register a class with multiple annotations only once.
+     */
+    private void registerRuntimeTypes() {
+        var annotations = List.of(TargetClass.class, CContext.class, CEnum.class, CHeader.class, CLibrary.class, CPointerTo.class, CStruct.class, RawPointerTo.class, RawStructure.class);
+        for (Class<?> type : builderClasses) {
+            if (hasGuestRuntimeBytecodes(type) && annotations.stream().anyMatch(annotation -> AnnotationAccess.isAnnotationPresent(type, annotation))) {
+                guestTypes.registerBuilderType(GuestAccess.get().lookupType(type));
+            }
+        }
     }
 
     /**
@@ -241,7 +330,72 @@ public final class ImageClassLoader {
         return JVMCIReflectionUtil.getClassLoader(type);
     }
 
-    private static boolean isSameOrParentGuestClassLoader(JavaConstant parent, JavaConstant child) {
+    /*
+     * Module prototypes and symbol names still use ClassLoader keys. A loader created by
+     * application code, or by the JDK for generated classes, exists only in the guest. Give
+     * each such loader a distinct key for this image build. Never use it to load a class.
+     */
+    private static final class GuestLoaderKey extends ClassLoader {
+        private final JavaConstant guestLoader;
+
+        private GuestLoaderKey(JavaConstant loader) {
+            super(displayName(loader), null);
+            this.guestLoader = loader;
+        }
+
+        private static String displayName(JavaConstant loader) {
+            GuestAccess guest = GuestAccess.get();
+            String name = guest.asHostString(JVMCIReflectionUtil.readInstanceField(loader, guest.elements.java_lang_ClassLoader, "name"));
+            return name != null ? name : guest.getProviders().getMetaAccess().lookupJavaType(loader).toClassName();
+        }
+    }
+
+    private final ConcurrentHashMap<JavaConstant, ClassLoader> isolatedLoaders = new ConcurrentHashMap<>();
+
+    /** Map a defining loader to the builder identity used for module metadata and link symbols. */
+    ClassLoader hostedLoader(JavaConstant loader) {
+        GuestAccess guest = GuestAccess.get();
+        if (loader.isNull()) {
+            return null;
+        }
+        if (!guest.isFullyIsolated()) {
+            return guest.asHostObject(ClassLoader.class, loader);
+        }
+        return isolatedLoaders.computeIfAbsent(loader, this::resolveIsolatedLoader);
+    }
+
+    private ClassLoader resolveIsolatedLoader(JavaConstant loader) {
+        GuestAccess guest = GuestAccess.get();
+        if (loader.equals(classLoaderSupport.getGuestClassLoader())) {
+            return getClassLoader();
+        }
+        if (loader.equals(guest.invokeStatic(guest.elements.java_lang_ClassLoader_getPlatformClassLoader))) {
+            return ClassLoader.getPlatformClassLoader();
+        }
+        if (loader.equals(BootLoaderSupport.getGuestBootLoader())) {
+            return BootLoaderSupport.getBootLoader();
+        }
+        return new GuestLoaderKey(loader);
+    }
+
+    /** Recover the guest instance for a runtime module's defining loader. */
+    JavaConstant guestLoader(ClassLoader loader) {
+        GuestAccess guest = GuestAccess.get();
+        VMError.guarantee(guest.isFullyIsolated());
+        if (loader == null) {
+            return JavaConstant.NULL_POINTER;
+        } else if (loader == BootLoaderSupport.getBootLoader()) {
+            return BootLoaderSupport.getGuestBootLoader();
+        } else if (loader == ClassLoader.getPlatformClassLoader()) {
+            return guest.invokeStatic(guest.elements.java_lang_ClassLoader_getPlatformClassLoader);
+        } else if (loader instanceof GuestLoaderKey key) {
+            return key.guestLoader;
+        }
+        VMError.guarantee(loader == HostedSubstrateUtil.getRuntimeClassLoader(ClassLoader.getSystemClassLoader()), "Unsupported guest loader: %s", loader);
+        return classLoaderSupport.getGuestClassLoader();
+    }
+
+    static boolean isSameOrParentGuestClassLoader(JavaConstant parent, JavaConstant child) {
         if (parent.isNull()) {
             return true;
         }
@@ -399,7 +553,23 @@ public final class ImageClassLoader {
     }
 
     public Enumeration<URL> findResourcesByName(String resource) throws IOException {
-        return getClassLoader().getResources(resource);
+        return classLoaderSupport.findConfigurationResources(resource, guestModules);
+    }
+
+    /**
+     * Find an implementation in a Native Image builder module without consulting application or
+     * guest loaders. Substitutions can be contributed by separate modules, such as FFM support.
+     */
+    public <T> Class<? extends T> findBuilderClass(String name, Class<T> service) {
+        for (Module module : getBuilderModules()) {
+            if (module.getName().startsWith(NativeImageGeneratorRunner.NATIVE_IMAGE_MODULE_PREFIX)) {
+                Class<?> type = Class.forName(module, name);
+                if (type != null && service.isAssignableFrom(type)) {
+                    return type.asSubclass(service);
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -562,6 +732,16 @@ public final class ImageClassLoader {
 
     public void initBuilderModules() {
         builderModules = Collections.unmodifiableSet(NativeImageGeneratorRunner.getNativeImageBuilderModules());
+        if (runtimeBytecodes != null) {
+            // Hosted option overrides are copied before feature registration and initCoreModules.
+            try (var reader = runtimeBytecodes.open(); var files = reader.list()) {
+                guestRuntimeClasses = files.filter(name -> name.endsWith(".class"))
+                                .map(name -> name.substring(0, name.length() - ".class".length()).replace('/', '.'))
+                                .collect(Collectors.toUnmodifiableSet());
+            } catch (IOException ex) {
+                throw VMError.shouldNotReachHere("Cannot read Native Image runtime types", ex);
+            }
+        }
     }
 
     public Set<ResolvedJavaModule> getCoreGuestModules() {
@@ -585,6 +765,10 @@ public final class ImageClassLoader {
             modules.add(guestAccess.getModule(guestAccess.lookupType(SVMHost.class)));
         }
         ResolvedJavaModuleLayer guestModuleLayer = guestModuleLayer(guestAccess);
+        if (runtimeBytecodes != null) {
+            addCoreModule(modules, guestModuleLayer, runtimeBytecodes.descriptor().name());
+            registerRuntimeTypes();
+        }
         HostedModuleSupport.STANDARD_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
         if (SubstrateOptions.EnableJVMCIGuest.getValue(HostedOptionValues.singleton().get())) {
             HostedModuleSupport.JVMCI_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));

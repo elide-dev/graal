@@ -49,7 +49,7 @@ import com.oracle.svm.core.jni.headers.JNIEnvironment;
 import com.oracle.svm.core.jni.headers.JNIFieldId;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.core.jni.headers.JNIObjectHandle;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.test.api.NativeImageBuildArgs;
 import com.oracle.svm.test.junit.nativeimage.preserveassociated.SerializableLambdaAssociatedClass;
 
@@ -113,7 +113,7 @@ public class PreserveLambdaProxyClassesTest {
     public void preserveMarksSerializableLambdaAssociatedClassesAsPreserved() throws Exception {
         AssociatedSerializableSupplier supplier = PreservedCapturingClass.createAssociatedSupplier();
         assertEquals(EXPECTED, supplier.get().value());
-        assertTrue(SerializationSupport.isPreservedForSerialization(DynamicHub.fromClass(SerializableLambdaAssociatedClass.class)));
+        assertTrue(SerializationRegistry.isPreservedForSerialization(DynamicHub.fromClass(SerializableLambdaAssociatedClass.class)));
         assertSerializableLambdaRoundTrip(supplier);
     }
 

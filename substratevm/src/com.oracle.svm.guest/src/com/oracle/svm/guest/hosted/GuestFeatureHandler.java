@@ -85,18 +85,8 @@ public final class GuestFeatureHandler extends FeatureHandlerBase {
     }
 
     public void forEachFeature(Consumer<Feature> consumer) {
-        for (Feature feature : featureInstances) {
-            try {
-                consumer.accept(feature);
-            } catch (Throwable t) {
-                /*
-                 * Host-proxy exceptions are wrapped here without introducing a VMAccess dependency
-                 * into the guest module. GuestFeatureDispatchFeature unwraps their original builder
-                 * exceptions before reporting other guest-feature failures.
-                 */
-                throw handleFeatureError(feature, t);
-            }
-        }
+        // Only user features and their dependencies run in the isolated guest.
+        forEachFeature(consumer, feature -> true);
     }
 
     public static class GuestFeatureException extends Error {
@@ -109,6 +99,7 @@ public final class GuestFeatureHandler extends FeatureHandlerBase {
 
     @Override
     protected Error handleFeatureError(Feature feature, Throwable throwable) {
+        // GuestFeatureDispatchFeature unwraps the original builder error for host proxy failures.
         String featureClassName = feature.getClass().getName();
         String throwableClassName = throwable.getClass().getName();
         return new GuestFeatureException("Feature defined by %s unexpectedly failed with a(n) %s. Please report this problem to the authors of %s.".formatted(featureClassName, throwableClassName,

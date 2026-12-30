@@ -35,16 +35,15 @@ import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.svm.core.foreign.AbiUtils;
-import com.oracle.svm.core.foreign.DowncallStubsHolder;
-import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
+import com.oracle.svm.core.foreign.ForeignFunctionCalls;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
 import com.oracle.svm.core.foreign.Target_jdk_internal_foreign_abi_NativeEntryPoint;
+import com.oracle.svm.guest.staging.core.foreign.DowncallStubsHolder;
 import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.snippets.CFunctionSnippets;
 import com.oracle.svm.core.thread.VMThreads;
-import com.oracle.svm.hosted.code.NonBytecodeMethod;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.ReflectionUtil;
@@ -80,7 +79,7 @@ import jdk.vm.ci.meta.Signature;
  * float, double, pointer) which fit in a register --- done by HotSpot's implementation using method
  * handles (or specialized classes);</li>
  * <li>Unbox the arguments (the arguments are in an array of Objects, due to funneling through
- * {@link ForeignFunctionsRuntime#linkToNative}) --- done by
+ * {@link ForeignFunctionCalls#linkToNative}) --- done by
  * {@link ForeignGraphKit#unboxArguments};</li>
  * <li>Further adapt arguments as to satisfy SubstrateVM's backends --- done by
  * {@link AbiUtils#adapt}</li>
@@ -89,7 +88,7 @@ import jdk.vm.ci.meta.Signature;
  * <li>Setup the frame anchor and capture call state --- Implemented in
  * {@link CFunctionSnippets#prologueSnippet}, {@link CFunctionSnippets#captureSnippet},
  * {@link CFunctionSnippets#epilogueSnippet} and
- * {@link ForeignFunctionsRuntime#captureCallState};</li>
+ * {@link ForeignFunctionCalls#captureCallState};</li>
  * <li>Setup registers, stack and return buffer --- Implemented in the backend, e.g.
  * {@link com.oracle.svm.core.graal.amd64.SubstrateAMD64RegisterConfig#getCallingConvention} and
  * {@link com.oracle.svm.core.graal.amd64.SubstrateAMD64Backend.SubstrateAMD64NodeLIRBuilder#emitInvoke}</li>
@@ -111,7 +110,7 @@ import jdk.vm.ci.meta.Signature;
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+7/src/hotspot/share/prims/nativeEntryPoint.cpp")
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+18/src/hotspot/cpu/x86/downcallLinker_x86_64.cpp")
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+17/src/hotspot/cpu/aarch64/downcallLinker_aarch64.cpp")
-class DowncallStub extends NonBytecodeMethod {
+class DowncallStub extends ForeignStub {
     static ResolvedSignature<ResolvedJavaType> createSignature(MetaAccessProvider metaAccess, MethodType mt) {
         Class<?>[] array = mt.parameterArray();
         ResolvedJavaType[] parameterTypes = new ResolvedJavaType[array.length + 1];
@@ -125,11 +124,9 @@ class DowncallStub extends NonBytecodeMethod {
     private final NativeEntryPointInfo nepi;
 
     DowncallStub(NativeEntryPointInfo nepi, MetaAccessProvider metaAccess) {
-        super(DowncallStubsHolder.stubName(nepi),
-                        true,
+        super(stubName(nepi),
                         metaAccess.lookupJavaType(DowncallStubsHolder.class),
-                        createSignature(metaAccess, nepi.methodType()),
-                        DowncallStubsHolder.getConstantPool(metaAccess));
+                        createSignature(metaAccess, nepi.methodType()));
         this.nepi = nepi;
     }
 
@@ -184,7 +181,7 @@ class DowncallStub extends NonBytecodeMethod {
         ValueNode captureMask = null;
         ValueNode captureAddress = null;
         if (nepi.capturesCallState()) {
-            captureFunction = ForeignFunctionsRuntime.CAPTURE_CALL_STATE;
+            captureFunction = ForeignFunctionsFeature.CAPTURE_CALL_STATE;
             captureMask = kit.createLoadField(runtimeNep,
                             kit.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(Target_jdk_internal_foreign_abi_NativeEntryPoint.class, "captureMask")));
             captureAddress = adapted.getArgument(AbiUtils.Adapter.Extracted.CaptureBufferAddress);
@@ -223,23 +220,21 @@ class DowncallStub extends NonBytecodeMethod {
  * invoker's responsibilities are therefore to:
  * <ul>
  * <li>Unbox the arguments (the arguments are in an array of Objects, due to funneling through
- * {@link ForeignFunctionsRuntime#linkToNative}) --- done by
+ * {@link ForeignFunctionCalls#linkToNative}) --- done by
  * {@link ForeignGraphKit#unboxArguments};</li>
  * <li>Call the {@link DowncallStub downcall stub}.</li>
  * <li>If needed, box the return value --- done by {@link ForeignGraphKit#boxAndReturn}.</li>
  * </ul>
  */
-class DowncallStubInvoker extends NonBytecodeMethod {
+class DowncallStubInvoker extends ForeignStub {
 
     /** Signature of the {@link DowncallStub}s that this invoker is able to invoke. */
     private final Signature targetSignature;
 
     DowncallStubInvoker(Signature targetSignature, MetaAccessProvider metaAccess, WordTypes wordTypes) {
         super(createName(targetSignature),
-                        true,
                         metaAccess.lookupJavaType(DowncallStubsHolder.class),
-                        createSignature(metaAccess, wordTypes),
-                        DowncallStubsHolder.getConstantPool(metaAccess));
+                        createSignature(metaAccess, wordTypes));
         this.targetSignature = targetSignature;
     }
 

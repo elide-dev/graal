@@ -46,6 +46,7 @@ import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.guest.staging.core.hub.ClassLoadingConfiguration;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
@@ -108,7 +109,7 @@ public final class ClassRegistries implements ParsingContext {
     public static final class RespectsClassLoader implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return respectClassLoader();
+            return ClassLoadingConfiguration.singleton().respectClassLoader();
         }
     }
 
@@ -116,7 +117,7 @@ public final class ClassRegistries implements ParsingContext {
     public static final class IgnoresClassLoader implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return !respectClassLoader();
+            return !ClassLoadingConfiguration.singleton().respectClassLoader();
         }
     }
 
@@ -146,8 +147,8 @@ public final class ClassRegistries implements ParsingContext {
     private final EconomicMap<String, Object> knownClassNames;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public ClassRegistries() {
-        if (RuntimeClassLoading.isSupported()) {
+    public ClassRegistries(boolean runtimeClassLoading) {
+        if (runtimeClassLoading) {
             bootRegistry = new BootClassRegistry();
         } else {
             bootRegistry = new AOTClassRegistry(null);
@@ -600,12 +601,13 @@ public final class ClassRegistries implements ParsingContext {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private AbstractClassRegistry getBuildTimeRegistry(ClassLoader loader) {
-        if (loader == null || !respectClassLoader()) {
+        ClassLoadingConfiguration config = ClassLoadingConfiguration.singleton();
+        if (loader == null || !config.respectClassLoader()) {
             return bootRegistry;
         }
         return this.buildTimeRegistries.computeIfAbsent(loader, l -> {
             AbstractClassRegistry newRegistry;
-            if (RuntimeClassLoading.isSupported()) {
+            if (config.runtimeClassLoadingSupported()) {
                 newRegistry = new UserDefinedClassRegistry(l);
             } else {
                 newRegistry = new AOTClassRegistry(l);
@@ -699,7 +701,7 @@ public final class ClassRegistries implements ParsingContext {
     public static final class WeakSelfComputer implements FieldValueTransformer {
         @Override
         public Object transform(Object receiver, Object originalValue) {
-            if (RuntimeClassLoading.isSupported()) {
+            if (ClassLoadingConfiguration.singleton().runtimeClassLoadingSupported()) {
                 assert receiver != null;
                 /*
                  * Note: in the image heap, these are effectively strong references. We are still

@@ -50,6 +50,7 @@ import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.core.snippets.ExceptionUnwind;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.snippets.ExceptionUnwindRuntimeCalls;
 import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -115,7 +116,7 @@ public class LLVMExceptionUnwind {
             return _URC_HANDLER_FOUND();
         } else if ((action & _UA_CLEANUP_PHASE()) != 0) {
             setIP(context, functionStart.add((int) GCCExceptionTable.getHandlerOffset(handlerInfo)));
-            Throwable exception = ExceptionUnwind.currentException.get();
+            Throwable exception = ExceptionUnwindRuntimeCalls.currentException.get();
             if (!GCCExceptionTable.isCleanup(handlerInfo) && exception instanceof StackOverflowError && StackOverflowCheck.singleton().isYellowZoneAvailable()) {
                 StackOverflowCheck.singleton().protectYellowZone();
             }
@@ -127,8 +128,8 @@ public class LLVMExceptionUnwind {
 
     @Uninterruptible(reason = "Called before Java state is restored")
     public static Throwable retrieveException() {
-        Throwable exception = ExceptionUnwind.currentException.get();
-        ExceptionUnwind.currentException.set(null);
+        Throwable exception = ExceptionUnwindRuntimeCalls.currentException.get();
+        ExceptionUnwindRuntimeCalls.currentException.set(null);
         return exception;
     }
 

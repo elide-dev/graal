@@ -44,10 +44,6 @@ import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.ReflectionRegistry;
-import org.graalvm.nativeimage.impl.RuntimeJNIAccessSupport;
-import org.graalvm.nativeimage.impl.RuntimeProxyRegistrySupport;
-import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 
 import com.oracle.svm.configure.ConfigurationFile;
 import com.oracle.svm.configure.ConfigurationParser;
@@ -58,16 +54,17 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
 import jdk.graal.compiler.util.json.JsonParserException;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public final class ConfigurationParserUtils {
 
-    public static ReflectionConfigurationParser<AccessCondition, Class<?>> create(ConfigurationFile configurationKind, boolean combinedFileSchema,
-                    AccessConditionResolver<AccessCondition> conditionResolver, ReflectionRegistry registry, RuntimeProxyRegistrySupport proxyRegistry,
-                    RuntimeSerializationSupport<AccessCondition> serializationSupport, RuntimeJNIAccessSupport jniSupport, ImageClassLoader imageClassLoader) {
+    public static ReflectionConfigurationParser<AccessCondition, ResolvedJavaType> create(ConfigurationFile configurationKind, boolean combinedFileSchema,
+                    AccessConditionResolver<AccessCondition> conditionResolver, JVMCIRegistrationSupport registry, ImageClassLoader imageClassLoader) {
         var additionalParserOptions = configurationKind == ConfigurationFile.JNI ? EnumSet.of(JNI_PARSER) : null;
-        return ReflectionConfigurationParser.create(combinedFileSchema, conditionResolver, RegistryAdapter.create(registry, proxyRegistry, serializationSupport, jniSupport, imageClassLoader),
+        return ReflectionConfigurationParser.create(combinedFileSchema, conditionResolver, RegistryAdapter.create(registry, imageClassLoader),
                         ConfigurationFiles.Options.getConfigurationParserOptions(additionalParserOptions, null));
     }
 
@@ -128,7 +125,7 @@ public final class ConfigurationParserUtils {
                 }
             }, false);
         });
-        Stream<URL> resources = Stream.concat(configResourcesFromOption, ConfigurationFiles.findConfigurationResources(directoryFileName, classLoader.getClassLoader()).stream());
+        Stream<URL> resources = Stream.concat(configResourcesFromOption, ConfigurationFiles.findConfigurationResources(directoryFileName, classLoader::findResourcesByName).stream());
         resources.forEach(url -> {
             doParseAndRegister(parser, featureName, url);
         });

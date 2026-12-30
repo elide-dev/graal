@@ -24,26 +24,20 @@
  */
 package com.oracle.svm.core.graal.stackvalue;
 
-import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.EXTREMELY_SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.word.WordBase;
 
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
-import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.snippets.ImplicitExceptions;
-import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.core.thread.JavaThreads;
-import com.oracle.svm.guest.staging.util.PreallocatedExceptions;
-import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.guest.staging.snippets.StackValueRuntimeCalls;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.api.replacements.Snippet.ConstantParameter;
 import jdk.graal.compiler.core.common.NumUtil;
@@ -53,7 +47,6 @@ import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.Node.ConstantNodeParameter;
 import jdk.graal.compiler.graph.Node.NodeIntrinsic;
-import jdk.graal.compiler.nodes.AbstractStateSplit;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.extended.ForeignCallNode;
@@ -64,50 +57,31 @@ import jdk.graal.compiler.replacements.SnippetTemplate;
 import jdk.graal.compiler.replacements.Snippets;
 
 final class StackValueSnippets extends SubstrateTemplates implements Snippets {
-    private static final String EXCEPTION_MESSAGE = "StackValue must not be used in a virtual thread unless the method is annotated @" +
-                    GuestAccess.elements().Uninterruptible.toJavaName(false) + '.';
-    private static final IllegalThreadStateException CACHED_EXCEPTION = PreallocatedExceptions.createIllegalThreadStateException(EXCEPTION_MESSAGE + ' ' + ImplicitExceptions.NO_STACK_MSG);
-
-    static final SnippetRuntime.SubstrateForeignCallDescriptor THROW_CACHED_EXCEPTION = SnippetRuntime.findForeignCall(StackValueSnippets.class, "throwCachedException", NO_SIDE_EFFECT);
-    static final SnippetRuntime.SubstrateForeignCallDescriptor THROW_NEW_EXCEPTION = SnippetRuntime.findForeignCall(StackValueSnippets.class, "throwNewException", NO_SIDE_EFFECT);
-    static final SnippetRuntime.SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SnippetRuntime.SubstrateForeignCallDescriptor[]{THROW_CACHED_EXCEPTION, THROW_NEW_EXCEPTION};
-
     @Snippet
-    private static WordBase stackValueSnippet(@ConstantParameter int sizeInBytes, @ConstantParameter int alignmentInBytes,
-                    @ConstantParameter StackValueNode.StackSlotIdentity slotIdentifier, @ConstantParameter boolean disallowVirtualThread,
-                    @ConstantParameter boolean mustNotAllocate) {
-        if (disallowVirtualThread) {
-            if (probability(EXTREMELY_SLOW_PATH_PROBABILITY, JavaThreads.isCurrentThreadVirtual())) {
-                if (mustNotAllocate) {
-                    callSlowPath(THROW_CACHED_EXCEPTION);
-                } else {
-                    callSlowPath(THROW_NEW_EXCEPTION);
-                }
+    private static void checkVirtualThreadSnippet(@ConstantParameter boolean mustNotAllocate) {
+        if (probability(EXTREMELY_SLOW_PATH_PROBABILITY, StackValueRuntimeCalls.isVirtualThread())) {
+            if (mustNotAllocate) {
+                callSlowPath(throwCachedExceptionDescriptor());
+            } else {
+                callSlowPath(throwNewExceptionDescriptor());
             }
         }
-        return LoweredStackValueNode.loweredStackValue(sizeInBytes, alignmentInBytes, slotIdentifier);
+    }
+
+    @Fold
+    static ForeignCallDescriptor throwCachedExceptionDescriptor() {
+        return ImplicitExceptions.THROW_CACHED_ILLEGAL_THREAD_STATE_EXCEPTION;
+    }
+
+    @Fold
+    static ForeignCallDescriptor throwNewExceptionDescriptor() {
+        return ImplicitExceptions.THROW_NEW_ILLEGAL_THREAD_STATE_EXCEPTION;
     }
 
     @NodeIntrinsic(value = ForeignCallNode.class)
     private static native void callSlowPath(@ConstantNodeParameter ForeignCallDescriptor descriptor);
 
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void throwCachedException() {
-        throw CACHED_EXCEPTION;
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void throwNewException() {
-        RuntimeException error;
-        if (Heap.getHeap().isAllocationDisallowed()) {
-            error = CACHED_EXCEPTION;
-        } else {
-            error = new IllegalThreadStateException(EXCEPTION_MESSAGE);
-        }
-        throw error;
-    }
-
-    private final SnippetTemplate.SnippetInfo stackValueSnippet;
+    private final SnippetTemplate.SnippetInfo checkVirtualThreadSnippet;
 
     /*
      * Boilerplate code to register and perform the lowering.
@@ -115,22 +89,36 @@ final class StackValueSnippets extends SubstrateTemplates implements Snippets {
 
     StackValueSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
         super(options, providers);
-        this.stackValueSnippet = snippet(providers, StackValueSnippets.class, "stackValueSnippet");
+        this.checkVirtualThreadSnippet = snippet(providers, StackValueSnippets.class, "checkVirtualThreadSnippet");
         lowerings.put(StackValueNode.class, new StackValueLowering());
         lowerings.put(LateStackValueNode.class, new LateStackValueLowering());
     }
 
-    private void lower(LoweringTool tool, AbstractStateSplit node, int sizeInBytes, int alignmentInBytes, StackValueNode.StackSlotIdentity slotIdentity, boolean checkVirtualThread) {
+    private void lower(LoweringTool tool, AbstractStackValueNode node, int sizeInBytes) {
         GraalError.guarantee(tool.getLoweringStage() == LoweringTool.StandardLoweringStage.HIGH_TIER, "Must lower before mid-tier StackValueRecursionDepthPhase");
 
+        /*
+         * Keep the original identity on the compiler node. Passing it as a snippet constant would
+         * expose compiler metadata to the image heap and specialize a template for each identity.
+         */
         StructuredGraph graph = node.graph();
-        boolean mustNotAllocate = ImageSingletons.lookup(RestrictHeapAccessCallees.class).mustNotAllocate(graph.method());
+        LoweredStackValueNode lowered = graph.add(new LoweredStackValueNode(sizeInBytes, node.alignmentInBytes, node.slotIdentity));
+        lowered.setNodeSourcePosition(node.getNodeSourcePosition());
+        lowered.setStateAfter(node.stateAfter());
+        lowered.setLastLocationAccess(node.getLastLocationAccess());
+        if (!node.checkVirtualThread) {
+            graph.replaceFixedWithFixed(node, lowered);
+            return;
+        }
 
-        SnippetTemplate.Arguments args = new SnippetTemplate.Arguments(stackValueSnippet, graph, tool.getLoweringStage());
-        args.add("sizeInBytes", sizeInBytes);
-        args.add("alignmentInBytes", alignmentInBytes);
-        args.add("slotIdentifier", slotIdentity);
-        args.add("disallowVirtualThread", checkVirtualThread);
+        /*
+         * Leave the original state split in place for the check. Its normal successor provides
+         * the stack address, so the check itself has no result to substitute.
+         */
+        graph.addAfterFixed(node, lowered);
+        node.replaceAtUsages(lowered);
+        boolean mustNotAllocate = ImageSingletons.lookup(RestrictHeapAccessCallees.class).mustNotAllocate(graph.method());
+        SnippetTemplate.Arguments args = new SnippetTemplate.Arguments(checkVirtualThreadSnippet, graph, tool.getLoweringStage());
         args.add("mustNotAllocate", mustNotAllocate);
         template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
     }
@@ -138,7 +126,7 @@ final class StackValueSnippets extends SubstrateTemplates implements Snippets {
     final class StackValueLowering implements NodeLoweringProvider<StackValueNode> {
         @Override
         public void lower(StackValueNode node, LoweringTool tool) {
-            StackValueSnippets.this.lower(tool, node, node.sizeInBytes, node.alignmentInBytes, node.slotIdentity, node.checkVirtualThread);
+            StackValueSnippets.this.lower(tool, node, node.sizeInBytes);
         }
     }
 
@@ -152,7 +140,7 @@ final class StackValueSnippets extends SubstrateTemplates implements Snippets {
 
             int sizeInBytes = NumUtil.safeToInt(sizeNode.asJavaConstant().asLong());
             GraalError.guarantee(sizeInBytes > 0, "%s: must allocate at least 1 byte.", node);
-            StackValueSnippets.this.lower(tool, node, sizeInBytes, node.alignmentInBytes, node.slotIdentity, node.checkVirtualThread);
+            StackValueSnippets.this.lower(tool, node, sizeInBytes);
         }
     }
 }

@@ -118,8 +118,20 @@ public abstract class JNIPlatformNativeLibrarySupport extends PlatformNativeLibr
         libjavaDynamic = dynamic;
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public String[] builtinNativeNames() {
+        return builtinNatives.toArray(String[]::new);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void installSymbols(String[] builtins, String[] javaSymbols, boolean dynamic) {
+        addBuiltinNatives(List.of(builtins));
+        setLibjavaSymbols(List.of(javaSymbols));
+        setLibjavaDynamic(dynamic);
+    }
+
     @Fold
-    protected static boolean isLibjavaDynamic() {
+    public static boolean isLibjavaDynamic() {
         Boolean dynamic = singleton().libjavaDynamic;
         VMError.guarantee(dynamic != null);
         return dynamic;

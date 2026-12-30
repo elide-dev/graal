@@ -192,7 +192,7 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoConstantReflec
         Meta meta = context.getMeta();
         Field field = (Field) meta.jvmci.EspressoResolvedJavaField_0vmField.getHiddenObject(fieldMirror);
         assert InterpreterToVM.instanceOf(receiver, field.getDeclaringKlass());
-        return field.getObject(receiver);
+        return field.getObjectForJVMCI(receiver);
     }
 
     @Substitution(hasReceiver = true)

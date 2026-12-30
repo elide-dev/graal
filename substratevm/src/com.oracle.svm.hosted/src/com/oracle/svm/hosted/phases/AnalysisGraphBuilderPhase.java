@@ -28,13 +28,13 @@ import java.lang.invoke.CallSite;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.WrongMethodTypeException;
-import java.lang.reflect.Member;
 import java.util.List;
 
 import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.flow.PlatformGraphCache;
 import com.oracle.graal.pointsto.flow.RoteFlowRecipe;
 import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
@@ -52,6 +52,8 @@ import com.oracle.svm.hosted.substitute.DeletedFieldsPlugin;
 import com.oracle.svm.hosted.substitute.DynamicHubPlugin;
 import com.oracle.svm.shared.util.ModuleSupport;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
@@ -408,22 +410,21 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
                 return;
             }
 
-            int parameterLength = bootstrapMethod.getParameters().length;
             List<JavaConstant> staticArgumentsList = bootstrap.getStaticArguments();
-            boolean isVarargs = bootstrapMethod.isVarArgs();
             int bci = bci();
-            MethodType methodType = getSnippetReflection().asObject(MethodType.class, bootstrap.getType());
-
-            for (JavaConstant argument : staticArgumentsList) {
-                Object arg = getSnippetReflection().asObject(Object.class, argument);
-                if (arg instanceof UnresolvedJavaType unresolvedJavaType) {
-                    handleUnresolvedType(unresolvedJavaType);
-                    return;
-                }
+            UnresolvedJavaType missing = bootstrapMethodHandler.unresolvedArgument(staticArgumentsList);
+            if (missing != null) {
+                handleUnresolvedType(missing);
+                return;
             }
 
-            if (!bootstrapMethodHandler.checkBootstrapParameters(bootstrapMethod, staticArgumentsList, false)) {
-                WrongMethodTypeException cause = new WrongMethodTypeException("Cannot convert " + methodType + " to correct MethodType");
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant methodType = GuestFoldInvocationPlugin.asGuestConstant(getConstantReflection(), bootstrap.getType());
+            ResolvedJavaType methodTypeClass = guest.lookupType(MethodType.class);
+            String methodTypeName = guest.asHostString(guest.invoke(guest.lookupMethod(methodTypeClass, "toString"), methodType));
+            ResolvedJavaType[] parameters = bootstrapMethodHandler.bootstrapParameters(bootstrapMethod, staticArgumentsList, null);
+            if (parameters == null) {
+                WrongMethodTypeException cause = new WrongMethodTypeException("Cannot convert " + methodTypeName + " to correct MethodType");
                 replaceWithThrowingAtRuntime(this, new BootstrapMethodError("Bootstrap method initialization exception", cause));
                 return;
             }
@@ -433,7 +434,7 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
              * resolveLinkedObject for details).
              */
 
-            Object initializedCallSite = bootstrapMethodHandler.resolveLinkedObject(bci, cpi, opcode, bootstrap, parameterLength, staticArgumentsList, isVarargs, false);
+            Object initializedCallSite = bootstrapMethodHandler.resolveLinkedObject(bci, cpi, opcode, bootstrap, parameters, staticArgumentsList, false);
             if (initializedCallSite instanceof UnresolvedJavaType unresolvedJavaType) {
                 handleUnresolvedType(unresolvedJavaType);
                 return;
@@ -471,7 +472,10 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
             EndNode checkMethodTypeEqualTrueEnd = graph.add(new EndNode());
             EndNode checkMethodTypeEqualFalseEnd = graph.add(new EndNode());
 
-            JavaConstant wrongMethodTypeException = getSnippetReflection().forObject(new WrongMethodTypeException("CallSite MethodType should be of type " + methodType));
+            var wrongTypeConstructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(WrongMethodTypeException.class), guest.elements.java_lang_String);
+            JavaConstant exception = guest.invoke(wrongTypeConstructor, null, guest.asGuestString("CallSite MethodType should be of type " + methodTypeName));
+            var universe = ((AnalysisMetaAccess) getMetaAccess()).getUniverse();
+            JavaConstant wrongMethodTypeException = universe.lookup(exception);
             ConstantNode wrongMethodTypeExceptionNode = ConstantNode.forConstant(StampFactory.forKind(JavaKind.Object), wrongMethodTypeException, getMetaAccess(), getGraph());
             InvokeWithExceptionNode throwWrongMethodTypeNode = bootstrapMethodHandler.throwBootstrapMethodError(bci, wrongMethodTypeExceptionNode);
             throwWrongMethodTypeNode.setNext(checkMethodTypeEqualFalseEnd);
@@ -504,8 +508,10 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
 
             /* Step 5.2: Invoke the MethodHandle. */
 
-            Class<?> returnType = methodType.returnType();
-            JavaKind returnKind = getMetaAccessExtensionProvider().getStorageKind(getMetaAccess().lookupJavaType(returnType));
+            var returnType = JVMCIReflectionUtil.getDeclaredMethod(methodTypeClass, "returnType", guest.elements.java_lang_Class);
+            JavaConstant returnClass = guest.invoke(returnType, methodType);
+            ResolvedJavaType resultType = guest.getProviders().getConstantReflection().asJavaType(returnClass);
+            JavaKind returnKind = getMetaAccessExtensionProvider().getStorageKind(universe.lookup(resultType));
             bootstrapMethodHandler.invokeMethodAndAppend(bci, MethodHandle.class, Object.class, "invokeExact", InvokeKind.Virtual, invokeArguments, Object.class.arrayType());
             if (returnKind.equals(JavaKind.Void)) {
                 frameState.pop(JavaKind.Object);
@@ -539,14 +545,13 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
             if (!isDirectMethodHandleStaticAccessor(appendix)) {
                 return;
             }
-            Member member = LambdaParser.getMemberFromDirectMethodHandleConstant(appendix, getProviders());
-            Class<?> declaringClass = member == null ? null : member.getDeclaringClass();
-            if (declaringClass == null) {
+            ResolvedJavaType declaringType = LambdaParser.getDirectMethodHandleDeclaringType(appendix, getProviders());
+            if (declaringType == null) {
                 return;
             }
             ClassInitializationPlugin classInitializationPlugin = graphBuilderConfig.getPlugins().getClassInitializationPlugin();
             if (classInitializationPlugin != null) {
-                classInitializationPlugin.apply(this, getMetaAccess().lookupJavaType(declaringClass), this::createCurrentFrameState);
+                classInitializationPlugin.apply(this, declaringType, this::createCurrentFrameState);
             }
         }
 

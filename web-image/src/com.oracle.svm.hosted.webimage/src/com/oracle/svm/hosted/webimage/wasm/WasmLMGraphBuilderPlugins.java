@@ -39,7 +39,7 @@ import java.util.Arrays;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.core.JavaMemoryUtil;
+import com.oracle.svm.guest.staging.core.JavaMemoryUtil;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.hosted.webimage.JSGraphBuilderPlugins;

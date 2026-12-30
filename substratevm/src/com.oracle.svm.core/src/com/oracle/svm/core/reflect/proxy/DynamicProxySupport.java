@@ -49,8 +49,9 @@ import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
-import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
+import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
+import com.oracle.svm.shared.meta.GuestTypeReachabilityCondition;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
@@ -90,11 +91,16 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
 
         @Override
         public int hashCode() {
-            // Match Arrays.hashCode on the names without allocating an intermediate array.
-            // Class identity hashes vary across builds and cannot be injected across layers.
-            int hash = 1;
-            for (Class<?> intf : interfaces) {
-                hash = 31 * hash + intf.getName().hashCode();
+            if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
+                /*
+                 * The hash code cannot be computed using the interfaces' hash code in Layered Image
+                 * because the hash code of classes cannot be injected in the application layer.
+                 * This causes the internal structure of the proxyCache to be unusable in the
+                 * application layer.
+                 */
+                return Arrays.hashCode(Arrays.stream(interfaces).map(Class::getName).toArray());
+            } else {
+                return Arrays.hashCode(interfaces);
             }
             return hash;
         }
@@ -118,6 +124,11 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
     private final Function<Class<?>, ClassLoader> loaderAccessor;
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    public DynamicProxySupport() {
+        this(Class::getClassLoader);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public DynamicProxySupport(Function<Class<?>, ClassLoader> loaderAccessor) {
         this.loaderAccessor = loaderAccessor;
     }
@@ -125,16 +136,31 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
     public synchronized void addProxyClass(AccessCondition condition, boolean preserved, Class<?>... interfaces) {
-        VMError.guarantee(condition instanceof TypeReachabilityCondition && ((TypeReachabilityCondition) condition).isRuntimeChecked(), "The condition used must be a runtime condition.");
         /*
          * Make a defensive copy of the interfaces array to protect against the caller modifying the
          * array.
          */
-        Class<?>[] intfs = interfaces.clone();
+        cacheProxy(condition, preserved, interfaces.clone(), null);
+    }
+
+    /**
+     * The isolated builder registers reflective members with JVMCI. Keep the proxy or the
+     * original error from creating it in the same VM as its interfaces and the runtime cache.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public synchronized void addResolvedProxy(AccessCondition condition, boolean preserved, Class<?>[] interfaces, Object proxyOrError) {
+        cacheProxy(condition, preserved, interfaces.clone(), proxyOrError);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void cacheProxy(AccessCondition condition, boolean preserved, Class<?>[] intfs, Object proxy) {
+        VMError.guarantee(condition instanceof TypeReachabilityCondition sdk && sdk.isRuntimeChecked() || condition instanceof GuestTypeReachabilityCondition guest && guest.runtimeChecked(),
+                        "The condition used must be a runtime condition.");
         ProxyCacheKey key = new ProxyCacheKey(intfs);
         Object conditionalValue = proxyCache.get(key);
         if (conditionalValue == null) {
-            conditionalValue = ConditionalRuntimeValue.create(RuntimeDynamicAccessMetadata.createHosted(condition, preserved), createProxyClass(intfs, preserved));
+            Object value = proxy != null ? proxy : createProxyClass(intfs, preserved);
+            conditionalValue = ConditionalRuntimeValue.create(RuntimeDynamicAccessMetadata.createHosted(condition, preserved), value);
         } else {
             RuntimeDynamicAccessMetadata currentMetadata = ConditionalRuntimeValue.getDynamicAccessMetadata(conditionalValue);
             RuntimeDynamicAccessMetadata newMetadata = RuntimeDynamicAccessMetadata.addCondition(currentMetadata, condition, true)

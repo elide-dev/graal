@@ -30,14 +30,15 @@ import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideE
 import java.lang.reflect.Method;
 
 import org.graalvm.nativeimage.AnnotationAccess;
+import org.graalvm.nativeimage.c.function.CFunction;
+import org.graalvm.nativeimage.c.function.InvokeCFunctionPointer;
 import org.graalvm.word.LocationIdentity;
 
-import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.guest.staging.snippets.SnippetRuntimeCalls;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.GuestAccess;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect;
@@ -47,10 +48,10 @@ import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class SnippetRuntime {
-    public static final SubstrateForeignCallDescriptor UNSUPPORTED_FEATURE = findForeignCall(SnippetRuntime.class, "unsupportedFeature", NO_SIDE_EFFECT, LocationIdentity.any());
+    public static final SubstrateForeignCallDescriptor UNSUPPORTED_FEATURE = findForeignCall(SnippetRuntimeCalls.class, "unsupportedFeature", NO_SIDE_EFFECT, LocationIdentity.any());
 
     /* Implementation of runtime calls defined in a VM-independent way by Graal. */
-    private static final SubstrateForeignCallDescriptor REGISTER_FINALIZER = findForeignCall(SnippetRuntime.class, "registerFinalizer", NO_SIDE_EFFECT);
+    private static final SubstrateForeignCallDescriptor REGISTER_FINALIZER = findForeignCall(SnippetRuntimeCalls.class, "registerFinalizer", NO_SIDE_EFFECT);
 
     /*
      * Graal-defined math functions where we have optimized machine code sequences: We just register
@@ -93,17 +94,22 @@ public class SnippetRuntime {
         return findForeignCall(descriptorName, method, callSideEffect, isUninterruptible, isFullyUninterruptible, additionalKilledLocations);
     }
 
+    /**
+     * Snippet descriptors are initialized in both VMs. Read the annotations on the same method
+     * used to construct the descriptor. The isolated VM does not have a builder-side GuestAccess.
+     * Keep the implicit no-transition rule in sync with UninterruptibleAnnotationUtils.
+     */
     private static boolean isUninterruptible(Method method) {
-        try {
-            return UninterruptibleAnnotationUtils.isUninterruptible(GuestAccess.get().lookupMethod(method));
-        } catch (NoClassDefFoundError error) {
-            /* GR-79035: This is a workaround until all foreign-call targets live in the guest and SubstrateForeignCallDescriptor operates only on guest JVMCI methods. */
-            GuestAccess guestAccess = GuestAccess.get();
-            if (!guestAccess.isFullyIsolated() || guestAccess.lookupType(method.getDeclaringClass().getName()) != null) {
-                throw error;
-            }
-            return AnnotationAccess.getAnnotation(method, Uninterruptible.class) != null;
+        if (method.isSynthetic()) {
+            return false;
         }
+        if (AnnotationAccess.isAnnotationPresent(method, Uninterruptible.class)) {
+            return true;
+        }
+        CFunction cFunction = AnnotationAccess.getAnnotation(method, CFunction.class);
+        InvokeCFunctionPointer cPointer = AnnotationAccess.getAnnotation(method, InvokeCFunctionPointer.class);
+        return (cFunction != null && cFunction.transition() == CFunction.Transition.NO_TRANSITION) ||
+                        (cPointer != null && cPointer.transition() == CFunction.Transition.NO_TRANSITION);
     }
 
     private static SubstrateForeignCallDescriptor findForeignJdkCall(String descriptorName, Class<?> declaringClass, String methodName, CallSideEffect callSideEffect, boolean isUninterruptible,
@@ -190,17 +196,5 @@ public class SnippetRuntime {
         public boolean needsDebugInfo() {
             return canDeoptimize();
         }
-    }
-
-    /** Foreign call: {@link #UNSUPPORTED_FEATURE}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void unsupportedFeature(String msg) {
-        throw VMError.unsupportedFeature(msg);
-    }
-
-    /** Foreign call: {@link #REGISTER_FINALIZER}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void registerFinalizer(@SuppressWarnings("unused") Object obj) {
-        // We do not support finalizers, so nothing to do.
     }
 }

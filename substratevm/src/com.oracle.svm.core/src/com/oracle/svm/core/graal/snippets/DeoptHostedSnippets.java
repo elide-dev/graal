@@ -40,8 +40,10 @@ import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.api.replacements.Snippet.ConstantParameter;
+import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.DeoptimizeNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
@@ -61,61 +63,27 @@ import jdk.vm.ci.meta.SpeculationLog;
 
 public final class DeoptHostedSnippets extends SubstrateTemplates implements Snippets {
 
-    @Snippet(allowMissingProbabilities = true)
-    protected static void deoptSnippet(@ConstantParameter DeoptimizationReason reason, @ConstantParameter Boolean mustNotAllocate, String message) {
-        /*
-         * The snippet cannot (yet) simplify a switch of an Enum, so we use an if-cascade here.
-         * Because of the constant parameter, only one branch remains anyway.
-         */
-        if (reason == DeoptimizationReason.NullCheckException) {
-            if (mustNotAllocate) {
-                runtimeCall(ImplicitExceptions.THROW_CACHED_NULL_POINTER_EXCEPTION);
-            } else {
-                runtimeCall(ImplicitExceptions.THROW_NEW_NULL_POINTER_EXCEPTION);
-            }
-        } else if (reason == DeoptimizationReason.BoundsCheckException) {
-            if (mustNotAllocate) {
-                runtimeCall(ImplicitExceptions.THROW_CACHED_OUT_OF_BOUNDS_EXCEPTION);
-            } else {
-                runtimeCall(ImplicitExceptions.THROW_NEW_INTRINSIC_OUT_OF_BOUNDS_EXCEPTION);
-            }
-        } else if (reason == DeoptimizationReason.ClassCastException) {
-            if (mustNotAllocate) {
-                runtimeCall(ImplicitExceptions.THROW_CACHED_CLASS_CAST_EXCEPTION);
-            } else {
-                runtimeCall(ImplicitExceptions.THROW_NEW_CLASS_CAST_EXCEPTION);
-            }
-        } else if (reason == DeoptimizationReason.ArrayStoreException) {
-            if (mustNotAllocate) {
-                runtimeCall(ImplicitExceptions.THROW_CACHED_ARRAY_STORE_EXCEPTION);
-            } else {
-                runtimeCall(ImplicitExceptions.THROW_NEW_ARRAY_STORE_EXCEPTION);
-            }
-        } else if (reason == DeoptimizationReason.ArithmeticException) {
-            if (mustNotAllocate) {
-                runtimeCall(ImplicitExceptions.THROW_CACHED_ARITHMETIC_EXCEPTION);
-            } else {
-                runtimeCall(ImplicitExceptions.THROW_NEW_ARITHMETIC_EXCEPTION);
-            }
-        } else if (reason == DeoptimizationReason.UnreachedCode ||
-                        reason == DeoptimizationReason.TypeCheckedInliningViolated ||
-                        reason == DeoptimizationReason.NotCompiledExceptionHandler ||
-                        reason == DeoptimizationReason.Unresolved ||
-                        reason == DeoptimizationReason.JavaSubroutineMismatch) {
-            runtimeCall(SnippetRuntime.UNSUPPORTED_FEATURE, message);
-        } else if (reason == DeoptimizationReason.TransferToInterpreter) {
-            if (DeoptimizationSupport.enabled()) {
-                /* We use this reason in TestDeoptimizeNode for deoptimization testing. */
-                runtimeCall(DeoptimizationRuntime.DEOPTIMIZE, Deoptimizer.encodeDeoptActionAndReasonToLong(DeoptimizationAction.None, DeoptimizationReason.TransferToInterpreter, 0), null);
-            }
-        }
-
+    @Snippet
+    private static void throwExceptionSnippet(@ConstantParameter ForeignCallDescriptor descriptor) {
+        runtimeCall(descriptor);
         throw UnreachableNode.unreachable();
-        /*
-         * This is an illegal use of the snippet. Luckily, it is also a snippet that cannot be
-         * processed (yet), so we get a compile-time error if this branch ever stays alive.
-         */
-        // throw new RuntimeException("MemorySnippet.deoptSnippet: Illegal snippet parameter");
+    }
+
+    @Fold
+    static ForeignCallDescriptor unsupportedFeatureDescriptor() {
+        return SnippetRuntime.UNSUPPORTED_FEATURE;
+    }
+
+    @Snippet
+    private static void unsupportedFeatureSnippet(String message) {
+        runtimeCall(unsupportedFeatureDescriptor(), message);
+        throw UnreachableNode.unreachable();
+    }
+
+    @Snippet
+    private static void transferToInterpreterSnippet(@ConstantParameter ForeignCallDescriptor descriptor, @ConstantParameter long actionAndReason) {
+        runtimeCall(descriptor, actionAndReason, null);
+        throw UnreachableNode.unreachable();
     }
 
     /**
@@ -134,18 +102,16 @@ public final class DeoptHostedSnippets extends SubstrateTemplates implements Sni
         new DeoptHostedSnippets(options, providers, lowerings);
     }
 
-    private final SnippetInfo deopt;
-    private final SnippetInfo deoptSource;
+    private final SnippetInfo throwException;
+    private final SnippetInfo unsupportedFeature;
+    private final SnippetInfo transferToInterpreter;
 
     private DeoptHostedSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
         super(options, providers);
 
-        this.deopt = snippet(providers, DeoptHostedSnippets.class, "deoptSnippet");
-        /*
-         * Only with deoptimization support: the snippet calls DeoptimizationRuntime.DEOPTIMIZE,
-         * which has no implementation otherwise, and every registered snippet is analyzed.
-         */
-        this.deoptSource = DeoptimizationSupport.enabled() ? snippet(providers, DeoptHostedSnippets.class, "deoptSourceSnippet") : null;
+        this.throwException = snippet(providers, DeoptHostedSnippets.class, "throwExceptionSnippet");
+        this.unsupportedFeature = snippet(providers, DeoptHostedSnippets.class, "unsupportedFeatureSnippet");
+        this.transferToInterpreter = snippet(providers, DeoptHostedSnippets.class, "transferToInterpreterSnippet");
 
         lowerings.put(DeoptimizeNode.class, new DeoptimizeLowering());
     }
@@ -202,13 +168,10 @@ public final class DeoptHostedSnippets extends SubstrateTemplates implements Sni
                 speculationMessage = reason.getMessage();
             }
 
-            String message;
+            StructuredGraph graph = node.graph();
+            Arguments args;
             switch (node.getReason()) {
-                case NullCheckException:
-                case BoundsCheckException:
-                case ClassCastException:
-                case ArrayStoreException:
-                case ArithmeticException:
+                case NullCheckException, BoundsCheckException, ClassCastException, ArrayStoreException, ArithmeticException -> {
                     /*
                      * GR-30089: proper checks with bytecode exceptions should already be emitted
                      * early in BytecodeParser or in intrinsics. In some cases, they are not emitted
@@ -217,38 +180,48 @@ public final class DeoptHostedSnippets extends SubstrateTemplates implements Sni
                      * lose precision and cause guards to be inserted later. These guards and their
                      * deopts typically never trigger and should disappear once the issue is fixed.
                      */
-                    message = null;
-                    break;
-                case UnreachedCode:
-                case TypeCheckedInliningViolated:
-                case NotCompiledExceptionHandler:
-                    message = "Code that was considered unreachable by closed-world analysis was reached.";
-                    if (speculationMessage != null) {
-                        message += ' ' + speculationMessage;
-                    }
-                    break;
-                case Unresolved:
-                    message = "Unresolved element found " + (node.getNodeSourcePosition() != null ? node.getNodeSourcePosition().toString() : "");
-                    break;
-                case JavaSubroutineMismatch:
-                    message = "A JSR/RET structure that could not be simplified by the compiler was reached. The JSR bytecode is unused and deprecated since Java 6. Please recompile your application with a newer Java compiler.";
-                    break;
-                case TransferToInterpreter:
-                    message = null;
+                    args = new Arguments(throwException, graph, loweringStage);
+                    args.add("descriptor", exceptionDescriptor(node.getReason(), mustNotAllocate(graph.method())));
+                }
+                case TransferToInterpreter -> {
                     if (!DeoptimizationSupport.enabled()) {
                         throw VMError.shouldNotReachHere("TransferToInterpreter is only intended for deoptimization testing when the DeoptimizationFeature is enabled");
                     }
-                    break;
-
-                default:
-                    throw shouldNotReachHere("Unexpected reason: " + node.getReason());
+                    args = new Arguments(transferToInterpreter, graph, loweringStage);
+                    args.add("descriptor", DeoptimizationRuntime.DEOPTIMIZE);
+                    args.add("actionAndReason", Deoptimizer.encodeDeoptActionAndReasonToLong(DeoptimizationAction.None, DeoptimizationReason.TransferToInterpreter, 0));
+                }
+                default -> {
+                    args = new Arguments(unsupportedFeature, graph, loweringStage);
+                    args.add("message", unsupportedFeatureMessage(node, speculationMessage));
+                }
             }
-
-            Arguments args = new Arguments(deopt, graph, loweringStage);
-            args.add("reason", node.getReason());
-            args.add("mustNotAllocate", mustNotAllocate(graph.method()));
-            args.add("message", message);
             template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
         }
+    }
+
+    /* Select the runtime call during lowering. Its descriptor is compiler metadata. */
+    private static ForeignCallDescriptor exceptionDescriptor(DeoptimizationReason reason, boolean cached) {
+        return switch (reason) {
+            case NullCheckException -> cached ? ImplicitExceptions.THROW_CACHED_NULL_POINTER_EXCEPTION : ImplicitExceptions.THROW_NEW_NULL_POINTER_EXCEPTION;
+            case BoundsCheckException -> cached ? ImplicitExceptions.THROW_CACHED_OUT_OF_BOUNDS_EXCEPTION : ImplicitExceptions.THROW_NEW_INTRINSIC_OUT_OF_BOUNDS_EXCEPTION;
+            case ClassCastException -> cached ? ImplicitExceptions.THROW_CACHED_CLASS_CAST_EXCEPTION : ImplicitExceptions.THROW_NEW_CLASS_CAST_EXCEPTION;
+            case ArrayStoreException -> cached ? ImplicitExceptions.THROW_CACHED_ARRAY_STORE_EXCEPTION : ImplicitExceptions.THROW_NEW_ARRAY_STORE_EXCEPTION;
+            case ArithmeticException -> cached ? ImplicitExceptions.THROW_CACHED_ARITHMETIC_EXCEPTION : ImplicitExceptions.THROW_NEW_ARITHMETIC_EXCEPTION;
+            default -> throw shouldNotReachHere("Unexpected exception reason: " + reason);
+        };
+    }
+
+    private static String unsupportedFeatureMessage(DeoptimizeNode node, String speculationMessage) {
+        return switch (node.getReason()) {
+            case UnreachedCode, TypeCheckedInliningViolated, NotCompiledExceptionHandler -> {
+                String message = "Code that was considered unreachable by closed-world analysis was reached.";
+                yield speculationMessage == null ? message : message + ' ' + speculationMessage;
+            }
+            case Unresolved -> "Unresolved element found " + (node.getNodeSourcePosition() != null ? node.getNodeSourcePosition().toString() : "");
+            case JavaSubroutineMismatch -> "A JSR/RET structure that could not be simplified by the compiler was reached. " +
+                            "The JSR bytecode is unused and deprecated since Java 6. Please recompile your application with a newer Java compiler.";
+            default -> throw shouldNotReachHere("Unexpected reason: " + node.getReason());
+        };
     }
 }

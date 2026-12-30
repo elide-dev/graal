@@ -29,8 +29,8 @@ import java.lang.invoke.MethodType;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.type.CIntPointer;
 
-import com.oracle.svm.core.image.DisallowedImageHeapObjects.DisallowedObjectReporter;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -43,7 +43,7 @@ public interface ForeignSupport {
         return ImageSingletons.contains(ForeignSupport.class);
     }
 
-    @Fold
+    @GuestFold
     static ForeignSupport singleton() {
         return ImageSingletons.lookup(ForeignSupport.class);
     }
@@ -52,10 +52,6 @@ public interface ForeignSupport {
 
     @Uninterruptible(reason = CAPTURE_CALL_STATE_REASON)
     void captureCallStateFromInterpreter(int statesToCapture, CIntPointer captureBuffer);
-
-    void onMemorySegmentReachable(Object obj, DisallowedObjectReporter reporter);
-
-    void onScopeReachable(Object obj, DisallowedObjectReporter reporter);
 
     /** A helper that calls {@code jdk.internal.foreign.abi.NativeEntryPoint#type()}. */
     MethodType getMethodTypeFromNativeEntryPoint(Object nativeEntryPoint);

@@ -31,7 +31,7 @@ import java.util.List;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.monitor.JavaMonitor;
+import com.oracle.svm.guest.staging.core.monitor.JavaMonitor;
 import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.hosted.meta.HostedField;

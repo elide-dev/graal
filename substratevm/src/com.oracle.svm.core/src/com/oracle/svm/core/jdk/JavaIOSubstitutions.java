@@ -38,11 +38,10 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue.Kind;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
-import com.oracle.svm.core.fieldvaluetransformer.NewInstanceFieldValueTransformer;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.serialize.MissingSerializationRegistrationUtils;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 
 @TargetClass(java.io.FileDescriptor.class)
 final class Target_java_io_FileDescriptor {
@@ -67,7 +66,7 @@ final class Target_java_io_ObjectStreamClass {
 
         if (Serializable.class.isAssignableFrom(cl) && !cl.isArray()) {
             DynamicHub hub = DynamicHub.fromClass(cl);
-            if (MetadataTracer.enabled() && SerializationSupport.shouldTraceSerialization(hub)) {
+            if (MetadataTracer.enabled() && SerializationRegistry.shouldTraceSerialization(hub)) {
                 MetadataTracer.singleton().traceSerializationType(cl);
             }
             if (!hub.isRegisteredForSerialization()) {
@@ -83,9 +82,13 @@ final class Target_java_io_ObjectStreamClass {
 @TargetClass(value = java.io.ObjectStreamClass.class, innerClass = "Caches")
 final class Target_java_io_ObjectStreamClass_Caches {
 
-    @TargetElement(onlyWith = JavaIOClassCachePresent.class, name = "localDescs") @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = NewInstanceFieldValueTransformer.class) static Target_java_io_ClassCache<ObjectStreamClass> localDescs0;
+    @TargetElement(onlyWith = JavaIOClassCachePresent.class, name = "localDescs") //
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.fieldvaluetransformer.NewInstanceFieldValueTransformer") //
+    static Target_java_io_ClassCache<ObjectStreamClass> localDescs0;
 
-    @TargetElement(onlyWith = JavaIOClassCachePresent.class, name = "reflectors") @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = NewInstanceFieldValueTransformer.class) static Target_java_io_ClassCache<?> reflectors0;
+    @TargetElement(onlyWith = JavaIOClassCachePresent.class, name = "reflectors") //
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.fieldvaluetransformer.NewInstanceFieldValueTransformer") //
+    static Target_java_io_ClassCache<?> reflectors0;
 
     @TargetElement(onlyWith = JavaIOClassCacheAbsent.class) @Alias @RecomputeFieldValue(kind = Kind.NewInstance, declClass = ConcurrentHashMap.class) static ConcurrentMap<?, ObjectStreamClass> localDescs;
 

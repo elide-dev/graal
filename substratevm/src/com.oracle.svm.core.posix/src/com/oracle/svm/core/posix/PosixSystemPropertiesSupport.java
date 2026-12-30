@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.posix;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.word.impl.Word;
@@ -35,6 +37,10 @@ import com.oracle.svm.guest.staging.core.posix.headers.Limits;
 import com.oracle.svm.guest.staging.core.posix.headers.Unistd;
 
 public abstract class PosixSystemPropertiesSupport extends SystemPropertiesSupport {
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    protected PosixSystemPropertiesSupport() {
+    }
 
     public PosixSystemPropertiesSupport(boolean compatibilityMode) {
         super(compatibilityMode);

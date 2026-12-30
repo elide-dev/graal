@@ -196,8 +196,8 @@ public final class SubstrateFrameContextSupport {
 
     public static ResolvedJavaMethod getSlowPathSafepointCallTarget(CompilationResultBuilder crb, SharedMethod method) {
         SnippetRuntime.SubstrateForeignCallDescriptor callDescriptor = ((SharedType) method.getSignature().getReturnType(null)).getStorageKind() == JavaKind.Object
-                        ? SafepointSlowpath.ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT
-                        : SafepointSlowpath.ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV;
+                        ? SafepointSlowpath.ForeignCalls.ENTER_SLOW_PATH_SAFEPOINT_CHECK_OBJECT
+                        : SafepointSlowpath.ForeignCalls.ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV;
         return ((SubstrateForeignCallLinkage) crb.getForeignCalls().lookupForeignCall(callDescriptor)).getMethod();
     }
 

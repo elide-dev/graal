@@ -25,15 +25,15 @@
 
 package com.oracle.svm.hosted;
 
-import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
-import org.graalvm.nativeimage.dynamicaccess.ForeignAccess;
-
 import java.lang.invoke.MethodHandle;
 import java.util.Arrays;
 
-public final class ForeignAccessImpl implements ForeignAccess {
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
+import org.graalvm.nativeimage.dynamicaccess.ForeignAccess;
+import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
+
+public final class ForeignAccessImpl implements ForeignAccess, RuntimeForeignAccessSupport {
 
     private final RuntimeForeignAccessSupport foreignInstance;
     private static ForeignAccessImpl instance;
