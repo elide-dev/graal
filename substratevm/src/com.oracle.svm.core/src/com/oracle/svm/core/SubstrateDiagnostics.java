@@ -94,6 +94,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.util.AbstractImageHeapList;
 import com.oracle.svm.guest.staging.util.ImageHeapList;
+import com.oracle.svm.guest.staging.util.RuntimeImageHeapList;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.guest.staging.core.RegisterContext;
 import com.oracle.svm.shared.Uninterruptible;
@@ -153,7 +154,7 @@ public class SubstrateDiagnostics {
 
     public static int maxInvocations() {
         int result = 0;
-        DiagnosticThunkRegistry thunks = DiagnosticThunkRegistry.singleton();
+        DiagnosticThunkRegistry thunks = DiagnosticThunkRegistry.runtimeSingleton();
         for (int i = 0; i < thunks.size(); i++) {
             result += thunks.getThunk(i).maxInvocationCount();
         }
@@ -249,10 +250,10 @@ public class SubstrateDiagnostics {
         errorContext.setFrameHasCalleeSavedRegisters(frameHasCalleeSavedRegisters);
 
         // Print all thunks in a reasonably safe way.
-        int numDiagnosticThunks = DiagnosticThunkRegistry.singleton().size();
+        int numDiagnosticThunks = DiagnosticThunkRegistry.runtimeSingleton().size();
         for (int i = 0; i < numDiagnosticThunks; i++) {
-            DiagnosticThunk thunk = DiagnosticThunkRegistry.singleton().getThunk(i);
-            int invocationCount = DiagnosticThunkRegistry.singleton().getInitialInvocationCount(i);
+            DiagnosticThunk thunk = DiagnosticThunkRegistry.runtimeSingleton().getThunk(i);
+            int invocationCount = DiagnosticThunkRegistry.runtimeSingleton().getInitialInvocationCount(i);
             if (invocationCount <= thunk.maxInvocationCount()) {
                 thunk.printDiagnostics(log, errorContext, DiagnosticLevel.SAFE, invocationCount);
             }
@@ -323,14 +324,14 @@ public class SubstrateDiagnostics {
         // Print the various sections of the diagnostics and skip all sections that were already
         // printed earlier.
         ErrorContext errorContext = fatalErrorState.getErrorContext();
-        int numDiagnosticThunks = DiagnosticThunkRegistry.singleton().size();
+        int numDiagnosticThunks = DiagnosticThunkRegistry.runtimeSingleton().size();
         while (fatalErrorState.diagnosticThunkIndex < numDiagnosticThunks) {
             int index = fatalErrorState.diagnosticThunkIndex;
-            DiagnosticThunk thunk = DiagnosticThunkRegistry.singleton().getThunk(index);
+            DiagnosticThunk thunk = DiagnosticThunkRegistry.runtimeSingleton().getThunk(index);
 
             // Start at the configured initial invocation count.
             if (fatalErrorState.invocationCount == 0) {
-                fatalErrorState.invocationCount = DiagnosticThunkRegistry.singleton().getInitialInvocationCount(index) - 1;
+                fatalErrorState.invocationCount = DiagnosticThunkRegistry.runtimeSingleton().getInitialInvocationCount(index) - 1;
             }
 
             while (++fatalErrorState.invocationCount <= thunk.maxInvocationCount()) {
@@ -1193,6 +1194,12 @@ public class SubstrateDiagnostics {
         private final DiagnosticOptions settings;
 
         @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
+        private static DiagnosticThunkRegistry runtimeSingleton() {
+            return ImageSingletons.lookup(DiagnosticThunkRegistry.class);
+        }
+
+        /* Registration needs the application registry even when the builder is itself an image. */
+        @Platforms(Platform.HOSTED_ONLY.class)
         public static synchronized DiagnosticThunkRegistry singleton() {
             /* The registry is already used very early during the image build. */
             if (!ImageSingletons.contains(DiagnosticThunkRegistry.class) && ImageLayerBuildingSupport.firstImageBuild()) {
@@ -1305,7 +1312,8 @@ public class SubstrateDiagnostics {
         }
 
         DiagnosticThunk getThunk(int index) {
-            return thunks.get(index);
+            // Only the immutable runtime view is safe while reporting a fatal error.
+            return ((RuntimeImageHeapList<DiagnosticThunk>) thunks).get(index);
         }
 
         int getInitialInvocationCount(int index) {
