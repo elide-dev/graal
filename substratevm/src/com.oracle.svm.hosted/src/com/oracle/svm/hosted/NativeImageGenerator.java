@@ -2375,7 +2375,7 @@ public class NativeImageGenerator {
             reset(access, HostedManagement.class, "singletonDuringImageBuild");
             reset(access, GuestAccess.class, "singleton");
             reset(access, GuestAccess.class, "providersInit");
-            access.registerFieldValueTransformer(ReflectionUtil.lookupField(GuestAnnotationAccess.class, "NATIVE_BUILDER"), (_, _) -> true);
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(SubstrateUtil.class, "NATIVE_BUILDER"), (_, _) -> true);
             reset(access, GuestAnnotationAccess.class, "instanceIsSingleton");
             reset(access, GuestAnnotationAccess.class, "builderToGuestBackend");
             reset(access, ReflectionUtil.lookupClass("com.oracle.svm.interpreter.hosted.BuildTimeInterpreterUniverse"), "INSTANCE");
