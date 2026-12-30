@@ -276,7 +276,9 @@ public class SubstrateGraphBuilderPlugins {
                 if (!b.parsingIntrinsic()) {
                     return false;
                 }
-                ResolvedJavaMethod assertion = b.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(ReplacementsUtil.class, name, boolean.class, String.class));
+                GuestAccess guest = GuestAccess.get();
+                ResolvedJavaMethod method = guest.lookupMethod(guest.lookupType(ReplacementsUtil.class), name, boolean.class, String.class);
+                ResolvedJavaMethod assertion = lookupInCurrentUniverse(b.getMetaAccess(), method);
                 b.handleReplacedInvoke(InvokeKind.Static, assertion, new ValueNode[]{condition, message}, true);
                 return true;
             }
