@@ -48,6 +48,7 @@ import com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.option.RuntimeOptionSetup;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.c.AppLayerCGlobalTracking;
@@ -263,16 +264,28 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         int index = 0;
         var cursor = options.getEntries();
         while (cursor.advance()) {
-            OptionKey<?> key = cursor.getKey();
-            OptionDescriptor descriptor = key.loadDescriptor();
-            VMError.guarantee(descriptor != null, "Missing descriptor for runtime option %s", key);
-            var field = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(descriptor.getDeclaringClass()), descriptor.getFieldName());
-            keys[index] = guestOptionKey(field, key);
+            keys[index] = guestOptionKey(cursor.getKey());
             values[index++] = asGuestValue(guest, cursor.getValue());
         }
         var install = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "installValues", String[].class, OptionKey[].class, Object[].class);
         guest.invokeStatic(install, guest.asGuestStringArray(names.toArray(new String[names.size()])),
                         guest.asArrayConstant(guest.elements.jdk_graal_compiler_options_OptionKey, keys), guest.asArrayConstant(guest.lookupType(Object.class), values));
+    }
+
+    /**
+     * A platform feature can supply a default after the initial options have been copied. Update
+     * both option stores so the guest's isolate argument parser emits the same native default.
+     */
+    public static <T> void setRuntimeDefault(RuntimeOptionKey<T> key, T value) {
+        if (key.hasBeenSet()) {
+            return;
+        }
+        key.update(value, Origin.BuildTime);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var update = guest.lookupMethod(guest.lookupType(RuntimeOptionKey.class), "update", Object.class, Origin.class);
+            guest.invoke(update, guestOptionKey(key), asGuestValue(guest, value), asGuestValue(guest, Origin.BuildTime));
+        }
     }
 
     private static JavaConstant asGuestValue(GuestAccess guest, Object value) {
@@ -349,6 +362,13 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         guest.invoke(guest.lookupMethod(type, "register", RuntimeOptionKey.class), GuestImageSingletonSupport.lookup(type), key);
         int index = guest.invokeStatic(guest.lookupMethod(type, "getOptionIndex", RuntimeOptionKey.class), key).asInt();
         VMError.guarantee(index == IsolateArgumentParser.getOptionIndex(option), "Isolate option index mismatch for %s", option.getName());
+    }
+
+    private static JavaConstant guestOptionKey(OptionKey<?> key) {
+        OptionDescriptor descriptor = key.loadDescriptor();
+        VMError.guarantee(descriptor != null, "Missing descriptor for runtime option %s", key);
+        var field = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(descriptor.getDeclaringClass()), descriptor.getFieldName());
+        return guestOptionKey(field, key);
     }
 
     private static JavaConstant guestOptionKey(ResolvedJavaField field, OptionKey<?> option) {
