@@ -402,7 +402,7 @@ public class JDKInitializationFeature extends JNIRegistrationUtil implements Int
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         var access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
-        access.allowStableFieldFoldingBeforeAnalysis(ModuleEnableNativeAccessPlugin.ENABLE_NATIVE_ACCESS_FIELD);
+        access.allowStableFieldFoldingBeforeAnalysis(GuestAccess.elements().java_lang_Module_enableNativeAccess);
 
         // We force all Enum.hash fields to be eagerly computed.
         GuestAccess guestAccess = GuestAccess.get();
@@ -432,8 +432,6 @@ public class JDKInitializationFeature extends JNIRegistrationUtil implements Int
      */
     private static final class ModuleEnableNativeAccessPlugin extends InvocationPlugin.InlineOnlyInvocationPlugin {
 
-        private static final ResolvedJavaField ENABLE_NATIVE_ACCESS_FIELD = JVMCIReflectionUtil.getUniqueDeclaredField(true, GuestAccess.get().lookupType(Module.class), "enableNativeAccess");
-
         ModuleEnableNativeAccessPlugin() {
             super("isNativeAccessEnabled", Module.class);
         }
@@ -445,8 +443,9 @@ public class JDKInitializationFeature extends JNIRegistrationUtil implements Int
         public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode targetNode) {
             JavaConstant moduleConstant = targetNode.asJavaConstant();
             if (moduleConstant != null) {
-                if (ENABLE_NATIVE_ACCESS_FIELD != null) {
-                    AnalysisField enableNativeAccessField = ((AnalysisMetaAccess) b.getMetaAccess()).getUniverse().lookup(ENABLE_NATIVE_ACCESS_FIELD);
+                ResolvedJavaField field = GuestAccess.elements().java_lang_Module_enableNativeAccess;
+                if (field != null) {
+                    AnalysisField enableNativeAccessField = ((AnalysisMetaAccess) b.getMetaAccess()).getUniverse().lookup(field);
                     var constant = ConstantFoldUtil.tryConstantFold(b.getConstantFieldProvider(), b.getConstantReflection(), b.getMetaAccess(),
                                     enableNativeAccessField, moduleConstant, b.getOptions(), targetMethod);
                     /*
