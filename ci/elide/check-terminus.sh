@@ -14,11 +14,10 @@ unset COSMO_STATIC_JDK_LIBS CET_STATIC_LIBS_DIR SVM_LTO_CC SVM_LTO_MUSL_CC
 export JAVA_HOME="$home"
 cd "$work"
 
-# These native libraries travel inside JAR resources, outside the ordinary glibc scan.
+# Truffle NFI travels inside a JAR resource, outside the ordinary glibc scan.
 modules="$home/lib/svm/builder/espresso"
-"$home/bin/jar" xf "$modules/espresso-libs-resources.jar" META-INF/resources
+test -s "$modules/lib/libnespresso.so"
 "$home/bin/jar" xf "$modules/truffle-nfi-libffi.jar" META-INF/resources
-test -s META-INF/resources/java/espresso-libs/linux/amd64/lib/libnespresso.so
 test -s META-INF/resources/nfi-native/libnfi/linux/amd64/bin/libtrufflenfi.so
 if [[ -n ${GLIBC_FLOOR:-} ]]; then
     "$scripts/check-glibc.sh" "$GLIBC_FLOOR" META-INF/resources
