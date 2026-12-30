@@ -24,19 +24,18 @@
  */
 package com.oracle.svm.hosted.thread;
 
-import java.lang.reflect.Method;
 import java.util.List;
 
 import org.graalvm.nativeimage.hosted.Feature;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.thread.ContinuationInternals;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.thread.ContinuationsFeature;
-import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 public class ContinuationsHostedFeature implements InternalFeature {
@@ -51,14 +50,16 @@ public class ContinuationsHostedFeature implements InternalFeature {
         if (ContinuationSupport.isSupported()) {
             // limit the analysis optimizations performed on continuation return location
             BeforeAnalysisAccessImpl access = (BeforeAnalysisAccessImpl) a;
-            Method enterSpecial1Method = ReflectionUtil.lookupMethod(ContinuationInternals.class, "enterSpecial1", Target_jdk_internal_vm_Continuation.class, boolean.class);
-            access.registerOpaqueMethodReturn(enterSpecial1Method);
+            GuestAccess guest = GuestAccess.get();
+            var internals = guest.lookupType(ContinuationInternals.class);
+            // A class literal in a compiled builder would refer to the substituted JDK class.
+            var continuation = guest.lookupType("com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation");
+            access.registerOpaqueMethodReturn(JVMCIReflectionUtil.getUniqueDeclaredMethod(internals, "enterSpecial1", continuation, guest.elements.primitiveBoolean));
             /*
              * The doYield1 does not return from the point of view of the analysis, but it actually
              * does after the context is switched back.
              */
-            Method doYield1Method = ReflectionUtil.lookupMethod(ContinuationInternals.class, "doYield1", Target_jdk_internal_vm_Continuation.class);
-            access.registerOpaqueMethodReturn(doYield1Method);
+            access.registerOpaqueMethodReturn(JVMCIReflectionUtil.getUniqueDeclaredMethod(internals, "doYield1", continuation));
         }
     }
 }

@@ -1199,7 +1199,11 @@ public class FeatureImpl {
          * type-flow analysis performed on the method's return value.
          */
         public void registerOpaqueMethodReturn(Method method) {
-            AnalysisMethod aMethod = bb.getMetaAccess().lookupJavaMethod(method);
+            registerOpaqueMethodReturn(bb.getMetaAccess().lookupJavaMethod(method));
+        }
+
+        public void registerOpaqueMethodReturn(ResolvedJavaMethod method) {
+            AnalysisMethod aMethod = asAnalysisMethod(method);
             VMError.guarantee(aMethod.getAllMethodVariants().size() == 1, "Opaque method return called for method with >1 method variants: %s ", method);
             aMethod.setOpaqueReturn();
         }
