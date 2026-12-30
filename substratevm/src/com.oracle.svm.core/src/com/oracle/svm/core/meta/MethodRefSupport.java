@@ -143,13 +143,18 @@ public final class MethodRefSupport {
         return constant;
     }
 
+    public static ResolvedJavaMethod guestTarget(JavaConstant reference) {
+        MethodRefSupport support = singleton();
+        synchronized (support) {
+            ResolvedJavaMethod target = support.guestTargets.get(reference);
+            VMError.guarantee(target != null, "Unknown method pointer");
+            return target;
+        }
+    }
+
     public static MethodRef getRelocation(JavaConstant constant) {
         MethodRefSupport support = singleton();
         synchronized (support) {
-            ResolvedJavaMethod target = support.guestTargets.removeKey(constant);
-            if (target != null) {
-                support.relocations.put(constant, createMethodPointer(target));
-            }
             MethodRef reference = support.relocations.get(constant);
             VMError.guarantee(reference != null, "Unregistered guest method reference");
             return reference;

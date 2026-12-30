@@ -1025,12 +1025,12 @@ public final class NativeImageHeap implements ImageHeap {
     }
 
     private boolean isRelocatableConstant(JavaConstant constant) {
-        return constant instanceof PatchedWordConstant pwc && isRelocatableValue(pwc.getWord());
+        return constant instanceof PatchedWordConstant pwc && isRelocatableValue(pwc.getRelocation());
     }
 
     /** @see NativeImageHeapWriter#writeConstant */
     private boolean isRelocatableValue(Object value) {
-        if (value instanceof RelocatedPointer) {
+        if (value instanceof PatchedWordConstant.Symbol || value instanceof RelocatedPointer) {
             return true;
         }
         /*

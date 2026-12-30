@@ -94,9 +94,11 @@ public class CEntryPointLiteralFeature implements InternalFeature {
             }
             GuestAccess guest = GuestAccess.get();
             JavaConstant literal;
-            if (patchedWord.getWord() instanceof GuestLiteral original) {
+            if (patchedWord.getRelocation() instanceof PatchedWordConstant.EntryPoint entryPoint) {
+                literal = entryPoint.literal();
+            } else if (patchedWord.getRelocation() instanceof GuestLiteral original) {
                 literal = original.pointer();
-            } else if (patchedWord.getWord() instanceof CEntryPointLiteralCodePointer original) {
+            } else if (patchedWord.getRelocation() instanceof CEntryPointLiteralCodePointer original) {
                 literal = guest.getSnippetReflection().forObject(original);
             } else {
                 return source;
@@ -121,6 +123,9 @@ public class CEntryPointLiteralFeature implements InternalFeature {
             HostedMethod hStub = (HostedMethod) metaAccess.getUniverse().lookup(stub);
             assert hStub.wrapped.isNativeEntryPoint();
             assert hStub.isCompiled() || hStub.wrapped.isInSharedLayer();
+            if (org.graalvm.nativeimage.ImageInfo.inImageRuntimeCode()) {
+                return new PatchedWordConstant(new PatchedWordConstant.MethodAddress(hStub), patchedWord.getType());
+            }
             return hostedValuesProvider.forObject(MethodRefSupport.createMethodPointer(hStub));
         }
     }
