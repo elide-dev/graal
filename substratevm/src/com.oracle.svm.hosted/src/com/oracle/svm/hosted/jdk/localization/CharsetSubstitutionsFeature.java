@@ -24,16 +24,19 @@
  */
 package com.oracle.svm.hosted.jdk.localization;
 
-import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
+import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.hosted.ResourcesFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
 
 @AutomaticallyRegisteredFeature
 class CharsetSubstitutionsFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        access.registerReachabilityHandler(_ -> RuntimeResourceAccess.addResource(Class.class.getModule(),
-                        "java/lang/uniName.dat"), access.findClassByName("java.lang.CharacterName"));
+        var characterName = GuestAccess.get().lookupType("java.lang.CharacterName");
+        access.registerReachabilityHandler(_ -> ResourcesFeature.registerModuleResource(AccessCondition.unconditional(), false,
+                        "java.base", "java/lang/uniName.dat", "Character names"), characterName);
     }
 }

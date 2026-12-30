@@ -122,6 +122,9 @@ public class Hello {
     static final String VM = System.getProperty("java.vm.name");
 
     public static void main(String[] args) throws Exception {
+        if (!"LATIN SMALL LETTER P".equals(Character.getName(args[0].charAt(0)))) {
+            throw new AssertionError("Missing character name data");
+        }
         ClassLoader loader = Hello.class.getClassLoader();
         var services = ServiceLoader.load(Greeting.class, loader).iterator();
         if (!services.hasNext() || !services.next().message().equals("from service") || services.hasNext()) {
