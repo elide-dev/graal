@@ -21,7 +21,7 @@ on:
         type: string
       graalpython-ref:
         description: Immutable GraalPy revision matching the release
-        default: 95acc102fe69a7bb326641ae84465a0682743f99
+        default: 4c7e0b320a6ab9b3714f6df0838b398c11581afc
         required: true
         type: string
       toolchain-version:
