@@ -38,6 +38,7 @@ import jdk.graal.compiler.nodes.ValueNode;
 
 import com.oracle.svm.core.sboutlining.concat.SubstrateStringConcatHelper;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
+import com.oracle.svm.hosted.sboutlining.OutlinedSBMethodSupport;
 import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
@@ -166,8 +167,7 @@ public class SubstrateStringConcatGraphBuilder {
 
     @ReflectivelyAccessed
     static ValueNode createMixInvoke(Class<?> argType, HostedGraphKit kit, ValueNode lengthCoder, ValueNode value) {
-        Method mixMethod = ReflectionUtil.lookupMethod(SubstrateStringConcatHelper.class, "mix", long.class, argType);
-        ResolvedJavaMethod mix = kit.getMetaAccess().lookupJavaMethod(mixMethod);
+        ResolvedJavaMethod mix = OutlinedSBMethodSupport.lookupTarget(kit.getMetaAccess(), SubstrateStringConcatHelper.class, "mix", long.class, argType);
         return kit.createInvokeWithExceptionAndUnwind(mix, CallTargetNode.InvokeKind.Static, kit.getFrameState(), kit.bci(), lengthCoder, value);
     }
 
@@ -183,8 +183,7 @@ public class SubstrateStringConcatGraphBuilder {
 
     @ReflectivelyAccessed
     static ValueNode createPrependInvoke(Class<?> argType, HostedGraphKit kit, ValueNode indexCoder, ValueNode buf, ValueNode value, ValueNode prefix) {
-        Method prependMethod = ReflectionUtil.lookupMethod(SubstrateStringConcatHelper.class, "prepend", long.class, byte[].class, argType, String.class);
-        ResolvedJavaMethod mix = kit.getMetaAccess().lookupJavaMethod(prependMethod);
-        return kit.createInvokeWithExceptionAndUnwind(mix, CallTargetNode.InvokeKind.Static, kit.getFrameState(), kit.bci(), indexCoder, buf, value, prefix);
+        ResolvedJavaMethod prepend = OutlinedSBMethodSupport.lookupTarget(kit.getMetaAccess(), SubstrateStringConcatHelper.class, "prepend", long.class, byte[].class, argType, String.class);
+        return kit.createInvokeWithExceptionAndUnwind(prepend, CallTargetNode.InvokeKind.Static, kit.getFrameState(), kit.bci(), indexCoder, buf, value, prefix);
     }
 }

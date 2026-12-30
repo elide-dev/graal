@@ -40,6 +40,7 @@ import org.graalvm.nativeimage.c.struct.SizeOf;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.core.sboutlining.concat.SubstrateSBConcatHelper;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
+import com.oracle.svm.hosted.sboutlining.OutlinedSBMethodSupport;
 import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
@@ -156,8 +157,7 @@ public class SubstrateSBConcatGraphBuilder {
 
     @ReflectivelyAccessed
     static ValueNode createMixInvoke(Class<?> argType, HostedGraphKit kit, ValueNode lengthCoder, ValueNode value) {
-        Method mixMethod = ReflectionUtil.lookupMethod(SubstrateSBConcatHelper.class, "mix", SubstrateSBConcatHelper.LengthCoderAndCapacityStruct.class, argType);
-        ResolvedJavaMethod mix = kit.getMetaAccess().lookupJavaMethod(mixMethod);
+        ResolvedJavaMethod mix = OutlinedSBMethodSupport.lookupTarget(kit.getMetaAccess(), SubstrateSBConcatHelper.class, "mix", SubstrateSBConcatHelper.LengthCoderAndCapacityStruct.class, argType);
         return kit.createInvokeWithExceptionAndUnwind(mix, CallTargetNode.InvokeKind.Static, kit.getFrameState(), kit.bci(), lengthCoder, value);
     }
 
