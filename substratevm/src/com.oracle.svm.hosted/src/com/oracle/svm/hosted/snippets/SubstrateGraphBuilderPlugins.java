@@ -346,7 +346,7 @@ public class SubstrateGraphBuilderPlugins {
             });
 
             if (JVMCIReflectionUtil.bootModuleLayer().findModule("jdk.unsupported").isPresent()) {
-                Registration customConstructor = new Registration(plugins, loader.findClassOrFail("sun.reflect.ReflectionFactory"));
+                Registration customConstructor = new Registration(plugins, "sun.reflect.ReflectionFactory");
                 customConstructor.register(new RequiredInvocationPlugin("newConstructorForSerialization", Receiver.class, Class.class) {
                     @Override
                     public boolean isDecorator() {

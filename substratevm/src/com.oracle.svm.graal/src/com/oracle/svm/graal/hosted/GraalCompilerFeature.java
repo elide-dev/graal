@@ -79,7 +79,6 @@ public class GraalCompilerFeature implements InternalFeature {
             return;
         }
 
-        ImageSingletons.add(GraalCompilerSupport.class, new GraalCompilerSupport());
         ((FeatureImpl.DuringSetupAccessImpl) c).registerClassReachabilityListener(GraalCompilerSupport::registerPhaseStatistics);
         if (ImageLayerBuildingSupport.buildingInitialLayer()) {
             // The application JIT can read fields of compiler metadata serialized in the base.

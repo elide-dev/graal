@@ -129,6 +129,9 @@ public class FieldsOffsetsFeature implements Feature {
     public void duringSetup(DuringSetupAccess a) {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
 
+        // Node and LIR layouts are needed whenever the compiler runs in an image, including
+        // an AOT image generator that does not install a runtime JIT.
+        ImageSingletons.add(GraalCompilerSupport.class, new GraalCompilerSupport());
         ImageSingletons.add(FieldsOffsetsReplacements.class, new FieldsOffsetsReplacements());
         var offsetsField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(Fields.class), "offsets");
         var iterationMaskField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(Edges.class), "iterationMask");
