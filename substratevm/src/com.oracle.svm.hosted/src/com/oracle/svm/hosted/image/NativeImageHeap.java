@@ -769,11 +769,23 @@ public final class NativeImageHeap implements ImageHeap {
 
     /* Fillers have no outgoing references and their exact layout is known at allocation time. */
     private ObjectInfo addLateFiller(JavaConstant filler, int size) {
-        ImageHeapScanner scanner = aUniverse.getHeapScanner();
-        scanner.rescanConstant(filler, ImageHeapScanner.LATE_SCAN);
-        JavaConstant constant = scanner.createImageHeapConstant(filler, ImageHeapScanner.LATE_SCAN);
+        JavaConstant constant = scanLateObject(filler);
         HostedClass type = (HostedClass) hMetaAccess.lookupJavaType(constant);
         return addToImageHeap(constant, type, size, computeIdentityHashCode(constant), reasonSupport.fillerObject());
+    }
+
+    /** Like a filler, a primitive array added during layout has no outgoing references. */
+    public ObjectInfo addLatePrimitiveArray(JavaConstant array, Object reason) {
+        ImageHeapPrimitiveArray constant = (ImageHeapPrimitiveArray) scanLateObject(array);
+        HostedArrayClass type = (HostedArrayClass) hMetaAccess.lookupJavaType(constant);
+        long size = ObjectLayoutCompilerSupport.getArraySize(objectLayout, type.getComponentType().getStorageKind(), constant.getLength(), true);
+        return addToImageHeap(constant, type, size, computeIdentityHashCode(constant), reason);
+    }
+
+    private JavaConstant scanLateObject(JavaConstant object) {
+        ImageHeapScanner scanner = aUniverse.getHeapScanner();
+        scanner.rescanConstant(object, ImageHeapScanner.LATE_SCAN);
+        return scanner.createImageHeapConstant(object, ImageHeapScanner.LATE_SCAN);
     }
 
     private boolean assertFillerObjectSizes() {

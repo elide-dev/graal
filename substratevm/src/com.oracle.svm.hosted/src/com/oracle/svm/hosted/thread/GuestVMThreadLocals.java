@@ -35,6 +35,8 @@ import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.gc.shared.graal.NativeGCAllocationSupport;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahHeap;
 import com.oracle.svm.core.genscavenge.ThreadLocalAllocation;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.thread.SafepointCheckCounter;
@@ -82,6 +84,12 @@ final class GuestVMThreadLocals {
         if (SubstrateOptions.useSerialGC() || SubstrateOptions.useEpsilonGC()) {
             /* Compiled allocation snippets and the guest slow path must update the same TLAB. */
             bind(ThreadLocalAllocation.getTlabThreadLocal(), ThreadLocalAllocation.class, "regularTLAB");
+        } else if (SubstrateOptions.useShenandoahGC()) {
+            /* NativeGCAccessedFields publishes the compiler's offsets to the native allocator and barriers. */
+            bind(ShenandoahHeap.barrierAndAllocationDataTL, ShenandoahHeap.class, "barrierAndAllocationDataTL");
+            bind(ShenandoahHeap.javaThreadTL, ShenandoahHeap.class, "javaThreadTL");
+            bind(NativeGCAllocationSupport.podReferenceMapTL, NativeGCAllocationSupport.class, "podReferenceMapTL");
+            bind(VMThreads.nextTL, VMThreads.class, "nextTL");
         }
         bind(SafepointCheckCounter.getThreadLocal(), SafepointCheckCounter.class, "valueTL");
         bind(VMThreads.StatusSupport.statusTL, VMThreads.StatusSupport.class, "statusTL");

@@ -29,8 +29,9 @@ import static com.oracle.svm.core.gc.shenandoah.ShenandoahOptions.ShenandoahRegi
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 
+import org.graalvm.word.impl.Word;
+
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahHeap;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahImageHeapInfo;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahRegionType;
@@ -41,15 +42,18 @@ import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.image.ImageHeapPartition;
 import com.oracle.svm.hosted.image.ImageHeapReasonSupport;
+import com.oracle.svm.hosted.image.NativeImageHeap;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.NumUtil;
-import org.graalvm.word.impl.Word;
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Layouts the heap in a way that it matches the expectations of the C++ code. Multiple image heap
@@ -120,11 +124,7 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
         regions.setDefaultRegionType(ShenandoahRegionType.OpenImageHeap);
 
         regions.allocate(openImageHeap, objectSorter, humongousObjectsFirst);
-        ShenandoahImageHeapInfo imageHeapInfo = initializeImageHeapInfo(imageHeap, regions);
-        regions.endPartition(openImageHeap, regionSize);
-        /* Done with the layouting, no further objects may be added to the image heap. */
-
-        regions.fillImageHeapInfo(imageHeapInfo);
+        initializeImageHeapInfo(imageHeap, regions, regionSize);
 
         /* Compute the memory layout of the image heap (partitions can be empty). */
         long startOffset = ShenandoahHeap.get().getImageHeapOffsetInAddressSpace();
@@ -160,8 +160,12 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
                         writablePatchedSize, pageSize);
     }
 
+    static JavaConstant guestImageHeapInfo() {
+        GuestAccess guest = GuestAccess.get();
+        return guest.invokeStatic(guest.lookupMethod(guest.lookupType(ShenandoahHeap.class), "getImageHeapInfo"));
+    }
 
-    private ShenandoahImageHeapInfo initializeImageHeapInfo(ImageHeap imageHeap, ShenandoahImageHeapRegions regions) {
+    private void initializeImageHeapInfo(ImageHeap imageHeap, ShenandoahImageHeapRegions regions, int regionSize) {
         // Below, we are adding objects to the image heap. Those objects could be placed in a new
         // region, so we need one extra region.
         int regionCount = regions.getCount();
@@ -169,23 +173,42 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
         int[] regionFreeSpace = new int[regionCount + 1];
 
         Object heapMetadataReason = ImageHeapReasonSupport.singleton().description("heap metadata");
-        addLateToImageHeap(imageHeap, regionType, heapMetadataReason, openImageHeap, regions);
-        addLateToImageHeap(imageHeap, regionFreeSpace, heapMetadataReason, openImageHeap, regions);
+        JavaConstant guestTypes = addLateArray(imageHeap, regionType, heapMetadataReason, regions);
+        JavaConstant guestFreeSpaces = addLateArray(imageHeap, regionFreeSpace, heapMetadataReason, regions);
         assert regions.getCount() <= regionCount + 1;
 
         // After adding all the objects, we can obtain the final region count.
         int closedImageHeapRegions = regions.countClosedImageHeapRegions();
         int openImageHeapRegions = regions.getCount() - closedImageHeapRegions;
+        int dynamicHubCount = imageHeap.countPatchAndVerifyDynamicHubs();
 
         ShenandoahImageHeapInfo info = ShenandoahHeap.getImageHeapInfo();
-        info.initialize(closedImageHeapRegions, openImageHeapRegions, regionType, regionFreeSpace, imageHeap.countPatchAndVerifyDynamicHubs());
-        return info;
+        info.initialize(closedImageHeapRegions, openImageHeapRegions, regionType, regionFreeSpace, dynamicHubCount);
+        regions.endPartition(openImageHeap, regionSize);
+        /* The layout is final. No further objects may be added to the image heap. */
+        regions.fillImageHeapInfo(info);
+
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            /*
+             * The builder needs the completed layout for ShenandoahImageHeapSlots. Copy it into
+             * the same guest arrays whose placement determined the final region count.
+             */
+            guest.copyArray(guest.getSnippetReflection().forObject(regionType), 0, guestTypes, 0, regionType.length);
+            guest.copyArray(guest.getSnippetReflection().forObject(regionFreeSpace), 0, guestFreeSpaces, 0, regionFreeSpace.length);
+            var initialize = guest.lookupMethod(guest.lookupType(ShenandoahImageHeapInfo.class), "initialize", int.class, int.class, byte[].class, int[].class, int.class);
+            guest.invoke(initialize, guestImageHeapInfo(), JavaConstant.forInt(closedImageHeapRegions), JavaConstant.forInt(openImageHeapRegions), guestTypes, guestFreeSpaces,
+                            JavaConstant.forInt(dynamicHubCount));
+        }
     }
 
-    private static void addLateToImageHeap(ImageHeap imageHeap, Object object, Object reason, ShenandoahImageHeapPartition partition, ShenandoahImageHeapRegions regions) {
-        ImageHeapObject objectInfo = imageHeap.addLateToImageHeap(object, reason);
-        partition.add(objectInfo);
+    private JavaConstant addLateArray(ImageHeap imageHeap, Object array, Object reason, ShenandoahImageHeapRegions regions) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant guestArray = guest.getSnippetReflection().forObject(array);
+        ImageHeapObject objectInfo = guest.isFullyIsolated() ? ((NativeImageHeap) imageHeap).addLatePrimitiveArray(guestArray, reason) : imageHeap.addLateToImageHeap(array, reason);
+        openImageHeap.add(objectInfo);
         regions.allocate(objectInfo);
+        return guestArray;
     }
 
     private static long getOffsetOfFirstObject(ShenandoahImageHeapPartition partition, long defaultValue) {

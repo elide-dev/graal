@@ -32,6 +32,7 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -40,11 +41,18 @@ import com.oracle.svm.shared.util.DuplicatedInNativeCode;
 
 import org.graalvm.word.impl.Word;
 
+import jdk.graal.compiler.api.replacements.Fold;
+
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public class ShenandoahAllocationSupport extends NativeGCAllocationSupport {
+    @Fold
+    static FastThreadLocalBytes<Word> tlabThreadLocal() {
+        return ShenandoahHeap.barrierAndAllocationDataTL;
+    }
+
     @Override
     public Word getThreadLocalData() {
-        return ShenandoahHeap.barrierAndAllocationDataTL.getAddress();
+        return tlabThreadLocal().getAddress();
     }
 
     @Override
