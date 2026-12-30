@@ -48,8 +48,10 @@ import jdk.graal.compiler.vector.nodes.consumer.VectorWriteNode;
 
 /**
  * Snippets used for implementing NEW, ANEWARRAY and NEWARRAY.
+ *
+ * @param <T> the profiling data bound at an allocation site by the backend
  */
-public abstract class AllocationSnippets implements Snippets {
+public abstract class AllocationSnippets<T> implements Snippets {
     /** Whether {@link FillContent#WITH_GARBAGE_IF_ASSERTIONS_ENABLED} fills object bodies. */
     public static final boolean GARBAGE_FILLING_ENABLED = ReplacementsUtil.REPLACEMENTS_ASSERTIONS_ENABLED;
     public static final int GARBAGE_FILL_PATTERN = 0xfefefefe;
@@ -60,8 +62,9 @@ public abstract class AllocationSnippets implements Snippets {
                     FillContent fillContents,
                     boolean emitMemoryBarrier,
                     boolean constantSize,
-                    AllocationProfilingData profilingData,
+                    T profilingData,
                     boolean withException) {
+        AllocationSnippetCounters snippetCounters = getSnippetCounters(profilingData);
         Object result;
         Word threadLocalData = getThreadLocalData();
         Word top = readTlabTop(threadLocalData);
@@ -70,9 +73,11 @@ public abstract class AllocationSnippets implements Snippets {
         if (useTLAB && probability(FAST_PATH_PROBABILITY, shouldAllocateInTLAB(size, false)) && probability(FAST_PATH_PROBABILITY, newTop.belowOrEqual(end))) {
             writeTlabTop(threadLocalData, newTop);
             emitPrefetchAllocate(newTop, false);
-            result = formatObject(hub, size, top, fillContents, emitMemoryBarrier, constantSize, profilingData.snippetCounters);
+            result = formatObject(hub, size, top, fillContents, emitMemoryBarrier, constantSize, snippetCounters);
         } else {
-            profilingData.snippetCounters.stub.inc();
+            if (snippetCounters != null) {
+                snippetCounters.stub.inc();
+            }
             result = callNewInstanceStub(hub, withException);
         }
         profileAllocation(profilingData, size);
@@ -90,8 +95,9 @@ public abstract class AllocationSnippets implements Snippets {
                     boolean maybeUnroll,
                     boolean supportsBulkZeroing,
                     boolean supportsOptimizedFilling,
-                    AllocationProfilingData profilingData,
+                    T profilingData,
                     boolean withException) {
+        AllocationSnippetCounters snippetCounters = getSnippetCounters(profilingData);
         Word threadLocalData = getThreadLocalData();
         Word top = readTlabTop(threadLocalData);
         Word end = readTlabEnd(threadLocalData);
@@ -108,9 +114,11 @@ public abstract class AllocationSnippets implements Snippets {
             emitPrefetchAllocate(newTop, true);
             boolean useOptimizedFilling = !withException && supportsOptimizedFilling;
             result = formatArray(hub, allocationSize, length, top, fillContents, emitMemoryBarrier, fillStartOffset, maybeUnroll, supportsBulkZeroing, useOptimizedFilling,
-                            profilingData.snippetCounters);
+                            snippetCounters);
         } else {
-            profilingData.snippetCounters.stub.inc();
+            if (snippetCounters != null) {
+                snippetCounters.stub.inc();
+            }
             result = callNewArrayStub(hub, length, withException);
         }
         profileAllocation(profilingData, allocationSize);
@@ -212,7 +220,9 @@ public abstract class AllocationSnippets implements Snippets {
         // This case handles arrays of constant length. Instead of having a snippet variant for
         // each length, generate a chain of stores of maximum length. Once it's inlined the
         // break statement will trim excess stores.
-        snippetCounters.unrolledInit.inc();
+        if (snippetCounters != null) {
+            snippetCounters.unrolledInit.inc();
+        }
 
         explodeLoop();
         UnsignedWord offset = fromOffset;
@@ -234,14 +244,20 @@ public abstract class AllocationSnippets implements Snippets {
                     boolean supportsBulkZeroing,
                     AllocationSnippetCounters snippetCounters) {
         if (supportsBulkZeroing && value == 0 && probability(SLOW_PATH_PROBABILITY, remainingSize.aboveOrEqual(getMinimalBulkZeroingSize()))) {
-            snippetCounters.bulkInit.inc();
+            if (snippetCounters != null) {
+                snippetCounters.bulkInit.inc();
+            }
             ZeroMemoryNode.zero(memory.add(fromOffset), remainingSize.rawValue(), true, LocationIdentity.init());
         } else {
             if (isEndOffsetConstant && remainingSize.unsignedDivide(8).belowOrEqual(MAX_UNROLLED_OBJECT_ZEROING_STORES)) {
-                snippetCounters.unrolledInit.inc();
+                if (snippetCounters != null) {
+                    snippetCounters.unrolledInit.inc();
+                }
                 explodeLoop();
             } else {
-                snippetCounters.loopInit.inc();
+                if (snippetCounters != null) {
+                    snippetCounters.loopInit.inc();
+                }
             }
             UnsignedWord offset = fromOffset;
             for (; injectBranchProbability(FAST_PATH_PROBABILITY, offset.belowThan(endOffset)); offset = offset.add(8)) {
@@ -380,7 +396,15 @@ public abstract class AllocationSnippets implements Snippets {
 
     protected abstract int getMinimalBulkZeroingSize();
 
-    protected abstract void profileAllocation(AllocationProfilingData profilingData, UnsignedWord size);
+    /**
+     * Backends that collect snippet statistics supply their counters here. The default disables
+     * them at snippet parsing time, independently of per-site allocation profiling.
+     */
+    protected AllocationSnippetCounters getSnippetCounters(T profilingData) {
+        return null;
+    }
+
+    protected abstract void profileAllocation(T profilingData, UnsignedWord size);
 
     protected abstract Object verifyOop(Object obj);
 

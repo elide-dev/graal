@@ -36,6 +36,8 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
+import jdk.vm.ci.meta.JavaConstant;
+
 @Platforms(Platform.HOSTED_ONLY.class)
 public abstract class ClassLoaderSupport {
 
@@ -49,6 +51,9 @@ public abstract class ClassLoaderSupport {
         }
         return false;
     }
+
+    /** Whether this guest loader is the application loader or one of its descendants. */
+    public abstract boolean isNativeImageGuestClassLoader(JavaConstant classLoader);
 
     protected abstract boolean isNativeImageClassLoaderImpl(ClassLoader classLoader);
 

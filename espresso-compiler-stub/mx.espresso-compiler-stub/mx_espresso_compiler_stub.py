@@ -56,6 +56,7 @@ if mx.suite('substratevm', fatalIfMissing=False) is not None:
         third_party_license_files=[],
         dir_name='svm',
         dependencies=['SubstrateVM'],
+        support_distributions=['substratevm:SVM_VMACCESS_SUPPORT'],
         builder_jar_distributions=[
             'espresso:ESPRESSO',
             'espresso:ESPRESSO_JVMCI',

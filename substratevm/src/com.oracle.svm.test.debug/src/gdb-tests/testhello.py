@@ -84,17 +84,20 @@ def test():
     # disable printing of address symbols
     execute("set print symbol off")
 
+    # GDB may show the unused Startup receiver as an optimized-out argument.
+    run_core_args = r"\((this=(<optimized out>|0x[0-9a-fA-F]+))?\)"
+
     def java_main_wrapper_tail(start_frame, backtrace):
         # Match the JavaMainWrapper frames for both the direct launcher path and RunMainInNewThread.
         if "JavaMainWrapper::runMainRoutine" in backtrace:
             return [
-                fr"#{start_frame}{spaces_pattern}com\.oracle\.svm\.core\.JavaMainWrapper::runMainRoutine{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
-                fr"#{start_frame + 1}{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.code\.IsolateEnterStub::JavaMainWrapper_runMainRoutine_{varname_pattern}{param_types_pattern} {arg_values_pattern}"
+                fr"#{start_frame}{spaces_pattern}com\.oracle\.svm\.guest\.staging\.JavaMainWrapper::runMainRoutine{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
+                fr"#{start_frame + 1}{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.guest\.staging\.core\.code\.IsolateEnterStub::JavaMainWrapper_runMainRoutine_{varname_pattern}{param_types_pattern} {arg_values_pattern}"
             ]
         tail = [
-            fr"#{start_frame}{spaces_pattern}com\.oracle\.svm\.core\.JavaMainWrapper::doRun{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
-            fr"#{start_frame + 1}{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::run{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
-            fr"#{start_frame + 2}{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.code\.IsolateEnterStub::JavaMainWrapper_run_{varname_pattern}{param_types_pattern} {arg_values_pattern}"
+            fr"#{start_frame}{spaces_pattern}com\.oracle\.svm\.guest\.staging\.JavaMainWrapper::doRun{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
+            fr"#{start_frame + 1}{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.guest\.staging\.JavaMainWrapper::run{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
+            fr"#{start_frame + 2}{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.guest\.staging\.core\.code\.IsolateEnterStub::JavaMainWrapper_run_{varname_pattern}{param_types_pattern} {arg_values_pattern}"
         ]
         if musl:
             # musl has a different entry point - drop the last two frames
@@ -127,7 +130,7 @@ def test():
     # Find a method whose name starts with JavaMainWrapper_run_
     # It should belong to class IsolateEnterStub
     exec_string = execute("info func JavaMainWrapper_run_")
-    rexp = fr"{digits_pattern}:{spaces_pattern}int com.oracle.svm.core.code.IsolateEnterStub::(JavaMainWrapper_run_{wildcard_pattern})\({wildcard_pattern}\);"
+    rexp = fr"{digits_pattern}:{spaces_pattern}int com.oracle.svm.guest.staging.core.code.IsolateEnterStub::(JavaMainWrapper_run_{wildcard_pattern})\({wildcard_pattern}\);"
     checker = Checker('info func JavaMainWrapper_run_', rexp)
     matches = checker.check(exec_string)
     # n.b can ony get here with one match
@@ -137,9 +140,9 @@ def test():
 
     # Now find the method start address and break it
     # Note: with address space layout randomization, the address is different on re-execution.
-    command = f"x/i 'com.oracle.svm.core.code.IsolateEnterStub'::{method_name}"
+    command = f"x/i 'com.oracle.svm.guest.staging.core.code.IsolateEnterStub'::{method_name}"
     exec_string = execute(command)
-    rexp = fr"{wildcard_pattern}0x({hex_digits_pattern}){wildcard_pattern}com.oracle.svm.core.code.IsolateEnterStub::JavaMainWrapper_run_{wildcard_pattern}"
+    rexp = fr"{wildcard_pattern}0x({hex_digits_pattern}){wildcard_pattern}com.oracle.svm.guest.staging.core.code.IsolateEnterStub::JavaMainWrapper_run_{wildcard_pattern}"
     checker = Checker(f'x/i IsolateEnterStub::{method_name}', rexp)
     matches = checker.check(exec_string)
     # n.b can ony get here with one match
@@ -151,7 +154,7 @@ def test():
     print(exec_string)
 
     exec_string = execute(f"break *0x{bp_address:x}")
-    rexp = fr"Breakpoint {digits_pattern} at {address_pattern}: file com/oracle/svm/core/code/IsolateEnterStub.java, line 1\."
+    rexp = fr"Breakpoint {digits_pattern} at {address_pattern}: file com/oracle/svm/guest/staging/core/code/IsolateEnterStub.java, line 1\."
     checker = Checker(fr"break *0x{bp_address:x}", rexp)
     checker.check(exec_string)
 
@@ -201,14 +204,14 @@ def test():
 
     # run a backtrace
     # expect "#0  hello.Hello.main(java.lang.String[] *).* at hello.Hello.java:%d"
-    # expect "#1  0x[0-9a-f]+ in com.oracle.svm.core.code.IsolateEnterStub.JavaMainWrapper_run_.* at [a-z/]+/JavaMainWrapper.java:[0-9]+"
+    # expect "#1  0x[0-9a-f]+ in com.oracle.svm.guest.staging.core.code.IsolateEnterStub.JavaMainWrapper_run_.* at [a-z/]+/JavaMainWrapper.java:[0-9]+"
     exec_string = execute("backtrace")
     stacktrace_regex = [
         fr"#0{spaces_pattern}hello\.Hello::main{param_types_pattern} {arg_values_pattern} at hello/Hello\.java:{main_start:d}",
         fr"#1{spaces_pattern}({address_pattern} in )?java\.lang\.invoke\.LambdaForm\$DMH/s{hex_digits_pattern}::invokeStatic(Init)?{param_types_pattern} {arg_values_pattern}( at java/lang/invoke/{package_file_pattern}:[0-9]+)?",
         fr"#2{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::invokeMain{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
         fr"#3{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::runCore0{no_param_types_pattern} {no_arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
-        fr"#4{spaces_pattern}{address_pattern} in com\.oracle\.svm\.core\.JavaMainWrapper::runCore{no_param_types_pattern} {no_arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+"
+        fr"#4{spaces_pattern}{address_pattern} in com\.oracle\.svm\.core\.JavaMainWrapper::runCore{no_param_types_pattern} {run_core_args} at {package_pattern}JavaMainWrapper\.java:[0-9]+"
     ]
     stacktrace_regex += java_main_wrapper_tail(5, exec_string)
     checker = Checker("backtrace hello.Hello::main", stacktrace_regex)
@@ -414,7 +417,7 @@ def test():
         fr"#2{spaces_pattern}({address_pattern} in )?java\.lang\.invoke\.LambdaForm\$DMH/s{hex_digits_pattern}::invokeStatic(Init)?{param_types_pattern} {arg_values_pattern}( at java/lang/invoke/{package_file_pattern}:[0-9]+)?",
         fr"#3{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::invokeMain{param_types_pattern} {arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
         fr"#4{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::runCore0{no_param_types_pattern} {no_arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+",
-        fr"#5{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::runCore{no_param_types_pattern} {no_arg_values_pattern} at {package_pattern}JavaMainWrapper\.java:[0-9]+"
+        fr"#5{spaces_pattern}({address_pattern} in )?com\.oracle\.svm\.core\.JavaMainWrapper::runCore{no_param_types_pattern} {run_core_args} at {package_pattern}JavaMainWrapper\.java:[0-9]+"
     ]
     stacktrace_regex += java_main_wrapper_tail(6, exec_string)
     checker = Checker("backtrace hello.Hello.Greeter::greeter", stacktrace_regex)

@@ -29,9 +29,9 @@ import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 
 import jdk.vm.ci.common.JVMCIError;
 import jdk.vm.ci.meta.Assumptions.Assumption;

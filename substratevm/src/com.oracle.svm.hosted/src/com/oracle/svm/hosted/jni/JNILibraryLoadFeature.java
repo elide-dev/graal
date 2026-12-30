@@ -26,9 +26,11 @@ package com.oracle.svm.hosted.jni;
 
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.SortedSet;
@@ -40,10 +42,12 @@ import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.objectfile.ObjectFile;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.jdk.JNIPlatformNativeLibrarySupport;
 import com.oracle.svm.core.jdk.NativeLibrarySupport;
+import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
 import com.oracle.svm.core.jni.JNILibraryInitializer;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
@@ -65,7 +69,10 @@ import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -74,7 +81,9 @@ public class JNILibraryLoadFeature implements Feature {
 
     private static final String AOT_OWNED_NATIVE_SYMBOLS = "aotOwnedNativeSymbols";
 
-    private final JNILibraryInitializer jniLibraryInitializer = new JNILibraryInitializer();
+    private final Set<String> registeredOnLoadSymbols = new HashSet<>();
+    private JNILibraryInitializer jniLibraryInitializer;
+    private GuestLibraries guestLibraries;
     private JNILibraryLinkagePlan linkagePlan;
     private final Set<String> aotOwnedNativeSymbols = new HashSet<>();
     private final SortedSet<String> missingBuiltinOnLoadSymbols = new TreeSet<>();
@@ -85,7 +94,12 @@ public class JNILibraryLoadFeature implements Feature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        NativeLibrarySupport.singleton().registerLibraryInitializer(jniLibraryInitializer);
+        if (GuestAccess.get().isFullyIsolated()) {
+            guestLibraries = new GuestLibraries();
+        } else {
+            jniLibraryInitializer = new JNILibraryInitializer();
+            NativeLibrarySupport.singleton().registerLibraryInitializer(jniLibraryInitializer);
+        }
         linkagePlan = new JNILibraryLinkagePlan();
         ImageSingletons.add(JNILibraryLinkagePlan.class, linkagePlan);
     }
@@ -94,14 +108,27 @@ public class JNILibraryLoadFeature implements Feature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         JNIPlatformNativeLibrarySupport platformNativeLibrarySupport = JNIPlatformNativeLibrarySupport.singleton();
         linkagePlan.prepareBeforeAnalysis();
-        platformNativeLibrarySupport.setLibjavaSymbols(linkagePlan.getBuiltinSymbols("java"));
+        List<String> javaSymbols = linkagePlan.getBuiltinSymbols("java");
+        platformNativeLibrarySupport.setLibjavaSymbols(javaSymbols);
+        if (guestLibraries != null) {
+            guestLibraries.installSymbols(platformNativeLibrarySupport, javaSymbols);
+        }
     }
 
     @Override
     public void duringAnalysis(DuringAnalysisAccess access) {
-        List<String> reachableStaticLibraries = linkagePlan.getReachableStaticLibraryNames();
-        boolean isChanged = jniLibraryInitializer.fillCGlobalDataMap(reachableStaticLibraries, this::shouldReferenceBuiltinOnLoad);
-        if (isChanged) {
+        int previousSize = registeredOnLoadSymbols.size();
+        for (String library : linkagePlan.getReachableStaticLibraryNames()) {
+            if (!registeredOnLoadSymbols.contains(library) && shouldReferenceBuiltinOnLoad(library)) {
+                if (guestLibraries != null) {
+                    guestLibraries.registerOnLoadSymbol(library);
+                } else {
+                    jniLibraryInitializer.registerOnLoadSymbol(library);
+                }
+                registeredOnLoadSymbols.add(library);
+            }
+        }
+        if (previousSize != registeredOnLoadSymbols.size()) {
             access.requireAnalysisIteration();
         }
     }
@@ -128,6 +155,11 @@ public class JNILibraryLoadFeature implements Feature {
         JNIRegistrationSupport registrationSupport = JNIRegistrationSupport.singleton();
         registrationSupport.markPreviousLayerLibrariesReachable();
         linkagePlan.prepareAfterAnalysis();
+        if (guestLibraries != null) {
+            for (String library : linkagePlan.getReachableStaticLibraryNames()) {
+                guestLibraries.registerBuiltinLibrary(library);
+            }
+        }
 
         if (!ClassRegistries.respectClassLoader()) {
             return;
@@ -241,6 +273,39 @@ public class JNILibraryLoadFeature implements Feature {
             staticBuiltinSymbols.removeIf(symbol -> !JNILibraryInitializer.isBuiltinOnLoadName(symbol));
         }
         return staticBuiltinSymbols;
+    }
+
+    /**
+     * Create the library records and their C global data in the VM that owns the image heap.
+     * The symbol map uses identity equality, so loading and registration must use the very same
+     * guest String for a library.
+     */
+    private static final class GuestLibraries {
+        private final GuestAccess guest = GuestAccess.get();
+        private final JavaConstant libraries = GuestImageSingletonSupport.lookup(NativeLibrarySupport.class);
+        private final JavaConstant initializer = JVMCIReflectionUtil.newInstance(guest.lookupType(JNILibraryInitializer.class));
+        private final Map<String, JavaConstant> names = new HashMap<>();
+
+        GuestLibraries() {
+            var register = guest.lookupMethod(guest.lookupType(NativeLibrarySupport.class), "registerLibraryInitializer", NativeLibrarySupport.LibraryInitializer.class);
+            guest.invoke(register, libraries, initializer);
+        }
+
+        void installSymbols(JNIPlatformNativeLibrarySupport platform, List<String> javaSymbols) {
+            var install = guest.lookupMethod(guest.lookupType(JNIPlatformNativeLibrarySupport.class), "installSymbols", String[].class, String[].class, boolean.class);
+            guest.invoke(install, GuestImageSingletonSupport.lookup(PlatformNativeLibrarySupport.class), guest.asGuestStringArray(platform.builtinNativeNames()),
+                            guest.asGuestStringArray(javaSymbols.toArray(String[]::new)), JavaConstant.forBoolean(JNIPlatformNativeLibrarySupport.isLibjavaDynamic()));
+        }
+
+        void registerOnLoadSymbol(String library) {
+            var register = guest.lookupMethod(guest.lookupType(JNILibraryInitializer.class), "registerOnLoadSymbol", String.class);
+            guest.invoke(register, initializer, names.computeIfAbsent(library, guest::asGuestString));
+        }
+
+        void registerBuiltinLibrary(String library) {
+            var register = guest.lookupMethod(guest.lookupType(NativeLibrarySupport.class), "registerUninitializedBuiltinLibrary", String.class);
+            guest.invoke(register, libraries, names.computeIfAbsent(library, guest::asGuestString));
+        }
     }
 
     static class LayeredCallbacks extends SingletonLayeredCallbacksSupplier {

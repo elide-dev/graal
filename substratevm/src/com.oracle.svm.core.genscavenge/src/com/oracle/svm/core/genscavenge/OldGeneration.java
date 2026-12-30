@@ -32,6 +32,7 @@ import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.core.genscavenge.GCImpl.ChunkReleaser;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.shared.Uninterruptible;
@@ -75,9 +76,9 @@ public abstract class OldGeneration extends Generation {
     abstract void tearDown();
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    AlignedHeapChunk.AlignedHeader requestAlignedChunk() {
+    AlignedHeader requestAlignedChunk() {
         assert VMOperation.isGCInProgress() : "Should only be called from the collector.";
-        AlignedHeapChunk.AlignedHeader chunk = HeapImpl.getChunkProvider().produceAlignedChunk();
+        AlignedHeader chunk = HeapImpl.getChunkProvider().produceAlignedChunk();
         assert chunk.isNonNull() : "OldGeneration.requestAlignedChunk: failed to allocate aligned chunk";
         RememberedSet.get().enableRememberedSetForChunk(chunk);
         return chunk;

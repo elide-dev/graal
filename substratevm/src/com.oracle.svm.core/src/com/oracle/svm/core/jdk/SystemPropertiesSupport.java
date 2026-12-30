@@ -34,6 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import org.graalvm.nativeimage.ImageInfo;
@@ -53,17 +54,17 @@ import com.oracle.svm.core.VM;
 import com.oracle.svm.core.c.locale.LocaleSupport;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.jdk.localization.DefaultCharsetSingleton;
 import com.oracle.svm.core.jdk.localization.LocalizationSupport;
 import com.oracle.svm.core.libjvm.LibJVMSupport;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.LibGraalSupport;
 
 /**
@@ -126,11 +127,12 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
     private final Map<String, String> readOnlyInitialProperties = Collections.unmodifiableMap(initialProperties);
 
     private Properties currentProperties = new Properties();
+    @Platforms(Platform.HOSTED_ONLY.class) private BiConsumer<String, String> propertyListener;
     private boolean allPropertiesInitialized;
     private volatile boolean runtimeEncodingInitialized;
     private volatile String runtimeNativeEncoding;
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static SystemPropertiesSupport singleton() {
         return ImageSingletons.lookup(SystemPropertiesSupport.class);
     }
@@ -161,28 +163,7 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
 
         initializeProperty("sun.arch.data.model", Integer.toString(SubstrateTarget.getWordKind().getBitCount()));
 
-        ArrayList<LazySystemProperty> lazyProperties = new ArrayList<>();
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.NAME, this::userNameValue));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.HOME, this::userHomeValue));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.DIR, this::userDirValue));
-        lazyProperties.add(new LazySystemProperty("java.home", this::javaHomeValue));
-        lazyProperties.add(new LazySystemProperty("java.io.tmpdir", this::javaIoTmpdirValue));
-        lazyProperties.add(new LazySystemProperty("java.library.path", this::javaLibraryPathValue));
-        lazyProperties.add(new LazySystemProperty("sun.boot.library.path", this::sunBootLibraryPathValue));
-        lazyProperties.add(new LazySystemProperty("os.version", this::osVersionValue));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE, () -> LocaleSupport.singleton().getLocale().language()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayLanguage()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE_FORMAT, () -> LocaleSupport.singleton().getLocale().formatLanguage()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.SCRIPT, () -> LocaleSupport.singleton().getLocale().script()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.SCRIPT_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayScript()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.SCRIPT_FORMAT, () -> LocaleSupport.singleton().getLocale().formatScript()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.COUNTRY, () -> LocaleSupport.singleton().getLocale().country()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.COUNTRY_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayCountry()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.COUNTRY_FORMAT, () -> LocaleSupport.singleton().getLocale().formatCountry()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT, () -> LocaleSupport.singleton().getLocale().variant()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayVariant()));
-        lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT_FORMAT, () -> LocaleSupport.singleton().getLocale().formatVariant()));
-
+        ArrayList<LazySystemProperty> lazyProperties = createLazyProperties();
         if (!compatibilityMode) {
             initializeNonStandardProperties(lazyProperties);
         }
@@ -205,6 +186,52 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         }
 
         /* Register all lazy properties. */
+        installLazyProperties(lazyProperties);
+    }
+
+    /** Construct just the lazy suppliers in the guest. The builder supplies the initial values. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    @SuppressWarnings("this-escape")
+    protected SystemPropertiesSupport() {
+        ArrayList<LazySystemProperty> lazyProperties = createLazyProperties();
+        lazyProperties.add(new LazySystemProperty("os.name", this::osNameValue));
+        installLazyProperties(lazyProperties);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void mirrorInitialProperties(BiConsumer<String, String> listener) {
+        propertyListener = listener;
+        initialProperties.forEach(listener);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private ArrayList<LazySystemProperty> createLazyProperties() {
+        ArrayList<LazySystemProperty> lazyProperties = new ArrayList<>();
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.NAME, this::userNameValue));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.HOME, this::userHomeValue));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.DIR, this::userDirValue));
+        lazyProperties.add(new LazySystemProperty("java.home", this::javaHomeValue));
+        lazyProperties.add(new LazySystemProperty("java.io.tmpdir", this::javaIoTmpdirValue));
+        lazyProperties.add(new LazySystemProperty("java.library.path", this::javaLibraryPathValue));
+        lazyProperties.add(new LazySystemProperty("sun.boot.library.path", this::sunBootLibraryPathValue));
+        lazyProperties.add(new LazySystemProperty("os.version", this::osVersionValue));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE, () -> LocaleSupport.singleton().getLocale().language()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayLanguage()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE_FORMAT, () -> LocaleSupport.singleton().getLocale().formatLanguage()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.SCRIPT, () -> LocaleSupport.singleton().getLocale().script()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.SCRIPT_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayScript()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.SCRIPT_FORMAT, () -> LocaleSupport.singleton().getLocale().formatScript()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.COUNTRY, () -> LocaleSupport.singleton().getLocale().country()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.COUNTRY_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayCountry()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.COUNTRY_FORMAT, () -> LocaleSupport.singleton().getLocale().formatCountry()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT, () -> LocaleSupport.singleton().getLocale().variant()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayVariant()));
+        lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT_FORMAT, () -> LocaleSupport.singleton().getLocale().formatVariant()));
+        return lazyProperties;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installLazyProperties(ArrayList<LazySystemProperty> lazyProperties) {
         for (LazySystemProperty property : lazyProperties) {
             assert !initialProperties.containsKey(property.getKey());
             assert !currentProperties.containsKey(property.getKey());
@@ -247,6 +274,9 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
 
         initialProperties.put(key, normalizedValue);
         currentProperties.setProperty(key, normalizedValue);
+        if (SubstrateUtil.HOSTED && propertyListener != null) {
+            propertyListener.accept(key, normalizedValue);
+        }
 
         /*
          * If there is a lazy system property, then mark it as initialized to ensure that the lazy

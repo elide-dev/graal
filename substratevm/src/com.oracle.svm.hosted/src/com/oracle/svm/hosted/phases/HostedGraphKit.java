@@ -31,10 +31,10 @@ import java.util.List;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.replacements.SubstrateGraphKit;
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 

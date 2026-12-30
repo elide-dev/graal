@@ -32,13 +32,14 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.MemoryWalker;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
@@ -72,7 +73,7 @@ public final class ImageHeapWalker {
         /* Walk all aligned chunks (can only be at the start of the image heap). */
         Object firstObject = heapInfo.firstObject;
         if (ObjectHeaderImpl.isAlignedObject(firstObject)) {
-            HeapChunk.Header<?> alignedChunks = getImageHeapChunkForObject(firstObject, true);
+            Header<?> alignedChunks = getImageHeapChunkForObject(firstObject, true);
             walkChunks(alignedChunks, visitor, true);
         }
 
@@ -82,14 +83,14 @@ public final class ImageHeapWalker {
             firstUnalignedObject = heapInfo.firstUnalignedReadOnlyObject;
         }
         if (firstUnalignedObject != null) {
-            HeapChunk.Header<?> unalignedChunks = getImageHeapChunkForObject(firstUnalignedObject, false);
+            Header<?> unalignedChunks = getImageHeapChunkForObject(firstUnalignedObject, false);
             walkChunks(unalignedChunks, visitor, false);
         }
     }
 
     @NeverInline("Not performance critical")
-    private static void walkChunks(HeapChunk.Header<?> firstChunk, HeapChunkVisitor visitor, boolean alignedChunks) {
-        HeapChunk.Header<?> currentChunk = firstChunk;
+    private static void walkChunks(Header<?> firstChunk, HeapChunkVisitor visitor, boolean alignedChunks) {
+        Header<?> currentChunk = firstChunk;
         while (currentChunk.isNonNull()) {
             if (alignedChunks) {
                 visitor.visitAlignedChunk((AlignedHeader) currentChunk);
@@ -121,7 +122,7 @@ public final class ImageHeapWalker {
 
         // Assumption: the order of chunks in their linked list is the same order as in memory,
         // and objects in a chunk are laid out as a continuous sequence without any gaps.
-        HeapChunk.Header<?> currentChunk = getImageHeapChunkForObject(firstObject, alignedChunks);
+        Header<?> currentChunk = getImageHeapChunkForObject(firstObject, alignedChunks);
         do {
             Pointer limit = lastPointer;
             Pointer chunkTop = HeapChunk.getTopPointer(currentChunk);
@@ -150,13 +151,13 @@ public final class ImageHeapWalker {
 
     /** Computes the enclosing chunk without assuming that the image heap is aligned. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static HeapChunk.Header<?> getImageHeapChunkForObject(Object object, boolean alignedChunks) {
+    private static Header<?> getImageHeapChunkForObject(Object object, boolean alignedChunks) {
         Pointer objPtr = Word.objectToUntrackedPointer(object);
         Pointer base = Heap.getHeap().getImageHeapStart();
         Pointer offset = objPtr.subtract(base);
         UnsignedWord chunkOffset = alignedChunks ? UnsignedUtils.roundDown(offset, HeapParameters.getAlignedHeapChunkAlignment())
                         : offset.subtract(UnalignedHeapChunk.getOffsetForObject(objPtr));
-        return (HeapChunk.Header<?>) chunkOffset.add(base);
+        return (Header<?>) chunkOffset.add(base);
     }
 }
 

@@ -36,6 +36,7 @@ import java.util.Collection;
 import java.util.Hashtable;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -45,6 +46,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.InjectAccessors;
@@ -70,11 +72,11 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.vm.ci.meta.ResolvedJavaType;
-
 import sun.net.NetProperties;
 
 @TargetClass(value = java.net.URL.class, onlyWith = RuntimeClassLoading.NoRuntimeClassLoading.class)
@@ -279,8 +281,14 @@ class JavaNetFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            ImageSingletons.add(URLProtocolsSupport.class,
-                            new URLProtocolsSupport(SubstrateOptions.DisableURLProtocols.getValue().values()));
+            var disabled = SubstrateOptions.DisableURLProtocols.getValue().values();
+            ImageSingletons.add(URLProtocolsSupport.class, new URLProtocolsSupport(disabled));
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                var type = guest.lookupType(URLProtocolsSupport.class);
+                var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.lookupType(String[].class));
+                GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, guest.asGuestStringArray(disabled.toArray(String[]::new))));
+            }
         }
         if (RuntimeClassLoading.isSupported()) {
             return;
@@ -306,6 +314,10 @@ final class URLProtocolsSupport {
 
     URLProtocolsSupport(Collection<String> disabledProtocols) {
         this.disabledProtocols = new HashSet<>(disabledProtocols);
+    }
+
+    URLProtocolsSupport(String[] disabledProtocols) {
+        this(List.of(disabledProtocols));
     }
 
     boolean isDisabled(String protocol) {

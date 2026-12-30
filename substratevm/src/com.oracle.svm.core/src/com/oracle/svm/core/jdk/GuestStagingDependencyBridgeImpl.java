@@ -36,14 +36,24 @@ import java.lang.reflect.Parameter;
 import java.lang.reflect.RecordComponent;
 import java.security.ProtectionDomain;
 
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.LogHandler;
 import org.graalvm.nativeimage.MissingReflectionRegistrationError;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.nativeimage.impl.RuntimeStateTrimConfig;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.configure.ConfigurationFile;
+import com.oracle.svm.core.SubstrateDiagnostics;
+import com.oracle.svm.core.snippets.ExceptionUnwind;
+import com.oracle.svm.core.thread.SafepointSlowpath;
+import com.oracle.svm.core.thread.VMThreads.ActionOnTransitionToJavaSupport;
+import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.guest.staging.core.hub.ClassLoadingConfiguration;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.configure.config.ConfigurationMemberInfo.ConfigurationMemberDeclaration;
 import com.oracle.svm.configure.config.SignatureUtil;
@@ -54,14 +64,14 @@ import com.oracle.svm.core.RuntimeStateTrimSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.util.NonmovableByteArrayReader;
 import com.oracle.svm.core.MissingRegistrationUtils;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
+import com.oracle.svm.guest.staging.snippets.ExceptionUnwindRuntimeCalls;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.configure.ConfigurationFiles;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.core.heap.ReferenceAccess;
-import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.ImageReflectionMetadata;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
@@ -71,13 +81,10 @@ import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.hub.registry.AbstractRuntimeClassRegistry;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
-import com.oracle.svm.core.jfr.HasJfrSupport;
-import com.oracle.svm.core.jfr.JfrExecutionSamplerSupported;
 import com.oracle.svm.core.log.CoreLogSupport;
 import com.oracle.svm.core.log.FunctionPointerLogHandler;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.core.reflect.RuntimeConstantPoolImpl;
 import com.oracle.svm.core.reflect.RuntimeReflectionSupport;
 import com.oracle.svm.core.thread.JavaThreads;
@@ -94,11 +101,13 @@ import com.oracle.svm.guest.staging.reflect.RuntimeConstantPool;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior.Behavior;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.internal.reflect.ReflectionFactory;
@@ -112,6 +121,21 @@ import jdk.graal.compiler.nodes.NamedLocationIdentity;
 @AutomaticallyRegisteredImageSingleton(GuestStagingDependencyBridge.class)
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBridge {
+
+    private final String impreciseStackTraceMessage;
+    private final boolean strictRuntimeJavaOptions;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    GuestStagingDependencyBridgeImpl() {
+        this("Stack trace is imprecise, the top frames are missing and/or have wrong line numbers. To get precise stack traces, build the image with option " +
+                        SubstrateOptionsParser.commandArgument(SubstrateOptions.ReduceImplicitExceptionStackTraceInformation, "-"), SubstrateOptions.StrictRuntimeJavaOptions.getValue());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    GuestStagingDependencyBridgeImpl(String impreciseStackTraceMessage, boolean strictRuntimeJavaOptions) {
+        this.impreciseStackTraceMessage = impreciseStackTraceMessage;
+        this.strictRuntimeJavaOptions = strictRuntimeJavaOptions;
+    }
 
     @Override
     public Class<?> getClassInitializationCallerClass(Pointer startSP) {
@@ -178,16 +202,6 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
     }
 
     @Override
-    public UnsignedWord getMaxHeapAddressSpaceSize() {
-        return ReferenceAccess.singleton().getMaxAddressSpaceSize();
-    }
-
-    @Override
-    public int getHeapCompressionShift() {
-        return ReferenceAccess.singleton().getCompressionShift();
-    }
-
-    @Override
     public LocationIdentity offHeapLocationIdentity() {
         return NamedLocationIdentity.OFF_HEAP_LOCATION;
     }
@@ -236,15 +250,9 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
     }
 
     @Override
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean isPosixLibMInConfiguration() {
-        return HasJfrSupport.get() || JfrExecutionSamplerSupported.isSupported();
-    }
-
-    @Override
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public boolean strictRuntimeJavaOptions() {
-        return SubstrateOptions.StrictRuntimeJavaOptions.getValue();
+        return strictRuntimeJavaOptions;
     }
 
     @Override
@@ -260,6 +268,9 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
 
     @Override
     public boolean isRuntimeClassLoadingSupported() {
+        if (SubstrateUtil.HOSTED && ImageSingletons.contains(ClassLoadingConfiguration.class)) {
+            return ClassLoadingConfiguration.singleton().runtimeClassLoadingSupported();
+        }
         return RuntimeClassLoading.isSupported();
     }
 
@@ -317,7 +328,7 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
 
     @Override
     public boolean isRegisteredForSerialization(DynamicHub hub) {
-        return SerializationSupport.isRegisteredForSerialization(hub);
+        return SerializationRegistry.isRegisteredForSerialization(hub);
     }
 
     @Override
@@ -366,6 +377,26 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
     }
 
     @Override
+    public MissingReflectionRegistrationError reportUnsafeAllocation(Class<?> clazz) {
+        return MissingReflectionRegistrationUtils.reportUnsafeAllocation(clazz);
+    }
+
+    @Override
+    public MissingReflectionRegistrationError reportArrayInstantiation(Class<?> elementClass, int dimension) {
+        return MissingReflectionRegistrationUtils.reportArrayInstantiation(elementClass, dimension);
+    }
+
+    @Override
+    public String getReflectionConfigurationFileName() {
+        return ConfigurationFile.REFLECTION.getFileName();
+    }
+
+    @Override
+    public void traceUnsafeAllocatedType(Class<?> clazz) {
+        MetadataTracer.singleton().traceUnsafeAllocatedType(clazz);
+    }
+
+    @Override
     public void traceReflectionType(Class<?> clazz) {
         MetadataTracer.singleton().traceReflectionType(clazz);
     }
@@ -397,18 +428,6 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
         } else {
             MetadataTracer.singleton().traceMethodAccess(receiverClass, methodName, SignatureUtil.toInternalSignature(parameterTypes), declaration);
         }
-    }
-
-    @Override
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public int computeReferenceMapCompressedOffset(long currentLayerRefMapDataStart, int referenceMapIndex) {
-        return InstanceReferenceMapEncoder.computeReferenceMapCompressedOffset(currentLayerRefMapDataStart, referenceMapIndex);
-    }
-
-    @Override
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean respectClassLoader() {
-        return ClassRegistries.respectClassLoader();
     }
 
     @Override
@@ -459,10 +478,84 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
     }
 
     @Override
+    @Uninterruptible(reason = "Must not contain safepoint checks.", mayBeInlined = true)
+    @AlwaysInline("Keep pending transition actions in the foreign call stub")
+    public void runPendingTransitionActions() {
+        VMError.guarantee(StatusSupport.isStatusJava(), "must be already back in Java mode");
+        assert ActionOnTransitionToJavaSupport.isActionPending() : "must not be called otherwise";
+        ActionOnTransitionToJavaSupport.runPendingActions();
+    }
+
+    @Override
+    @Uninterruptible(reason = "Must not contain safepoint checks.", mayBeInlined = true)
+    @AlwaysInline("Keep the fast path inside the foreign call stub")
+    public void slowPathSafepointCheck() throws Throwable {
+        SafepointSlowpath.slowPathSafepointCheck();
+    }
+
+    @Override
+    @Uninterruptible(reason = "Must not contain safepoint checks.", mayBeInlined = true)
+    @AlwaysInline("Keep the native transition inside the foreign call stub")
+    public void transitionFromNative(int newStatus, boolean popFrameAnchor) throws Throwable {
+        SafepointSlowpath.enterSlowPathTransitionFromNativeToNewStatus(newStatus, popFrameAnchor);
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public boolean isFatalErrorHandlingThread() {
+        return SubstrateDiagnostics.isFatalErrorHandlingThread();
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public boolean isThreadInJava() {
+        return StatusSupport.isStatusJava();
+    }
+
+    @Override
+    @Uninterruptible(reason = "Stack unwinding must not be interrupted.")
+    public void unwindStack(Pointer callerSP, boolean fromMethodWithCalleeSavedRegisters, boolean skipCaller) {
+        ExceptionUnwind.unwindStack(callerSP, fromMethodWithCalleeSavedRegisters, skipCaller);
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public void checkImplicitException(boolean cachedException, boolean implicitExceptionsAreFatal) {
+        if (cachedException && SubstrateDiagnostics.Options.ImplicitExceptionWithoutStacktraceIsFatal.getValue()) {
+            throw VMError.shouldNotReachHere("AssertionError without stack trace.");
+        } else if ((implicitExceptionsAreFatal || ExceptionUnwindRuntimeCalls.exceptionsAreFatal()) && !SubstrateDiagnostics.isFatalErrorHandlingThread()) {
+            throw VMError.shouldNotReachHere("Implicit exception thrown in code where such exceptions are fatal errors");
+        }
+    }
+
+    @Override
+    public String impreciseStackTraceMessage() {
+        return impreciseStackTraceMessage;
+    }
+
+    @Override
     @Uninterruptible(reason = "Prepares low-level fatal error handling.")
     public void prepareForFatalError() {
         SafepointBehavior.preventSafepoints();
         StackOverflowCheck.singleton().disableStackOverflowChecksForFatalError();
+    }
+
+    @Override
+    public void reportInvalidMethodPointer(Pointer callerSP, CodePointer callerIP, String message) {
+        /*
+         * Since this is so far the only use case we have for a fatal error with
+         * frameHasCalleeSavedRegisters=true, we inline the usual fatal error handling. Note that
+         * this has the added benefit that the instructions printed as part of the crash dump are
+         * from the method that has the illegal vtable call. That can be helpful when debugging the
+         * cause of the fatal error.
+         */
+        LogHandler logHandler = ImageSingletons.lookup(LogHandler.class);
+        Log log = CoreLogSupport.enterFatalContext(logHandler, callerIP, message, null);
+        if (log != null) {
+            SubstrateDiagnostics.printFatalError(log, callerSP, callerIP, Word.nullPointer(), true);
+            log.string(message).newline();
+        }
+        logHandler.fatalError();
     }
 
     private static void maybeReportImageClasses() {

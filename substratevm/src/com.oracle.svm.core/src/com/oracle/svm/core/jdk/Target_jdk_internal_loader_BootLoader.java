@@ -26,12 +26,9 @@ package com.oracle.svm.core.jdk;
 
 import java.net.URL;
 import java.util.Enumeration;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
-import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Delete;
-import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
@@ -39,8 +36,6 @@ import com.oracle.svm.core.hub.registry.BootClassRegistry;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.SubstrateUtil;
-
-import jdk.internal.loader.ClassLoaderValue;
 
 @TargetClass(value = jdk.internal.loader.BootLoader.class)
 final class Target_jdk_internal_loader_BootLoader {
@@ -114,13 +109,4 @@ final class Target_jdk_internal_loader_BootLoader {
     public static Enumeration<URL> findResources(String name) {
         return ResourcesHelper.nameToResourceEnumerationURLs(name);
     }
-
-    /**
-     * Most {@link ClassLoaderValue}s are reset. For the list of preserved transformers see
-     * {@link ClassLoaderValueMapFieldValueTransformer}.
-     */
-    // Checkstyle: stop
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ClassLoaderValueMapFieldValueTransformer.class, isFinal = true)//
-    static ConcurrentHashMap<?, ?> CLASS_LOADER_VALUE_MAP;
-    // Checkstyle: resume
 }

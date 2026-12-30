@@ -26,12 +26,10 @@ package com.oracle.svm.core.heap;
 
 import java.lang.ref.PhantomReference;
 import java.lang.ref.Reference;
-import java.lang.reflect.Field;
 import java.util.function.BooleanSupplier;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.util.SubstrateUtil;
@@ -47,9 +45,12 @@ import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.jdk.OpenJDK;
 import com.oracle.svm.guest.staging.core.heap.UnknownClass;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.nodes.java.ReachabilityFenceNode;
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Substitution of {@link Reference}, which is the abstract base class of all non-strong reference
@@ -96,7 +97,7 @@ public final class Target_java_lang_ref_Reference<T> {
      *
      * {@link Target_java_lang_ref_Reference#clear0()} may set this field to null.
      */
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ComputeReferenceValue.class) //
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.heap.ComputeReferenceValue") //
     @ExcludeFromReferenceMap(reason = "The GC processes this field manually.") //
     T referent;
 
@@ -105,7 +106,7 @@ public final class Target_java_lang_ref_Reference<T> {
     @ExcludeFromReferenceMap(reason = "The GC processes this field manually.") //
     transient Target_java_lang_ref_Reference<?> discovered;
 
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ComputeQueueValue.class) //
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.heap.ComputeQueueValue") //
     volatile Target_java_lang_ref_ReferenceQueue<? super T> queue;
 
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset) //
@@ -197,44 +198,25 @@ final class Target_java_lang_ref_Reference_ReferenceHandler {
 }
 
 @Platforms(Platform.HOSTED_ONLY.class)
-class ComputeReferenceValue implements FieldValueTransformer {
-
-    private static final Field REFERENT_FIELD = ReflectionUtil.lookupField(Reference.class, "referent");
-
+class ComputeReferenceValue implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        if (receiver instanceof PhantomReference) {
-            /*
-             * PhantomReference does not allow access to its object, so it is mostly useless to have
-             * a PhantomReference on the image heap. But some JDK code uses it, e.g., for marker
-             * values, so we cannot disallow PhantomReference for the image heap.
-             */
-            return null;
-        }
-        try {
-            /*
-             * Some subclasses of Reference overwrite Reference.get() to throw an error. Therefore,
-             * we need to access the field directly using reflection.
-             */
-            return REFERENT_FIELD.get(receiver);
-        } catch (ReflectiveOperationException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        /*
+         * Phantom references in the image heap may serve as markers, but never retain a referent.
+         * For other references use JVMCI's direct field read. Calling Reference.get() would also
+         * invoke user overrides, some of which intentionally throw.
+         */
+        GuestAccess guest = GuestAccess.get();
+        return guest.lookupType(PhantomReference.class).isInstance(receiver) ? JavaConstant.NULL_POINTER
+                        : JVMCIReflectionUtil.readInstanceField(receiver, guest.lookupType(Reference.class), ReferenceInternals.REFERENT_FIELD_NAME);
     }
 }
 
 @Platforms(Platform.HOSTED_ONLY.class)
-class ComputeQueueValue implements FieldValueTransformer {
-
-    private static final Field QUEUE_FIELD = ReflectionUtil.lookupField(Reference.class, "queue");
-
+class ComputeQueueValue implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        try {
-            return QUEUE_FIELD.get(receiver);
-        } catch (ReflectiveOperationException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        return JVMCIReflectionUtil.readInstanceField(receiver, GuestAccess.get().lookupType(Reference.class), "queue");
     }
 }
 

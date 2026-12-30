@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.hosted.lambda;
 
-import java.lang.reflect.Member;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -35,11 +33,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 import com.oracle.graal.pointsto.phases.NoClassInitializationPlugin;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.bytecode.BytecodeStream;
 import jdk.graal.compiler.bytecode.Bytecodes;
@@ -61,30 +61,31 @@ import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
 import jdk.graal.compiler.replacements.MethodHandlePlugin;
 import jdk.vm.ci.meta.ConstantPool.BootstrapMethodInvocation;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.MetaUtil;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
+import jdk.vm.ci.meta.UnresolvedJavaType;
 
 public class LambdaParser {
     private static final Class<?> DIRECT_METHOD_HANDLE_CLASS = ReflectionUtil.lookupClass(false, "java.lang.invoke.DirectMethodHandle");
 
-    private static final ConcurrentHashMap<Class<?>, CaptureSites> captureSitesByCapturingClass = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<ResolvedJavaType, CaptureSites> captureSitesByCapturingClass = new ConcurrentHashMap<>();
 
-    public static List<Class<?>> getLambdaClassesInClass(Class<?> declaringClass, List<Class<?>> implementedInterfaces) {
-        List<Class<?>> result = new ArrayList<>();
-        for (Method method : declaringClass.getDeclaredMethods()) {
+    public static List<ResolvedJavaType> getLambdaClassesInClass(ResolvedJavaType declaringClass, List<ResolvedJavaType> implementedInterfaces) {
+        List<ResolvedJavaType> result = new ArrayList<>();
+        for (ResolvedJavaMethod method : GuestClassQueries.methods(declaringClass, true)) {
             result.addAll(getLambdaClassesInMethod(method, implementedInterfaces));
         }
         return result;
     }
 
-    public static List<Class<?>> getLambdaClassesInMethod(Method capturingMethod, List<Class<?>> implementedInterfaces) {
-        ResolvedJavaMethod method = GuestAccess.get().getProviders().getMetaAccess().lookupJavaMethod(capturingMethod);
+    public static List<ResolvedJavaType> getLambdaClassesInMethod(ResolvedJavaMethod method, List<ResolvedJavaType> implementedInterfaces) {
         StructuredGraph graph = createMethodGraph(method, new OptionValues(OptionValues.newOptionMap()));
         NodeIterable<ConstantNode> constantNodes = ConstantNode.getConstantNodes(graph);
-        List<Class<?>> lambdaClasses = new ArrayList<>();
+        List<ResolvedJavaType> lambdaClasses = new ArrayList<>();
         for (ConstantNode cNode : constantNodes) {
-            Class<?> lambdaClass = getLambdaClassFromConstantNode(cNode);
+            ResolvedJavaType lambdaClass = getLambdaClassFromConstantNode(cNode);
             if (lambdaClass != null && implementedInterfaces.stream().allMatch(i -> i.isAssignableFrom(lambdaClass))) {
                 lambdaClasses.add(lambdaClass);
             }
@@ -125,48 +126,50 @@ public class LambdaParser {
      * Get the lambda class represented by the constant, if it can be identified from its captured
      * method handle or receiver.
      */
-    public static Class<?> getLambdaClassFromConstantNode(ConstantNode constantNode) {
-        Class<?> lambdaClass = getLambdaClass((JavaConstant) constantNode.getValue());
-
-        if (lambdaClass == null) {
-            return null;
-        }
-
-        return LambdaUtils.isLambdaClass(lambdaClass) ? lambdaClass : null;
+    public static ResolvedJavaType getLambdaClassFromConstantNode(ConstantNode constantNode) {
+        return getLambdaType((JavaConstant) constantNode.getValue());
     }
 
-    private static Class<?> getLambdaClass(JavaConstant javaConstant) {
-        CoreProviders providers = GuestAccess.get().getProviders();
-        ResolvedJavaType constantType = providers.getMetaAccess().lookupJavaType(javaConstant);
-
+    private static ResolvedJavaType getLambdaType(JavaConstant constant) {
+        GuestAccess guest = GuestAccess.get();
+        CoreProviders providers = guest.getProviders();
+        ResolvedJavaType constantType = providers.getMetaAccess().lookupJavaType(constant);
         if (constantType == null) {
             return null;
         }
-
-        ResolvedJavaField[] fields = constantType.getInstanceFields(true);
-        for (ResolvedJavaField field : fields) {
-            if (field.getName().equals("member")) {
-                JavaConstant fieldValue = providers.getConstantReflection().readFieldValue(field, javaConstant);
-                Member memberField = providers.getSnippetReflection().asObject(Member.class, fieldValue);
-                if (memberField != null) {
-                    return memberField.getDeclaringClass();
-                }
-            } else if (field.getName().equals("argL0")) {
-                JavaConstant fieldValue = providers.getConstantReflection().readFieldValue(field, javaConstant);
-                Object argL0 = providers.getSnippetReflection().asObject(Object.class, fieldValue);
-                if (argL0 != null) {
-                    return argL0.getClass();
-                }
+        for (ResolvedJavaField field : constantType.getInstanceFields(true)) {
+            String name = field.getName();
+            if (!name.equals("member") && !name.equals("argL0")) {
+                continue;
+            }
+            JavaConstant value = providers.getConstantReflection().readFieldValue(field, constant);
+            if (value == null || value.isNull()) {
+                continue;
+            }
+            ResolvedJavaType type = name.equals("member") ? memberDeclaringType(value, providers) : providers.getMetaAccess().lookupJavaType(value);
+            if (type != null && LambdaUtils.isLambdaType(type)) {
+                return type;
             }
         }
         return null;
     }
 
-    public static Member getMemberFromDirectMethodHandleConstant(JavaConstant javaConstant, CoreProviders providers) {
+    public static ResolvedJavaType getDirectMethodHandleDeclaringType(JavaConstant handle, CoreProviders providers) {
         ResolvedJavaType directMethodHandleType = providers.getMetaAccess().lookupJavaType(DIRECT_METHOD_HANDLE_CLASS);
         ResolvedJavaField memberField = JVMCIReflectionUtil.getUniqueDeclaredField(directMethodHandleType, "member");
-        JavaConstant fieldValue = providers.getConstantReflection().readFieldValue(memberField, javaConstant);
-        return providers.getSnippetReflection().asObject(Member.class, fieldValue);
+        JavaConstant member = providers.getConstantReflection().readFieldValue(memberField, handle);
+        return member == null || member.isNull() ? null : memberDeclaringType(member, providers);
+    }
+
+    /** Read MemberName.getDeclaringClass in the same universe as the method-handle constant. */
+    private static ResolvedJavaType memberDeclaringType(JavaConstant member, CoreProviders providers) {
+        ResolvedJavaType memberType = providers.getMetaAccess().lookupJavaType(member);
+        if (!memberType.toClassName().equals("java.lang.invoke.MemberName")) {
+            return null;
+        }
+        ResolvedJavaField clazz = JVMCIReflectionUtil.getUniqueDeclaredField(memberType, "clazz");
+        JavaConstant mirror = providers.getConstantReflection().readFieldValue(clazz, member);
+        return mirror == null || mirror.isNull() ? null : providers.getConstantReflection().asJavaType(mirror);
     }
 
     /**
@@ -175,23 +178,29 @@ public class LambdaParser {
      * lambda metafactory directly or when an {@code invokedynamic} site cannot be linked.
      */
     public static String findLambdaCaptureSite(Class<?> lambdaClass) {
-        if (!LambdaUtils.isLambdaClass(lambdaClass)) {
-            throw VMError.shouldNotReachHere("Expected a lambda class: " + lambdaClass.getName());
+        return findLambdaCaptureSite(GuestAccess.get().lookupType(lambdaClass));
+    }
+
+    static String findLambdaCaptureSite(ResolvedJavaType lambdaType) {
+        if (!LambdaUtils.isLambdaType(lambdaType)) {
+            throw VMError.shouldNotReachHere("Expected a lambda type: " + lambdaType.toClassName());
         }
-        try {
-            Class<?> capturingClass = Class.forName(LambdaUtils.capturingClass(lambdaClass.getName()), false, lambdaClass.getClassLoader());
-            return captureSitesByCapturingClass.computeIfAbsent(capturingClass, LambdaParser::findLambdaCaptureSites).lookup(lambdaClass);
-        } catch (ClassNotFoundException e) {
-            throw VMError.shouldNotReachHere("Could not load capturing class for lambda class " + lambdaClass.getName(), e);
-        }
+        return captureSitesByCapturingClass.computeIfAbsent(capturingType(lambdaType), LambdaParser::findLambdaCaptureSites).lookup(lambdaType);
+    }
+
+    /** Resolve relative to the lambda so same-named classes in different loaders stay distinct. */
+    public static ResolvedJavaType capturingType(ResolvedJavaType lambdaType) {
+        String descriptor = MetaUtil.toInternalName(LambdaUtils.capturingClass(lambdaType.toClassName()));
+        return UnresolvedJavaType.create(descriptor).resolve(lambdaType);
     }
 
     public static Class<?> findLambdaClassForCaptureSite(Class<?> capturingClass, String captureSite) {
-        return captureSitesByCapturingClass.computeIfAbsent(capturingClass, LambdaParser::findLambdaCaptureSites).lookupLambdaClass(captureSite);
+        ResolvedJavaType capturingType = GuestAccess.get().lookupType(capturingClass);
+        ResolvedJavaType lambdaType = captureSitesByCapturingClass.computeIfAbsent(capturingType, LambdaParser::findLambdaCaptureSites).lookupLambdaClass(captureSite);
+        return OriginalClassProvider.getJavaClass(lambdaType);
     }
 
-    private static CaptureSites findLambdaCaptureSites(Class<?> capturingClass) {
-        ResolvedJavaType capturingType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(capturingClass);
+    private static CaptureSites findLambdaCaptureSites(ResolvedJavaType capturingType) {
         try {
             capturingType.link();
         } catch (Throwable e) {
@@ -238,7 +247,7 @@ public class LambdaParser {
             this(invocationsBySite, new ConcurrentHashMap<>(invocationsBySite), new ConcurrentHashMap<>());
         }
 
-        String lookup(Class<?> lambdaClass) {
+        String lookup(ResolvedJavaType lambdaClass) {
             /*
              * We scope this cache to the capturing class and its loader to avoid collisions between
              * same-named lambda classes from different loaders. Within that scope, full lambda
@@ -246,7 +255,7 @@ public class LambdaParser {
              * give generated classes stable identity hashes, so many lambdas in one capturing class
              * can have the same hash, making Class-keyed cache operations linear.
              */
-            String lambdaClassName = lambdaClass.getName();
+            String lambdaClassName = lambdaClass.toClassName();
             String cachedCaptureSite = sitesByLambdaClassName.get(lambdaClassName);
             if (cachedCaptureSite != null) {
                 return cachedCaptureSite;
@@ -259,14 +268,14 @@ public class LambdaParser {
                 if (bootstrapConstant == null) {
                     continue;
                 }
-                Class<?> foundLambdaClass = getLambdaClass(bootstrapConstant);
-                if (foundLambdaClass == null || !LambdaUtils.isLambdaClass(foundLambdaClass)) {
+                ResolvedJavaType foundLambdaClass = getLambdaType(bootstrapConstant);
+                if (foundLambdaClass == null) {
                     pendingInvocationsBySite.remove(currentCaptureSite);
                     continue;
                 }
-                String previousCaptureSite = sitesByLambdaClassName.putIfAbsent(foundLambdaClass.getName(), currentCaptureSite);
+                String previousCaptureSite = sitesByLambdaClassName.putIfAbsent(foundLambdaClass.toClassName(), currentCaptureSite);
                 if (previousCaptureSite != null && !previousCaptureSite.equals(currentCaptureSite)) {
-                    throw VMError.shouldNotReachHere("Multiple capture sites found for lambda class " + lambdaClass.getName() + ": " + previousCaptureSite + " and " + currentCaptureSite);
+                    throw VMError.shouldNotReachHere("Multiple capture sites found for lambda class " + lambdaClass.toClassName() + ": " + previousCaptureSite + " and " + currentCaptureSite);
                 }
                 pendingInvocationsBySite.remove(currentCaptureSite);
             }
@@ -274,7 +283,7 @@ public class LambdaParser {
             return sitesByLambdaClassName.get(lambdaClassName);
         }
 
-        Class<?> lookupLambdaClass(String captureSite) {
+        ResolvedJavaType lookupLambdaClass(String captureSite) {
             BootstrapMethodInvocation bootstrapInvocation = invocationsBySite.get(captureSite);
             VMError.guarantee(bootstrapInvocation != null, "Persisted bootstrap method invocation cannot be linked in the extension layer: %s", captureSite);
             bootstrapInvocation.resolve();
@@ -282,9 +291,9 @@ public class LambdaParser {
             JavaConstant bootstrapConstant = bootstrapInvocation.lookup();
             VMError.guarantee(bootstrapConstant != null, "Could not resolve bootstrap method for capture site %s", captureSite);
 
-            Class<?> lambdaClass = getLambdaClass(bootstrapConstant);
-            VMError.guarantee(lambdaClass != null && LambdaUtils.isLambdaClass(lambdaClass), "Could not resolve lambda class for capture site %s", captureSite);
-            sitesByLambdaClassName.put(lambdaClass.getName(), captureSite);
+            ResolvedJavaType lambdaClass = getLambdaType(bootstrapConstant);
+            VMError.guarantee(lambdaClass != null, "Could not resolve lambda class for capture site %s", captureSite);
+            sitesByLambdaClassName.put(lambdaClass.toClassName(), captureSite);
             pendingInvocationsBySite.remove(captureSite);
             return lambdaClass;
         }

@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.code;
 
-import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
@@ -36,6 +35,7 @@ import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.thread.JavaVMOperation;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.RuntimeCodeInstallerPlatformHelper;
 import com.oracle.svm.shared.util.VMError;
 
 public class AbstractRuntimeCodeInstaller {
@@ -142,23 +142,5 @@ public class AbstractRuntimeCodeInstaller {
                 error = e;
             }
         }
-    }
-
-    /** Methods which are platform specific. */
-    public interface RuntimeCodeInstallerPlatformHelper {
-
-        static RuntimeCodeInstallerPlatformHelper singleton() {
-            return ImageSingletons.lookup(RuntimeCodeInstallerPlatformHelper.class);
-        }
-
-        boolean needsInstructionCacheSynchronization();
-
-        /**
-         * Method to enable platforms to perform any needed operations before code becomes visible.
-         *
-         * @param codeStart start address of the new code to be installed
-         * @param codeSize size of the new code to be installed
-         */
-        void performCodeSynchronization(long codeStart, long codeSize);
     }
 }

@@ -68,13 +68,11 @@ import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisPolicy;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.MissingRegistrationSupport;
-import com.oracle.svm.core.NeverInlineTrivial;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.OptimizationLevel;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.code.FactoryMethodMarker;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
@@ -88,13 +86,14 @@ import com.oracle.svm.core.stringformat.StringFormatPhase;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
-import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.core.code.FactoryMethodMarker;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.guest.staging.core.heap.UnknownClass;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.core.util.Counter;
 import com.oracle.svm.guest.staging.hub.HubType;
 import com.oracle.svm.guest.staging.hub.ReferenceType;
 import com.oracle.svm.hosted.analysis.SVMParsingSupport;
@@ -132,6 +131,7 @@ import com.oracle.svm.hosted.substitute.AutomaticUnsafeTransformationSupport;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.NeverInlineTrivial;
 import com.oracle.svm.shared.NeverStrengthenGraphWithConstants;
 import com.oracle.svm.shared.meta.GuaranteeFolded;
 import com.oracle.svm.shared.meta.GuestFold;
@@ -471,8 +471,7 @@ public class SVMHost extends HostVM {
 
     @Override
     public void validateReachableObject(BigBang bb, JavaConstant constant) {
-        Object obj = bb.getSnippetReflectionProvider().asObject(Object.class, constant);
-        ImageSingletons.lookup(ClassInitializationFeature.class).checkImageHeapInstance(obj);
+        ImageSingletons.lookup(ClassInitializationFeature.class).checkImageHeapInstance(constant);
     }
 
     @Override
@@ -1806,10 +1805,16 @@ public class SVMHost extends HostVM {
         return sharedLayerForbiddenModules;
     }
 
+    public ClassLoader hostedLoader(AnalysisType type) {
+        return loader.hostedLoader(JVMCIReflectionUtil.getClassLoader(type));
+    }
+
     @Override
     public String loaderName(AnalysisType type) {
-        var originalLoader = OriginalClassProvider.getJavaClass(type).getClassLoader();
-        var runtimeLoader = dynamicHub(type).getClassLoader();
+        GuestAccess guest = GuestAccess.get();
+        var originalLoader = hostedLoader(type);
+        var getClassLoader = guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassLoader");
+        var runtimeLoader = loader.hostedLoader(guest.invoke(getClassLoader, dynamicHubConstant(type)));
         if (Objects.equals(originalLoader, runtimeLoader)) {
             return loaderName(originalLoader);
         }

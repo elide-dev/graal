@@ -46,8 +46,6 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.svm.core.code.CodeInfoEncoder;
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
@@ -62,6 +60,8 @@ import com.oracle.svm.graal.meta.SubstrateField;
 import com.oracle.svm.graal.meta.SubstrateInstalledCodeImpl;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.graal.meta.SubstrateType;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport.DependentAttachment;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionParser;

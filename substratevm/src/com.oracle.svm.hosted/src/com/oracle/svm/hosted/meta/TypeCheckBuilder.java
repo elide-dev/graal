@@ -2152,10 +2152,7 @@ public final class TypeCheckBuilder {
                 elementalType = elementalType.getComponentType();
                 dimensions++;
             }
-            DynamicHub hub = type.getHub();
-            assert hub.getArrayDimensions() == dimensions : type;
-            assert hub.getArrayElementalHub() == (dimensions == 0 ? null : elementalType.getHub()) : type;
-            return true;
+            return type.universe.hubs.verifyArrayShape(type, dimensions, elementalType);
         }
 
         static boolean runtimeIsAssignableFrom(HostedType superType, HostedType checkedType) {

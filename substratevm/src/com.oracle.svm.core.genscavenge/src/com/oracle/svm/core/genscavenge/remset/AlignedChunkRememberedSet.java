@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.core.genscavenge.remset;
 
-import static com.oracle.svm.core.genscavenge.graal.BarrierSnippets.CARD_REMEMBERED_SET_LOCATION;
+import static com.oracle.svm.core.genscavenge.remset.CardTableBarrier.cardLocation;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
 
@@ -38,10 +38,10 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
 import com.oracle.svm.core.genscavenge.HeapChunk;
 import com.oracle.svm.core.genscavenge.HeapParameters;
 import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
@@ -58,7 +58,6 @@ import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.nodes.memory.address.OffsetAddressNode;
-import jdk.graal.compiler.replacements.nodes.AssertionNode;
 
 public final class AlignedChunkRememberedSet {
     private AlignedChunkRememberedSet() {
@@ -140,15 +139,7 @@ public final class AlignedChunkRememberedSet {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     static void dirtyCardForObject(Object object, boolean verifyOnly) {
-        Pointer objectPointer = Word.objectToUntrackedPointer(object);
-        AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunkFromObjectPointer(objectPointer);
-        Pointer cardTableStart = getCardTableStart(chunk);
-        UnsignedWord index = getObjectIndex(chunk, objectPointer);
-        if (verifyOnly) {
-            AssertionNode.assertion(false, CardTable.isDirty(cardTableStart, index), "card must be dirty", "", "", 0L, 0L);
-        } else {
-            CardTable.setDirty(cardTableStart, index);
-        }
+        CardTableBarrier.dirtyCardForAlignedObject(object, verifyOnly);
     }
 
     /** Updates the object's card using the state selected by the GC. */
@@ -188,7 +179,7 @@ public final class AlignedChunkRememberedSet {
         while (cardPos.aboveOrEqual(cardTableStart)) {
             if (CardTable.needsScan(cardPos, Word.zero(), skipMask)) {
                 if (clean || skipOldOnlyCards) {
-                    cardPos.writeByte(0, CardTable.cardStateForScan(clean), CARD_REMEMBERED_SET_LOCATION);
+                    cardPos.writeByte(0, CardTable.cardStateForScan(clean), cardLocation());
                 }
                 scanHeapStart = heapPos;
             } else {
@@ -201,7 +192,7 @@ public final class AlignedChunkRememberedSet {
                     /* Skip whole words whose cards do not need scanning. */
                     cardPos = cardPos.subtract(wordSize());
                     while (cardPos.aboveOrEqual(cardTableStart)) {
-                        UnsignedWord entries = cardPos.readWord(0, CARD_REMEMBERED_SET_LOCATION);
+                        UnsignedWord entries = cardPos.readWord(0, cardLocation());
                         /* The direct clean-word check is redundant but produces faster code for all-clean scans. */
                         if (entries.notEqual(CardTable.CLEAN_WORD) && CardTable.anyCardNeedsScan(entries, skipWordMask)) {
                             break;

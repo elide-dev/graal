@@ -120,7 +120,10 @@ public class CAnnotationProcessor {
             }
         }
 
-        RawStructureLayoutPlanner.plan(nativeLibs, codeInfo);
+        // Raw types can inherit a custom CContext from their enclosing class.
+        if (!codeCtx.getRawStructTypes().isEmpty() || !codeCtx.getRawPointerToTypes().isEmpty()) {
+            RawStructureLayoutPlanner.plan(nativeLibs, codeInfo);
+        }
         SizeAndSignednessVerifier.verify(nativeLibs, codeInfo);
         return codeInfo;
     }

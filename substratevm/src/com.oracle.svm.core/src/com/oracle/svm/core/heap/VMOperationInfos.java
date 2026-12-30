@@ -33,6 +33,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.thread.VMOperation;
@@ -40,11 +41,13 @@ import com.oracle.svm.core.thread.VMOperation.SystemEffect;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -69,7 +72,7 @@ public final class VMOperationInfos {
      * All arguments must be constants. If this isn't the case, then the image build will fail
      * because the HostedMap would need to be reachable at run-time.
      */
-    @Fold
+    @GuestFold
     public static VMOperationInfo get(Class<? extends VMOperation> clazz, String name, SystemEffect systemEffect) {
         synchronized (hostedMap) {
             VMOperationKey key = new VMOperationKey(clazz, name);
@@ -137,7 +140,9 @@ class VMOperationNamesFeatures implements InternalFeature {
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
-        VMOperationInfos.cacheNames();
-        access.registerAsImmutable(VMOperationInfos.getNames());
+        GuestAccess guest = GuestAccess.get();
+        var type = guest.lookupType(VMOperationInfos.class);
+        guest.invoke(guest.lookupMethod(type, "cacheNames"), null);
+        ((JVMCIFeatureAccess.BeforeCompilationAccess) access).registerAsImmutable(guest.invoke(guest.lookupMethod(type, "getNames"), null));
     }
 }

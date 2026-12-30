@@ -30,7 +30,6 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -48,7 +47,6 @@ import java.util.stream.StreamSupport;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.RelocatedPointer;
-import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
@@ -61,18 +59,17 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.code.ImageCodeInfo;
+import com.oracle.svm.guest.staging.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.hosted.DynamicHubSupportFeature;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
-import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
 import com.oracle.svm.core.image.ImageHeap;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -104,11 +101,11 @@ import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.meta.MaterializedConstantFields;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
-import com.oracle.svm.hosted.meta.UniverseBuilder;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -162,15 +159,18 @@ public final class NativeImageHeap implements ImageHeap {
     private int objectCountAfterRelease = -1;
 
     /** Objects that must not be written to the native image heap. */
-    private Set<Object> blacklist = Collections.newSetFromMap(new IdentityHashMap<>());
+    private Set<JavaConstant> blacklist = new HashSet<>();
 
     /** A map from hosted classes to classes that have hybrid layouts in the native image heap. */
     private Map<HostedClass, HybridLayout> hybridLayouts = new HashMap<>();
 
-    /** A Map to build what will be the String intern map in the native image heap. */
-    private Map<String, String> internedStrings = new HashMap<>();
+    /** Preserve the original guest references, including identity with string literals. */
+    private Map<String, JavaConstant> internedStrings = new HashMap<>();
+    private final ResolvedJavaMethod intern = GuestAccess.get().lookupMethod(GuestAccess.elements().java_lang_String, "intern");
 
     // Phase variables.
+    private final ResolvedJavaMethod getInitializationInfo = GuestAccess.get().lookupMethod(GuestAccess.get().lookupType(DynamicHub.class), "getClassInitializationInfo");
+
     private final Phase addObjectsPhase = Phase.factory();
     private final Phase internStringsPhase = Phase.factory();
 
@@ -256,9 +256,9 @@ public final class NativeImageHeap implements ImageHeap {
         return hybridLayouts.get(clazz);
     }
 
-    protected boolean isBlacklisted(Object obj) {
+    protected boolean isBlacklisted(ImageHeapConstant obj) {
         VMError.guarantee(blacklist != null, "Heap blacklist was released after heap writing.");
-        return blacklist.contains(obj);
+        return obj.isBackedByHostedObject() && blacklist.contains(obj.getHostedObject());
     }
 
     public ImageHeapLayouter getLayouter() {
@@ -304,7 +304,7 @@ public final class NativeImageHeap implements ImageHeap {
              * process any objects that were transitively added to the heap.
              */
             StringInternSupport.forEachContainerClass(clazz -> {
-                addObject(hMetaAccess.lookupJavaType(clazz).getHub(), false, reasonSupport.internedStringsTable());
+                addConstant(hConstantReflection.asJavaClass(hMetaAccess.lookupJavaType(clazz)), false, reasonSupport.internedStringsTable());
             });
             processAddObjectWorklist();
             /*
@@ -323,13 +323,23 @@ public final class NativeImageHeap implements ImageHeap {
                     HostedImageLayerBuildingSupport.singleton().getWriter().setInternedStringsIdentityMap(internSupport.getInternedStringsIdentityMap());
                 }
             } else {
-                String[] imageInternedStrings = internedStrings.keySet().toArray(new String[0]);
-                StringInternSupport.setImageInternedStrings(imageInternedStrings);
+                GuestAccess guest = GuestAccess.get();
+                /*
+                 * Sort the host keys we already have. Sorting in the guest would interpret every
+                 * comparison. Only the original guest strings belong in the image's lookup table.
+                 */
+                JavaConstant[] sorted = internedStrings.entrySet().stream().sorted(Map.Entry.comparingByKey()).map(Map.Entry::getValue).toArray(JavaConstant[]::new);
+                JavaConstant strings = guest.asArrayConstant(guest.elements.java_lang_String, sorted);
+                var support = guest.lookupType(StringInternSupport.class);
+                guest.invokeStatic(guest.lookupMethod(support, "setSortedImageInternedStrings", String[].class), strings);
             }
             /* Manually snapshot the interned strings storage. */
-            StringInternSupport.forEachContainerObject(obj -> {
-                aUniverse.getHeapScanner().rescanObject(obj, ImageHeapScanner.LATE_SCAN);
-                addObject(obj, true, reasonSupport.internedStringsTable());
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant storage = guest.invokeStatic(guest.lookupMethod(guest.lookupType(StringInternSupport.class), "getContainerObjects"));
+            guest.asGuestArrayElements(storage, guest.elements.java_lang_Object).forEach(obj -> {
+                ImageHeapScanner scanner = aUniverse.getHeapScanner();
+                scanner.rescanConstant(obj, ImageHeapScanner.LATE_SCAN);
+                addConstant(scanner.createImageHeapConstant(obj, ImageHeapScanner.LATE_SCAN), true, reasonSupport.internedStringsTable());
             });
             /*
              * Transitively add interned strings to the image heap. Interned strings are added after
@@ -442,8 +452,8 @@ public final class NativeImageHeap implements ImageHeap {
     }
 
     private void addStaticFields() {
-        addObject(StaticFieldsSupport.getCurrentLayerStaticObjectFields(), false, reasonSupport.staticObjectFields());
-        addObject(StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields(), false, reasonSupport.staticPrimitiveFields());
+        addConstant(hUniverse.getStaticFieldsBase(false), false, reasonSupport.staticObjectFields());
+        addConstant(hUniverse.getStaticFieldsBase(true), false, reasonSupport.staticPrimitiveFields());
 
         /*
          * We only have empty holder arrays for the static fields, so we need to add static object
@@ -458,16 +468,6 @@ public final class NativeImageHeap implements ImageHeap {
                 addConstant(hConstantReflection.readConstantField(field, null), false, reasonSupport.staticField(field));
             }
         }
-    }
-
-    /** Applies analysis object replacers and materializes the resulting constant. */
-    private Object replaceObject(Object object) {
-        assert !(object instanceof ImageHeapConstant) : object;
-        HostedValuesProvider hostedValuesProvider = aUniverse.getHostedValuesProvider();
-        /* GR-72922: Migrate the remaining builder-object heap operations to JVMCI. */
-        JavaConstant constant = hostedValuesProvider.forObject(object);
-        JavaConstant replacedConstant = aUniverse.replaceConstantWithOrdinaryReplacers(constant);
-        return hostedValuesProvider.asObject(Object.class, replacedConstant);
     }
 
     /** Registers {@code object} as immutable. */
@@ -529,10 +529,6 @@ public final class NativeImageHeap implements ImageHeap {
             return;
         }
         AnalysisType type = imageHeapConstant.getType();
-        /*
-         * GR-78110 tracks making DynamicHub guest-visible, which must happen before this path can
-         * execute with external JVMCI.
-         */
         if (GuestAccess.elements().java_lang_Class.isAssignableFrom(type) || hConstantReflection.asJavaType(imageHeapConstant) != null ||
                         GuestAccess.get().lookupType(DynamicHub.class).isAssignableFrom(OriginalClassProvider.getOriginalType(type))) {
             /* Classes are handled specially, some fields of them are immutable and some are not. */
@@ -562,9 +558,17 @@ public final class NativeImageHeap implements ImageHeap {
             return;
         }
 
-        if (hMetaAccess.isInstanceOf(constant, Class.class)) {
-            DynamicHub hub = hUniverse.getSnippetReflection().asObject(DynamicHub.class, constant);
-            if (hub.getClassInitializationInfo() == null) {
+        /* Check hubs and compute identity hashes once per object, retaining every incoming edge. */
+        JavaConstant uncompressed = CompressibleConstant.uncompress(constant);
+        ObjectInfo existing = getConstantInfo(uncompressed);
+        if (existing != null) {
+            addToObjectReachabilityInfo(existing, reason);
+            return;
+        }
+
+        if (hMetaAccess.isInstanceOf(uncompressed, Class.class)) {
+            JavaConstant hub = ((ImageHeapConstant) uncompressed).getHostedObject();
+            if (GuestAccess.get().invoke(getInitializationInfo, hub).isNull()) {
                 /*
                  * All DynamicHub instances written into the image heap must have a
                  * ClassInitializationInfo, otherwise we can get a NullPointerException at run time.
@@ -574,21 +578,18 @@ public final class NativeImageHeap implements ImageHeap {
                  * image that the static analysis has not seen - so this check actually protects
                  * against much more than just missing class initialization information.
                  */
-                throw reportIllegalType(hub, reason, "Missing class initialization info for " + hub.getName() + " type.");
+                AnalysisType representedType = hUniverse.hostVM().lookupType(hub);
+                throw reportIllegalType(representedType, reason, "Missing class initialization info for " + representedType.toJavaName() + " type.");
             }
         }
-
-        JavaConstant uncompressed = CompressibleConstant.uncompress(constant);
 
         int identityHashCode = computeIdentityHashCode(uncompressed);
         VMError.guarantee(identityHashCode != 0, "0 is used as a marker value for 'hash code not yet computed'");
 
-        /* This unwrapping of JavaConstants should be removed once GR-72922 is done. */
-        Object objectConstant = hUniverse.getSnippetReflection().asObject(Object.class, uncompressed);
-        if (objectConstant != null) {
+        if (uncompressed instanceof ImageHeapConstant image && image.isBackedByHostedObject()) {
             aUniverse.getHeapScanner().maybeForceHashCodeComputation(uncompressed);
-            if (objectConstant instanceof String stringConstant) {
-                boolean interned = handleImageString(stringConstant);
+            if (hMetaAccess.isInstanceOf(uncompressed, String.class)) {
+                boolean interned = handleImageString(image.getHostedObject());
                 if (interned && !isPreviousLayerConstant(constant)) {
                     assert internStringsPhase.isAllowed() : "Current-layer interned strings cannot be added to the image heap at stage " + internStringsPhase;
                     addLateToObjectReachabilityInfo(constant, reason);
@@ -597,12 +598,7 @@ public final class NativeImageHeap implements ImageHeap {
             }
         }
 
-        final ObjectInfo existing = getConstantInfo(uncompressed);
-        if (existing == null) {
-            addObjectToImageHeap(uncompressed, immutableFromParent, identityHashCode, reason);
-        } else {
-            addToObjectReachabilityInfo(existing, reason);
-        }
+        addObjectToImageHeap(uncompressed, immutableFromParent, identityHashCode, reason);
     }
 
     private void addLateToObjectReachabilityInfo(JavaConstant constant, Object reason) {
@@ -635,16 +631,17 @@ public final class NativeImageHeap implements ImageHeap {
 
     @Override
     public int countPatchAndVerifyDynamicHubs() {
-        byte[] refMap = DynamicHubSupport.currentLayer().getReferenceMapEncoding();
-        ObjectInfo refMapInfo = getObjectInfo(refMap);
+        JavaConstant refMap = aUniverse.getHeapScanner().getImageHeapConstant(DynamicHubSupportFeature.referenceMapEncoding());
+        ObjectInfo refMapInfo = getConstantInfo(refMap);
+        GuestAccess guest = GuestAccess.get();
+        var initializeOffset = guest.lookupMethod(guest.lookupType(DynamicHub.class), "initializeReferenceMapCompressedOffset", long.class);
         long currentLayerRefMapDataStart = refMapInfo.getOffset() + ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte);
 
         ObjectHeader objHeader = Heap.getHeap().getObjectHeader();
         int count = 0;
         for (ObjectInfo o : getObjects()) {
             if (!o.constant.isWrittenInPreviousLayer() && hMetaAccess.isInstanceOf(o.getConstant(), DynamicHub.class)) {
-                DynamicHub hub = (DynamicHub) o.getObject();
-                hub.initializeReferenceMapCompressedOffset(currentLayerRefMapDataStart);
+                guest.invoke(initializeOffset, o.constant.getHostedObject(), JavaConstant.forLong(currentLayerRefMapDataStart));
 
                 objHeader.verifyDynamicHubOffset(o.getOffset());
                 count++;
@@ -667,32 +664,50 @@ public final class NativeImageHeap implements ImageHeap {
             assert fillerArrayBaseOffset % elementSize == 0;
             int arrayLength = (size - fillerArrayBaseOffset) / elementSize;
             assert ObjectLayoutCompilerSupport.getArraySize(objectLayout, JavaKind.Int, arrayLength, true) == size;
-            return addLateToImageHeap(new int[arrayLength], reasonSupport.fillerObject());
+            return addLateFiller(GuestAccess.get().createPrimitiveArray(JavaKind.Int, arrayLength), size);
         } else if (size >= minInstanceSize) {
-            return addLateToImageHeap(new FillerObject(), reasonSupport.fillerObject());
+            return addLateFiller(JVMCIReflectionUtil.newInstance(GuestAccess.get().lookupType(FillerObject.class)), minInstanceSize);
         } else {
             return null;
         }
     }
 
+    /* Fillers have no outgoing references and their exact layout is known at allocation time. */
+    private ObjectInfo addLateFiller(JavaConstant filler, int size) {
+        ImageHeapScanner scanner = aUniverse.getHeapScanner();
+        scanner.rescanConstant(filler, ImageHeapScanner.LATE_SCAN);
+        JavaConstant constant = scanner.createImageHeapConstant(filler, ImageHeapScanner.LATE_SCAN);
+        HostedClass type = (HostedClass) hMetaAccess.lookupJavaType(constant);
+        return addToImageHeap(constant, type, size, computeIdentityHashCode(constant), reasonSupport.fillerObject());
+    }
+
     private boolean assertFillerObjectSizes() {
         assert minArraySize == ObjectLayoutCompilerSupport.getArraySize(objectLayout, JavaKind.Int, 0, true);
 
-        HostedType filler = hMetaAccess.lookupJavaType(FillerObject.class);
-        UnsignedWord fillerSize = LayoutEncoding.getPureInstanceSize(filler.getHub(), true);
-        assert fillerSize.equal(minInstanceSize);
+        HostedInstanceClass filler = (HostedInstanceClass) hMetaAccess.lookupJavaType(FillerObject.class);
+        assert pureInstanceSize(filler) == minInstanceSize;
 
         assert minInstanceSize * 2 >= minArraySize : "otherwise, we might need more than one non-array object";
 
         return true;
     }
 
-    private boolean handleImageString(final String str) {
-        if (internStringsPhase.isAllowed() && HostedStringDeduplication.isInternedString(str)) {
-            internedStrings.put(str, str);
-            return true;
+    private boolean handleImageString(JavaConstant string) {
+        if (!internStringsPhase.isAllowed()) {
+            return false;
         }
-        return false;
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            /* Intern a copy so that previously uninterned strings remain distinguishable. */
+            JavaConstant copy = guest.invoke(guest.elements.java_lang_String_init_String, null, string);
+            if (!guest.invoke(intern, copy).equals(string)) {
+                return false;
+            }
+        } else if (!HostedStringDeduplication.isInternedString(guest.asHostString(string))) {
+            return false;
+        }
+        internedStrings.put(guest.asHostString(string), string);
+        return true;
     }
 
     /**
@@ -703,7 +718,7 @@ public final class NativeImageHeap implements ImageHeap {
     private void addObjectToImageHeap(final JavaConstant constant, boolean immutableFromParent, final int identityHashCode, final Object reason) {
 
         final HostedType type = hMetaAccess.lookupJavaType(constant);
-        final DynamicHub hub = type.getHub();
+        final JavaConstant hub = hConstantReflection.asJavaClass(type);
         final ObjectInfo info;
 
         boolean immutable = immutableFromParent || isKnownImmutableConstant(constant);
@@ -731,7 +746,7 @@ public final class NativeImageHeap implements ImageHeap {
             }
 
             Set<HostedField> ignoredFields;
-            Object hybridArray;
+            JavaConstant hybridArray;
             final long size;
 
             if (dynamicHubLayout.isDynamicHub(clazz)) {
@@ -741,22 +756,22 @@ public final class NativeImageHeap implements ImageHeap {
                  * to check this.
                  */
                 if (SubstrateOptions.useClosedTypeWorldHubLayout()) {
-                    Object typeIDSlots = readInlinedField(dynamicHubLayout.closedTypeWorldTypeCheckSlotsField, constant);
-                    assert typeIDSlots != null : "Cannot read value for field " + dynamicHubLayout.closedTypeWorldTypeCheckSlotsField.format("%H.%n");
+                    JavaConstant typeIDSlots = readInlinedFieldAsConstant(dynamicHubLayout.closedTypeWorldTypeCheckSlotsField, constant);
+                    assert typeIDSlots.isNonNull() : "Cannot read value for field " + dynamicHubLayout.closedTypeWorldTypeCheckSlotsField.format("%H.%n");
                     blacklist.add(typeIDSlots);
                 } else {
                     if (SubstrateUtil.assertionsEnabled()) {
-                        Object typeIDSlots = readInlinedField(dynamicHubLayout.closedTypeWorldTypeCheckSlotsField, constant);
-                        assert typeIDSlots == null : typeIDSlots;
+                        JavaConstant typeIDSlots = readInlinedFieldAsConstant(dynamicHubLayout.closedTypeWorldTypeCheckSlotsField, constant);
+                        assert typeIDSlots.isNull() : typeIDSlots;
                     }
                 }
 
-                Object vTable = readInlinedField(dynamicHubLayout.vTableField, constant);
+                JavaConstant vTable = readInlinedFieldAsConstant(dynamicHubLayout.vTableField, constant);
                 hybridArray = vTable;
-                assert vTable != null : "Cannot read value for field " + dynamicHubLayout.vTableField.format("%H.%n");
+                assert vTable.isNonNull() : "Cannot read value for field " + dynamicHubLayout.vTableField.format("%H.%n");
                 blacklist.add(vTable);
 
-                size = dynamicHubLayout.getTotalSize(Array.getLength(vTable));
+                size = dynamicHubLayout.getTotalSize(aUniverse.getHostedValuesProvider().readArrayLength(vTable));
                 ignoredFields = dynamicHubLayout.getIgnoredFields();
 
             } else if (HybridLayout.isHybrid(clazz)) {
@@ -771,19 +786,19 @@ public final class NativeImageHeap implements ImageHeap {
                  * also written as a separate object.
                  */
                 HostedField hybridArrayField = hybridLayout.getArrayField();
-                hybridArray = readInlinedField(hybridArrayField, constant);
+                hybridArray = readInlinedFieldAsConstant(hybridArrayField, constant);
                 ignoredFields = Set.of(hybridArrayField);
-                if (hybridArray != null) {
+                if (hybridArray.isNonNull()) {
                     blacklist.add(hybridArray);
                     written = true;
                 }
 
-                assert hybridArray != null : "Cannot read value for field " + hybridArrayField.format("%H.%n");
-                size = hybridLayout.getTotalSize(Array.getLength(hybridArray), true);
+                assert hybridArray.isNonNull() : "Cannot read value for field " + hybridArrayField.format("%H.%n");
+                size = hybridLayout.getTotalSize(aUniverse.getHostedValuesProvider().readArrayLength(hybridArray), true);
             } else {
                 ignoredFields = Set.of();
-                hybridArray = null;
-                size = LayoutEncoding.getPureInstanceSize(hub, true).rawValue();
+                hybridArray = JavaConstant.NULL_POINTER;
+                size = pureInstanceSize(clazz);
             }
 
             info = addToImageHeap(constant, clazz, size, identityHashCode, reason);
@@ -792,7 +807,7 @@ public final class NativeImageHeap implements ImageHeap {
                 return;
             }
             try {
-                recursiveAddObject(hub, false, referenceReason(info, addReason));
+                recursiveAddConstant(hub, false, referenceReason(info, addReason));
                 // Recursively add all the fields of the object.
                 final boolean fieldsAreImmutable = hMetaAccess.isInstanceOf(constant, String.class);
                 for (HostedField field : clazz.getInstanceFields(true)) {
@@ -842,8 +857,8 @@ public final class NativeImageHeap implements ImageHeap {
                     }
                     written = written || ((field.isWritten() || !field.isValueAvailable(constant)) && !field.isFinal() && !fieldRelocatable);
                 }
-                if (hybridArray instanceof Object[]) {
-                    relocatable = addArrayElements((Object[]) hybridArray, relocatable, addReason, info);
+                if (hybridArray.isNonNull() && GuestAccess.get().lookupType(Object[].class).isInstance(hybridArray)) {
+                    relocatable = addInlinedArrayElements(hybridArray, relocatable, addReason, info);
                     references = true;
                 }
             } catch (AnalysisError.TypeNotFoundError ex) {
@@ -860,7 +875,7 @@ public final class NativeImageHeap implements ImageHeap {
                 return;
             }
             try {
-                recursiveAddObject(hub, false, referenceReason(info, addReason));
+                recursiveAddConstant(hub, false, referenceReason(info, addReason));
                 if (hMetaAccess.isInstanceOf(constant, Object[].class)) {
                     VMError.guarantee(constant instanceof ImageHeapConstant, "Expected an ImageHeapConstant, found %s", constant);
                     var result = addConstantArrayElements(constant, length, false, addReason, info);
@@ -878,7 +893,7 @@ public final class NativeImageHeap implements ImageHeap {
         }
 
         if (relocatable && !isKnownImmutableConstant(constant)) {
-            VMError.shouldNotReachHere("Object with relocatable pointers must be explicitly immutable: " + hUniverse.getSnippetReflection().asObject(Object.class, constant));
+            VMError.shouldNotReachHere("Object with relocatable pointers must be explicitly immutable: " + constant);
         }
         heapLayouter.assignObjectToPartition(info, !written || immutable, references, relocatable, patched);
     }
@@ -978,12 +993,7 @@ public final class NativeImageHeap implements ImageHeap {
         if (knownImmutableObjects.contains(CompressibleConstant.uncompress(imageHeapConstant))) {
             return true;
         }
-        /*
-         * GR-79047 tracks migrating the immutable-type registry to JVMCI types and removing this
-         * builder-object materialization.
-         */
-        Object obj = hUniverse.getSnippetReflection().asObject(Object.class, constant);
-        return UniverseBuilder.isKnownImmutableType(obj.getClass());
+        return hUniverse.isKnownImmutableType(imageHeapConstant.getType());
     }
 
     /** Add an object to the model of the native image heap. */
@@ -1025,7 +1035,7 @@ public final class NativeImageHeap implements ImageHeap {
         if (type.isInstanceClass()) {
             HostedInstanceClass clazz = (HostedInstanceClass) type;
             assert !HostedConfiguration.isArrayLikeLayout(clazz) : type;
-            return LayoutEncoding.getPureInstanceSize(clazz.getHub(), true).rawValue();
+            return pureInstanceSize(clazz);
         } else if (type.isArray()) {
             return ObjectLayoutCompilerSupport.getArraySize(objectLayout, type.getComponentType().getStorageKind(), Array.getLength(object), true);
         } else {
@@ -1033,17 +1043,26 @@ public final class NativeImageHeap implements ImageHeap {
         }
     }
 
-    // Deep-copy an array from the host heap to the model of the native image heap.
-    private boolean addArrayElements(Object[] array, boolean otherFieldsRelocatable, Object reason, ObjectInfo source) {
+    private static long pureInstanceSize(HostedInstanceClass clazz) {
+        return LayoutEncoding.getPureInstanceSize(clazz.getInstanceSize(), clazz.getIdentityHashOffset(), true);
+    }
+
+    /* Inlined arrays such as vtables have no separate image heap snapshot. */
+    private boolean addInlinedArrayElements(JavaConstant array, boolean otherFieldsRelocatable, Object reason, ObjectInfo source) {
+        HostedValuesProvider values = aUniverse.getHostedValuesProvider();
         boolean relocatable = otherFieldsRelocatable;
-        for (int idx = 0; idx < array.length; idx++) {
-            Object element = array[idx];
-            Object value = replaceObject(element);
+        int length = values.readArrayLength(array);
+        for (int idx = 0; idx < length; idx++) {
+            JavaConstant element = values.readArrayElement(array, idx);
+            JavaConstant value = aUniverse.replaceConstantWithOrdinaryReplacers(element);
             if (usesHeapBase()) {
-                relocatable = relocatable || isRelocatableValue(value);
+                relocatable = relocatable || isRelocatableConstant(value);
             }
-            Object elementReason = reasonSupport.arrayAccess(reason, idx);
-            recursiveAddObject(value, false, referenceReason(source, elementReason));
+            if (value.isNonNull() && !(value instanceof PatchedWordConstant)) {
+                JavaConstant snapshot = aUniverse.getHeapScanner().createImageHeapConstant(value, ImageHeapScanner.LATE_SCAN);
+                Object elementReason = reasonSupport.arrayAccess(reason, idx);
+                recursiveAddConstant(snapshot, false, referenceReason(source, elementReason));
+            }
         }
         return relocatable;
     }
@@ -1075,12 +1094,6 @@ public final class NativeImageHeap implements ImageHeap {
      * Break recursion using a worklist, to support large object graphs that would lead to a stack
      * overflow.
      */
-    private void recursiveAddObject(Object original, boolean immutableFromParent, Object reason) {
-        if (original != null) {
-            addObjectWorklist.push(new AddObjectData(hUniverse.getSnippetReflection().forObject(original), immutableFromParent, reason));
-        }
-    }
-
     private void recursiveAddConstant(JavaConstant constant, boolean immutableFromParent, Object reason) {
         if (constant.isNonNull()) {
             addObjectWorklist.push(new AddObjectData(constant, immutableFromParent, reason));
@@ -1088,9 +1101,12 @@ public final class NativeImageHeap implements ImageHeap {
     }
 
     private void processAddObjectWorklist() {
-        while (!addObjectWorklist.isEmpty()) {
-            AddObjectData data = addObjectWorklist.pop();
-            addConstant(data.original, data.immutableFromParent, data.reason);
+        /* Keep the guest entered while reading the hubs and fields of this batch of objects. */
+        try (var _ = GuestAccess.get().enterGuestScope()) {
+            while (!addObjectWorklist.isEmpty()) {
+                AddObjectData data = addObjectWorklist.pop();
+                addConstant(data.original, data.immutableFromParent, data.reason);
+            }
         }
     }
 
@@ -1163,8 +1179,12 @@ public final class NativeImageHeap implements ImageHeap {
         }
 
         @Override
-        public Class<?> getObjectClass() {
-            return clazz.getJavaClass();
+        public boolean isDynamicHub() {
+            return dynamicHubLayout.isDynamicHub(clazz);
+        }
+
+        private boolean hasType(Class<?> type) {
+            return clazz.equals(hMetaAccess.lookupJavaType(type));
         }
 
         @Override
@@ -1361,10 +1381,10 @@ public final class NativeImageHeap implements ImageHeap {
 
         static int getFlagForObjectInfo(ObjectInfo object, Object firstReason, Map<ObjectInfo, ObjectReachabilityInfo> additionalReasonInfoHashMap, ImageHeapReasonSupport reasonSupport) {
             int result = 0;
-            if (object.getObjectClass().equals(ImageCodeInfo.class)) {
+            if (object.hasType(ImageCodeInfo.class)) {
                 result |= ImageCodeInfo.flag;
             }
-            if (object.getObject() != null && (object.getObject().getClass().equals(DynamicHub.class) || object.getObject().getClass().equals(DynamicHubCompanion.class))) {
+            if (object.isDynamicHub() || object.hasType(DynamicHubCompanion.class)) {
                 result |= DynamicHubs.flag;
             }
             result |= getByReason(firstReason, additionalReasonInfoHashMap, reasonSupport);

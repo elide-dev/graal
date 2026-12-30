@@ -26,11 +26,10 @@ package com.oracle.svm.core.monitor;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
 import com.oracle.svm.shared.Uninterruptible;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 
 /**
  * This interface provides functions related to monitor operations (the Java "synchronized" keyword
@@ -38,7 +37,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  */
 public abstract class MonitorSupport {
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static MonitorSupport singleton() {
         return ImageSingletons.lookup(MonitorSupport.class);
     }

@@ -24,18 +24,11 @@
  */
 package com.oracle.svm.core;
 
-import static com.oracle.svm.core.JavaRunMainRoutinePointerHolder.RUN_MAIN_ROUTINE;
-
-import java.util.function.BooleanSupplier;
-
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.StackValue;
 import org.graalvm.nativeimage.VMRuntime;
-import org.graalvm.nativeimage.c.function.CEntryPoint;
-import org.graalvm.nativeimage.c.function.CEntryPointLiteral;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.c.type.CCharPointer;
@@ -44,20 +37,18 @@ import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.nativeimage.c.type.CTypeConversion.CCharPointerHolder;
 import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
-import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.jfr.events.ShutdownEvent;
 import com.oracle.svm.core.jni.JNIJavaVMList;
 import com.oracle.svm.core.jni.functions.JNIFunctionTables;
-import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.JavaMainSupport;
+import com.oracle.svm.guest.staging.JavaMainWrapper.Startup;
 import com.oracle.svm.guest.staging.SubstrateGuestOptions;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
@@ -65,27 +56,32 @@ import com.oracle.svm.guest.staging.c.function.CEntryPointActions;
 import com.oracle.svm.guest.staging.c.function.CEntryPointCreateIsolateParameters;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
 import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
-import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoEpilogue;
-import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoPrologue;
 import com.oracle.svm.guest.staging.c.function.CEntryPointSetup;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.thread.OSThreadHandle;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior.Behavior;
+import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
-import com.oracle.svm.shared.util.VMError;
 
 /**
- * Native-image Java launcher entry point and runtime control flow.
- * <p>
- * This class owns isolate creation, C argument handling, thread setup, shutdown, and entry point
- * annotations. Java-main method state is represented by {@link JavaMainSupport}.
+ * Implements the {@link Startup} operations of the guest launcher while the underlying isolate,
+ * thread and shutdown services still depend on builder-side code. The application layer calls
+ * the pinned startup helpers in the initial layer and supplies the Java main entry points.
  */
 @InternalVMMethod
-public class JavaMainWrapper {
+@AutomaticallyRegisteredImageSingleton(Startup.class)
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
+public final class JavaMainWrapper implements Startup {
     /**
      * Parameters used to create the main isolate, including C runtime argument count and argument
      * vector.
@@ -133,8 +129,9 @@ public class JavaMainWrapper {
         }
     }
 
+    @Override
     @Uninterruptible(reason = "The caller initialized the thread state, so the callees do not need to be uninterruptible.", calleeMustBe = false)
-    private static int runCore() {
+    public int runCore() {
         return runCore0();
     }
 
@@ -239,80 +236,33 @@ public class JavaMainWrapper {
         }
     }
 
-    /** The entry point of the image needs to be in the application layer. */
-    @Uninterruptible(reason = "Thread state not set up yet.")
-    @CEntryPoint(include = CEntryPoint.NotIncludedAutomatically.class)
-    @CEntryPointOptions(prologue = NoPrologue.class, epilogue = NoEpilogue.class)
-    public static int run(int argc, CCharPointerPointer argv) {
-        if (SubstrateOptions.RunMainInNewThread.getValue()) {
-            return doRunInNewThread(argc, argv);
-        } else {
-            return doRun(argc, argv);
-        }
-    }
-
-    /** SVM start-up logic should be pinned to the initial layer. */
-    @Uninterruptible(reason = "Thread state not setup yet.")
-    private static int doRun(int argc, CCharPointerPointer argv) {
-        try {
-            Isolate isolate = createMainIsolate(argc, argv);
-            int exitCode = runCore();
-            CEntryPointSetup.LeaveDetachThreadEpilogue.leave();
-
-            runShutdownOnInitialThread(isolate);
-            return exitCode;
-        } catch (Throwable e) {
-            throw VMError.shouldNotReachHere(e);
-        }
-    }
-
     private static final CGlobalData<CCharPointer> START_THREAD_UNMANAGED_ERROR_MESSAGE = CGlobalDataFactory.createCString(
                     "Running main entry point in a new platform thread failed. Platform thread failed to start.");
     private static final CGlobalData<CCharPointer> JOIN_THREAD_UNMANAGED_ERROR_MESSAGE = CGlobalDataFactory.createCString("Thread that the main entry point was running on failed to join.");
-    private static final CGlobalData<CCharPointer> ATTACH_MAIN_THREAD_ERROR_MESSAGE = CGlobalDataFactory.createCString("Thread that the main entry point is running on failed to attach.");
 
-    /// Runs the application main routine on a new platform thread while the launcher thread remains
-    /// responsible for isolate creation, joining the main thread, and shutdown.
-    @Uninterruptible(reason = "Thread state not setup yet.")
-    private static int doRunInNewThread(int argc, CCharPointerPointer argv) {
-        try {
-            Isolate isolate = createMainIsolate(argc, argv);
-            long javaStackSize = getJavaStackSize();
-            WordPointer threadExitStatus = StackValue.get(WordPointer.class);
-            /*
-             * The launcher blocks in a no-transition OS join, so detach it before the runner can
-             * request VM operations.
-             */
-            detachCurrentThread();
-            int exitCode = startAndJoinMainRunner(isolate, javaStackSize, threadExitStatus);
-
-            runShutdownOnInitialThread(isolate);
-            return exitCode;
-        } catch (Throwable e) {
-            throw VMError.shouldNotReachHere(e);
-        }
-    }
-
-    @Uninterruptible(reason = "Thread state not setup yet.")
+    @Override
+    @Uninterruptible(reason = "Preparing to detach the launcher thread.")
     @LayeredCompilationBehavior(Behavior.PINNED_TO_INITIAL_LAYER)
-    private static long getJavaStackSize() {
+    public long getJavaStackSize() {
         long javaStackSize = PlatformThreads.singleton().getMainThreadRunnerJavaStackSize();
         PlatformThreads.singleton().releaseMainThreadFromCurrent();
         return javaStackSize;
     }
 
-    @Uninterruptible(reason = "Thread state not setup yet.")
+    @Override
+    @Uninterruptible(reason = "Detaching the launcher thread.")
     @LayeredCompilationBehavior(Behavior.PINNED_TO_INITIAL_LAYER)
-    private static void detachCurrentThread() {
+    public void detachCurrentThread() {
         VMThreads.singleton().detachCurrentThread();
     }
 
     /**
      * Starts and joins the runner while the current launcher thread is detached from the isolate.
      */
-    @Uninterruptible(reason = "Thread state detached.")
-    private static int startAndJoinMainRunner(Isolate isolate, long javaStackSize, WordPointer threadExitStatus) {
-        CFunctionPointer runMainRoutine = RUN_MAIN_ROUTINE.getFunctionPointer();
+    @Override
+    @AlwaysInline("The launcher thread has no heap base for a service receiver.")
+    @Uninterruptible(reason = "Thread state detached.", callerMustBe = true)
+    public int startAndJoinMainRunner(Isolate isolate, long javaStackSize, WordPointer threadExitStatus, CFunctionPointer runMainRoutine) {
         return startAndJoinMainRunner0(isolate, javaStackSize, threadExitStatus, runMainRoutine);
     }
 
@@ -337,9 +287,16 @@ public class JavaMainWrapper {
         }
     }
 
-    @Uninterruptible(reason = "Thread state not setup yet.")
+    @Override
+    @AlwaysInline("The launcher thread has no heap base for a service receiver.")
+    @Uninterruptible(reason = "Thread state not set up yet.", callerMustBe = true)
+    public Isolate createMainIsolate(int argc, CCharPointerPointer argv) {
+        return createMainIsolate0(argc, argv);
+    }
+
+    @Uninterruptible(reason = "Thread state not set up yet.")
     @LayeredCompilationBehavior(Behavior.PINNED_TO_INITIAL_LAYER)
-    private static Isolate createMainIsolate(int argc, CCharPointerPointer argv) {
+    private static Isolate createMainIsolate0(int argc, CCharPointerPointer argv) {
         CPUFeatureAccess cpuFeatureAccess = ImageSingletons.lookup(CPUFeatureAccess.class);
         cpuFeatureAccess.verifyHostSupportsArchitectureEarlyOrExit();
 
@@ -349,57 +306,26 @@ public class JavaMainWrapper {
         return CurrentIsolate.getIsolate();
     }
 
+    @Override
+    @AlwaysInline("The launcher thread has no heap base for a service receiver.")
+    @Uninterruptible(reason = "Thread state detached.", callerMustBe = true)
+    public void runShutdownOnInitialThread(Isolate isolate) {
+        runShutdownOnInitialThread0(isolate);
+    }
+
     @Uninterruptible(reason = "Thread state detached.")
     @LayeredCompilationBehavior(Behavior.PINNED_TO_INITIAL_LAYER)
-    private static void runShutdownOnInitialThread(Isolate isolate) {
+    private static void runShutdownOnInitialThread0(Isolate isolate) {
         // Re-attach the initial C thread as another Java thread for isolate shutdown.
         EnterAttachThreadForShutdown.enter(isolate);
         runShutdown();
         CEntryPointSetup.LeaveDetachThreadEpilogue.leave();
     }
 
-    private static final class RunMainInNewThreadBooleanSupplier implements BooleanSupplier {
-        @Override
-        public boolean getAsBoolean() {
-            if (!ImageSingletons.contains(JavaMainSupport.class)) {
-                return false;
-            }
-            return SubstrateOptions.RunMainInNewThread.getValue();
-        }
-    }
-
-    /*
-     * The unmanaged thread starter needs a code pointer that can survive layered image snapshots.
-     * Using a CEntryPointLiteral lets the layer writer patch the pointer to the layer that emits the
-     * entry point instead of leaving an unresolved C symbol in an earlier shared layer.
-     */
-    @SuppressWarnings("unused")
-    @Uninterruptible(reason = "Thread state not setup yet.")
-    @CEntryPoint(name = "__svm_JavaMainWrapper_runMainRoutine", include = RunMainInNewThreadBooleanSupplier.class)
-    @CEntryPointOptions(prologue = CEntryPointOptions.NoPrologue.class, epilogue = CEntryPointOptions.NoEpilogue.class)
-    static WordBase runMainRoutine(PointerBase data) {
-        /*
-         * The launcher-created thread is joined explicitly by the initial thread, so attach it as
-         * an external thread rather than using the isolate-started thread cleanup path.
-         */
-        int code = CEntryPointActions.enterAttachThread((Isolate) data, false);
-        if (code != CEntryPointErrors.NO_ERROR) {
-            CEntryPointActions.failFatally(code, ATTACH_MAIN_THREAD_ERROR_MESSAGE.get());
-            return Word.signed(1);
-        }
-        try {
-            reassignMainThreadObject();
-            int exitStatus = runCore();
-            CEntryPointSetup.LeaveDetachThreadEpilogue.leave();
-            return Word.signed(exitStatus);
-        } catch (Throwable e) {
-            throw VMError.shouldNotReachHere(e);
-        }
-    }
-
-    @Uninterruptible(reason = "Thread state not setup yet.")
+    @Override
+    @Uninterruptible(reason = "Setting up the main thread object.")
     @LayeredCompilationBehavior(Behavior.PINNED_TO_INITIAL_LAYER)
-    private static void reassignMainThreadObject() {
+    public void reassignMainThreadObject() {
         PlatformThreads.singleton().reassignMainThreadObject();
     }
 
@@ -522,17 +448,4 @@ public class JavaMainWrapper {
         }
     }
 
-}
-
-/**
- * This class contains the {@link CEntryPointLiteral} pointing to
- * {@link JavaMainWrapper#runMainRoutine(PointerBase)}. This static field cannot be in
- * {@link JavaMainWrapper}, because if the class containing this field is reachable, this field is
- * initialized at build time, and it makes the whole routine reachable, even though it is not
- * necessarily used. This causes issues particularly in layered images, because
- * {@link JavaMainWrapper#invokeMain(String[])} becomes reachable in the base layer, which can cause
- * big performance issues due to MethodHandle intrinsification.
- */
-class JavaRunMainRoutinePointerHolder {
-    static final CEntryPointLiteral<CFunctionPointer> RUN_MAIN_ROUTINE = CEntryPointLiteral.create(JavaMainWrapper.class, "runMainRoutine", PointerBase.class);
 }

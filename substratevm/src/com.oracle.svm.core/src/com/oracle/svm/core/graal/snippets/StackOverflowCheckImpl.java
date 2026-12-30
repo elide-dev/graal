@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.graal.snippets;
 
+import static com.oracle.svm.guest.staging.core.graal.snippets.StackOverflowRuntimeCalls.STATE_YELLOW_ENABLED;
+import static com.oracle.svm.guest.staging.core.graal.snippets.StackOverflowRuntimeCalls.yellowZoneStateTL;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.EXTREMELY_SLOW_PATH_PROBABILITY;
@@ -43,24 +45,20 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
-import com.oracle.svm.guest.staging.SubstrateGuestOptions;
-import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
-import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess.Access;
-import com.oracle.svm.jvmci.shared.meta.SharedMethod;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMThreads;
+import com.oracle.svm.guest.staging.SubstrateGuestOptions;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.snippets.StackOverflowRuntimeCalls;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalInt;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -69,6 +67,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.api.replacements.Snippet.ConstantParameter;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
@@ -97,26 +96,15 @@ import jdk.graal.compiler.replacements.SnippetTemplate.Arguments;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.replacements.Snippets;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
-import com.oracle.svm.core.interpreter.InterpreterSupport;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class StackOverflowCheckImpl implements StackOverflowCheck {
     // The stack boundary for the stack overflow check
     public static final FastThreadLocalWord<UnsignedWord> stackBoundaryTL = FastThreadLocalFactory.createWord("StackOverflowCheckImpl.stackBoundaryTL").setMaxOffset(FastThreadLocal.FIRST_CACHE_LINE);
 
-    /**
-     * Stores a counter how often the yellow zone has been made available, so that the yellow zone
-     * is only protected after a matching number of calls. Note that the counter doesn't start at 0:
-     * 0 is the default value of thread local variables, so disallowing 0 as a valid value allows us
-     * to detect error in the state transitions.
-     */
-    static final FastThreadLocalInt yellowZoneStateTL = FastThreadLocalFactory.createInt("StackOverflowCheckImpl.yellowZoneStateTL");
-    static final int STATE_UNINITIALIZED = 0;
-    static final int STATE_YELLOW_ENABLED = 1;
-
-    public static final SubstrateForeignCallDescriptor THROW_CACHED_STACK_OVERFLOW_ERROR = SnippetRuntime.findForeignCall(StackOverflowCheckImpl.class, "throwCachedStackOverflowError",
+    public static final SubstrateForeignCallDescriptor THROW_CACHED_STACK_OVERFLOW_ERROR = SnippetRuntime.findForeignCall(StackOverflowRuntimeCalls.class, "throwCachedStackOverflowError",
                     NO_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor THROW_NEW_STACK_OVERFLOW_ERROR = SnippetRuntime.findForeignCall(StackOverflowCheckImpl.class, "throwNewStackOverflowError", NO_SIDE_EFFECT);
+    public static final SubstrateForeignCallDescriptor THROW_NEW_STACK_OVERFLOW_ERROR = SnippetRuntime.findForeignCall(StackOverflowRuntimeCalls.class, "throwNewStackOverflowError", NO_SIDE_EFFECT);
 
     static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{THROW_CACHED_STACK_OVERFLOW_ERROR, THROW_NEW_STACK_OVERFLOW_ERROR};
 
@@ -315,64 +303,6 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
         return stackBoundaryTL.get();
     }
 
-    /**
-     * Throw a cached {@link StackOverflowError} (without a stack trace) when we know statically
-     * that the method with the stack overflow check must never allocate.
-     */
-    @Uninterruptible(reason = "Must not have a stack overflow check: we are here because the stack overflow check failed.")
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void throwCachedStackOverflowError() {
-        VMError.guarantee(StackOverflowCheckImpl.yellowZoneStateTL.get() != StackOverflowCheckImpl.STATE_UNINITIALIZED,
-                        "Stack boundary for the current thread not yet initialized. Only uninterruptible code with no stack overflow checks can run at this point.");
-
-        throw ImplicitExceptions.CACHED_STACK_OVERFLOW_ERROR;
-    }
-
-    /**
-     * Throw a new {@link StackOverflowError} (with a stack trace). In cases where we dynamically
-     * find out that allocation is not possible at the current time, the cached
-     * {@link StackOverflowError} is thrown.
-     */
-    @Uninterruptible(reason = "Must not have a stack overflow check: we are here because the stack overflow check failed.")
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void throwNewStackOverflowError() {
-        int state = StackOverflowCheckImpl.yellowZoneStateTL.get();
-        VMError.guarantee(state != StackOverflowCheckImpl.STATE_UNINITIALIZED,
-                        "Stack boundary for the current thread not yet initialized. Only uninterruptible code with no stack overflow checks can run at this point.");
-
-        StackOverflowError error;
-        if (state > StackOverflowCheckImpl.STATE_YELLOW_ENABLED || Heap.getHeap().isAllocationDisallowed()) {
-            error = ImplicitExceptions.CACHED_STACK_OVERFLOW_ERROR;
-        } else {
-            try {
-                StackOverflowCheck.singleton().makeYellowZoneAvailable();
-                error = newStackOverflowError();
-            } finally {
-                StackOverflowCheck.singleton().protectYellowZone();
-            }
-        }
-
-        throw error;
-    }
-
-    @Uninterruptible(reason = "Allow allocation now that yellow zone is available for new stack frames", calleeMustBe = false)
-    @RestrictHeapAccess(reason = "Allow allocation now that yellow zone is available for new stack frames", access = Access.UNRESTRICTED)
-    private static StackOverflowError newStackOverflowError() {
-        /*
-         * Now that the yellow zone is enabled, we can allocate the error and collect the stack
-         * trace. Note that this might even involve a GC run - the yellow zone is large enough to
-         * accommodate that.
-         *
-         * We need another method call indirection to make our uninterruptible and no-allocation
-         * verifiers happy.
-         */
-        return newStackOverflowError0();
-    }
-
-    private static StackOverflowError newStackOverflowError0() {
-        return new StackOverflowError();
-    }
-
     /** Computes the deoptimization allowance for image-code target frames in this graph. */
     public static long computeDeoptFrameSize(StructuredGraph graph) {
         long deoptFrameSize = 0;
@@ -470,7 +400,7 @@ final class StackOverflowCheckSnippets extends SubstrateTemplates implements Sni
     @Snippet
     private static void stackOverflowCheckSnippet(@ConstantParameter boolean mustNotAllocate, @ConstantParameter boolean hasDeoptFrameSize,
                     long deoptFrameSize) {
-        UnsignedWord stackBoundary = StackOverflowCheckImpl.stackBoundaryTL.get();
+        UnsignedWord stackBoundary = stackBoundaryThreadLocal().get();
         if (hasDeoptFrameSize) {
             /*
              * Methods that can deoptimize must have enough space on the stack for all frames after
@@ -486,14 +416,29 @@ final class StackOverflowCheckSnippets extends SubstrateTemplates implements Sni
              * as possible.
              */
             if (mustNotAllocate) {
-                callSlowPath(StackOverflowCheckImpl.THROW_CACHED_STACK_OVERFLOW_ERROR);
+                callSlowPath(throwCachedStackOverflowDescriptor());
             } else {
-                callSlowPath(StackOverflowCheckImpl.THROW_NEW_STACK_OVERFLOW_ERROR);
+                callSlowPath(throwNewStackOverflowDescriptor());
             }
 
             /* No control flow merge is necessary, the slow path never returns. */
             throw UnreachableNode.unreachable();
         }
+    }
+
+    @Fold
+    static FastThreadLocalWord<UnsignedWord> stackBoundaryThreadLocal() {
+        return StackOverflowCheckImpl.stackBoundaryTL;
+    }
+
+    @Fold
+    static ForeignCallDescriptor throwCachedStackOverflowDescriptor() {
+        return StackOverflowCheckImpl.THROW_CACHED_STACK_OVERFLOW_ERROR;
+    }
+
+    @Fold
+    static ForeignCallDescriptor throwNewStackOverflowDescriptor() {
+        return StackOverflowCheckImpl.THROW_NEW_STACK_OVERFLOW_ERROR;
     }
 
     @NodeIntrinsic(value = ForeignCallNode.class)

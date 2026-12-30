@@ -164,25 +164,11 @@ class NativeImageDebugInfoFeature implements InternalFeature {
         var accessImpl = (FeatureImpl.BeforeAnalysisAccessImpl) access;
         nativeLibs = accessImpl.getNativeLibraries();
         /*
-         * Make sure classes and fields for foreign type entries stored in the
-         * SubstrateDebugTypeEntrySupport are available during run-time debug info generation.
+         * The builder uses the type entries to emit debug sections for every -g build. Only
+         * debugging code compiled at run time requires the entries in the application heap.
          */
-        for (Class<?> foreignTypeEntryClass : foreignTypeEntryClasses) {
-            accessImpl.registerAsInHeap(foreignTypeEntryClass);
-        }
-        for (ResolvedJavaField foreignTypeEntryField : foreignTypeEntryFields()) {
-            accessImpl.registerFieldValueTransformer(foreignTypeEntryField, new JVMCIFieldValueTransformerWithAvailability() {
-
-                @Override
-                public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
-                    return originalValue;
-                }
-
-                @Override
-                public boolean isAvailable() {
-                    return BuildPhaseProvider.isAnalysisFinished();
-                }
-            });
+        if (SubstrateOptions.RuntimeDebugInfo.getValue()) {
+            registerRuntimeTypeEntries(accessImpl);
         }
 
         /*
@@ -230,6 +216,30 @@ class NativeImageDebugInfoFeature implements InternalFeature {
             buffer.putLong(0);
 
             CGlobalDataFeature.singleton().registerWithGlobalSymbol(CGlobalDataFactory.createBytes(buffer::array, "__jit_debug_descriptor"));
+        }
+    }
+
+    private static void registerRuntimeTypeEntries(FeatureImpl.BeforeAnalysisAccessImpl accessImpl) {
+        /*
+         * Make sure classes and fields for foreign type entries stored in the
+         * SubstrateDebugTypeEntrySupport are available during run-time debug info generation.
+         */
+        for (Class<?> foreignTypeEntryClass : foreignTypeEntryClasses) {
+            accessImpl.registerAsInHeap(foreignTypeEntryClass);
+        }
+        for (ResolvedJavaField foreignTypeEntryField : foreignTypeEntryFields()) {
+            accessImpl.registerFieldValueTransformer(foreignTypeEntryField, new JVMCIFieldValueTransformerWithAvailability() {
+
+                @Override
+                public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                    return originalValue;
+                }
+
+                @Override
+                public boolean isAvailable() {
+                    return BuildPhaseProvider.isAnalysisFinished();
+                }
+            });
         }
     }
 

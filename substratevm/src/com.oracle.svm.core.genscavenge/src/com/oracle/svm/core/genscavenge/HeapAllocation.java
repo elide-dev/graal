@@ -24,8 +24,7 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
-import static com.oracle.svm.core.genscavenge.HeapChunk.CHUNK_HEADER_TOP_IDENTITY;
+import static com.oracle.svm.core.genscavenge.HeapChunk.chunkHeaderTopIdentity;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.nodes.extended.MembarNode.FenceKind;
 
@@ -37,6 +36,8 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.thread.JavaSpinLockUtils;
@@ -214,7 +215,7 @@ abstract class HeapAllocation {
     @Uninterruptible(reason = "Returns uninitialized memory, modifies alloc chunk.", callerMustBe = true)
     private static Pointer allocateParallel(AlignedHeader chunk, UnsignedWord minSize, UnsignedWord requestedSize, WordPointer actualSize) {
         do {
-            Pointer top = (Pointer) chunk.getTopOffset(CHUNK_HEADER_TOP_IDENTITY);
+            Pointer top = (Pointer) chunk.getTopOffset(chunkHeaderTopIdentity());
 
             UnsignedWord available = chunk.getEndOffset().subtract(top);
             UnsignedWord wantToAllocate = UnsignedUtils.min(available, requestedSize);
@@ -225,7 +226,7 @@ abstract class HeapAllocation {
             UnsignedWord newTop = top.add(wantToAllocate);
             ObjectLayout ol = ObjectLayout.singleton();
             assert ol.isAligned(top) && ol.isAligned(newTop);
-            if (((Pointer) chunk).logicCompareAndSwapWord(HeapChunk.Header.offsetOfTopOffset(), top, newTop, CHUNK_HEADER_TOP_IDENTITY)) {
+            if (((Pointer) chunk).logicCompareAndSwapWord(Header.offsetOfTopOffset(), top, newTop, chunkHeaderTopIdentity())) {
                 actualSize.write(wantToAllocate);
                 return HeapChunk.asPointer(chunk).add(top);
             }

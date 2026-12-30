@@ -26,6 +26,14 @@ package com.oracle.svm.core.jdk;
 
 import java.util.function.BooleanSupplier;
 
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+
 import jdk.graal.compiler.hotspot.JVMCIVersionCheck;
 import jdk.graal.compiler.serviceprovider.GraalServices;
 
@@ -35,7 +43,19 @@ public final class OracleJDK implements BooleanSupplier {
         return isOracleJDK();
     }
 
+    /**
+     * An isolated guest may use a different VM vendor while running the builder JDK's class
+     * library. Select substitutions for that library using the builder's distribution check.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
+    public record Target(boolean oracleJDK) {
+    }
+
     static boolean isOracleJDK() {
+        if (ImageSingletons.contains(Target.class)) {
+            return ImageSingletons.lookup(Target.class).oracleJDK();
+        }
         return JVMCIVersionCheck.isOracleJDK(GraalServices.getSavedProperties());
     }
 }

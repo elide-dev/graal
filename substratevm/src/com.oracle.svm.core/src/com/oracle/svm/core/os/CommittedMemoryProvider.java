@@ -34,15 +34,14 @@ import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.guest.staging.IsolateArguments;
 import com.oracle.svm.shared.Uninterruptible;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.meta.GuestFold;
 
 /**
  * A provider of ranges of committed memory, which is virtual memory that is backed by physical
  * memory or swap space.
  */
 public interface CommittedMemoryProvider {
-    @Fold
+    @GuestFold
     static CommittedMemoryProvider get() {
         return ImageSingletons.lookup(CommittedMemoryProvider.class);
     }

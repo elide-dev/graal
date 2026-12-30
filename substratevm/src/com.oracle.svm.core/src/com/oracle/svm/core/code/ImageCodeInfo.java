@@ -40,7 +40,6 @@ import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
-import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
 import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
@@ -85,12 +84,21 @@ public class ImageCodeInfo {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     protected ImageCodeInfo() {
-        NonmovableObjectArray<Object> objfields = NonmovableArrays.createObjectArray(Object[].class, CodeInfoImpl.OBJFIELDS_COUNT, NmtCategory.Code);
-        NonmovableArrays.setObject(objfields, CodeInfoImpl.NAME_OBJFIELD, CODE_INFO_NAME);
+        objectFields = new Object[CodeInfoImpl.OBJFIELDS_COUNT];
+        objectFields[CodeInfoImpl.NAME_OBJFIELD] = CODE_INFO_NAME;
         // The image code info is never invalidated, so we consider it as always tethered.
-        NonmovableArrays.setObject(objfields, CodeInfoImpl.TETHER_OBJFIELD, new CodeInfoTether(true));
-        // no InstalledCode for image code
-        objectFields = NonmovableArrays.getHostedArray(objfields);
+        objectFields[CodeInfoImpl.TETHER_OBJFIELD] = new CodeInfoTether(true);
+    }
+
+    /** Initialize the image code location in the VM that owns the runtime metadata. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setCodeLocation(CodePointer start, long size) {
+        codeStart = start;
+        codeSize = Word.unsigned(size);
+        dataOffset = codeSize;
+        dataSize = Word.zero();
+        codeAndDataMemorySize = codeSize;
+        relativeIPOffset = Word.zero();
     }
 
     @Uninterruptible(reason = "Executes during isolate creation.")

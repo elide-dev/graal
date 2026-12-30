@@ -37,6 +37,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.heap.AbstractPinnedObjectSupport;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
@@ -87,7 +88,7 @@ public final class PinnedObjectSupportImpl extends AbstractPinnedObjectSupport {
         if (!ObjectHeaderImpl.isAlignedObject(object)) {
             return;
         }
-        AlignedHeapChunk.AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(object);
+        AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(object);
         if (chunk.getAllPinned()) {
             return;
         }

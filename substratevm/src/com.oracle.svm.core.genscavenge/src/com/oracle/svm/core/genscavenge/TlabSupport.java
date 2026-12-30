@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.genscavenge.ThreadLocalAllocation.Descriptor;
 import static com.oracle.svm.core.genscavenge.ThreadLocalAllocation.allocatedAlignedBytes;
 import static com.oracle.svm.core.genscavenge.ThreadLocalAllocation.getTlab;
 import static com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets.TLAB_END_IDENTITY;
@@ -43,6 +42,8 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.TlabDescriptor;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.guest.staging.log.Log;
@@ -156,7 +157,7 @@ public class TlabSupport {
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+25/src/hotspot/share/gc/shared/memAllocator.cpp#L257-L329")
     @Uninterruptible(reason = "Holds uninitialized memory.")
     static Pointer allocateRawMemoryInTlabSlow(UnsignedWord size) {
-        ThreadLocalAllocation.Descriptor tlab = getTlab();
+        TlabDescriptor tlab = getTlab();
         assert availableTlabMemory(tlab).belowThan(size);
 
         /*
@@ -225,7 +226,7 @@ public class TlabSupport {
     @Uninterruptible(reason = "Accesses TLAB")
     private static void retireTlab(IsolateThread thread, boolean updateStats) {
         /* Track total size of Java objects that were allocated in TLABs. */
-        ThreadLocalAllocation.Descriptor tlab = getTlab(thread);
+        TlabDescriptor tlab = getTlab(thread);
         if (tlab.getAllocationEnd(TLAB_END_IDENTITY).isNonNull()) {
             UnsignedWord usedBytes = getUsedTlabSize(tlab);
             allocatedAlignedBytes.set(thread, allocatedAlignedBytes.get(thread).add(usedBytes));
@@ -245,7 +246,7 @@ public class TlabSupport {
     }
 
     @Uninterruptible(reason = "Accesses TLAB")
-    private static UnsignedWord getUsedTlabSize(Descriptor tlab) {
+    private static UnsignedWord getUsedTlabSize(TlabDescriptor tlab) {
         UnsignedWord start = tlab.getAlignedAllocationStart(TLAB_START_IDENTITY);
         UnsignedWord top = tlab.getAllocationTop(TLAB_TOP_IDENTITY);
 
@@ -255,7 +256,7 @@ public class TlabSupport {
 
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-23-ga/src/hotspot/share/gc/shared/threadLocalAllocBuffer.cpp#L197-L206")
     @Uninterruptible(reason = "Accesses TLAB")
-    private static void initialize(ThreadLocalAllocation.Descriptor tlab, Pointer start, Pointer top, Pointer end) {
+    private static void initialize(TlabDescriptor tlab, Pointer start, Pointer top, Pointer end) {
         VMError.guarantee(top.belowOrEqual(end), "top greater end during initialization");
 
         tlab.setAlignedAllocationStart(start, TLAB_START_IDENTITY);
@@ -267,7 +268,7 @@ public class TlabSupport {
 
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-23-ga/src/hotspot/share/gc/shared/threadLocalAllocBuffer.hpp#L90")
     @Uninterruptible(reason = "Accesses TLAB")
-    private static boolean checkInvariants(Descriptor tlab) {
+    private static boolean checkInvariants(TlabDescriptor tlab) {
         return tlab.getAllocationTop(TLAB_TOP_IDENTITY).aboveOrEqual(tlab.getAlignedAllocationStart(TLAB_START_IDENTITY)) &&
                         tlab.getAllocationTop(TLAB_TOP_IDENTITY).belowOrEqual(tlab.getAllocationEnd(TLAB_END_IDENTITY));
     }
@@ -311,13 +312,13 @@ public class TlabSupport {
         boolean updateStats = VMOperation.isGCInProgress();
         retireTlab(thread, updateStats);
 
-        Descriptor tlab = getTlab(thread);
-        UnalignedHeapChunk.UnalignedHeader unalignedChunk = tlab.getUnalignedChunk();
+        TlabDescriptor tlab = getTlab(thread);
+        UnalignedHeader unalignedChunk = tlab.getUnalignedChunk();
         tlab.setUnalignedChunk(Word.nullPointer());
 
         Space eden = HeapImpl.getHeapImpl().getYoungGeneration().getEden();
         while (unalignedChunk.isNonNull()) {
-            UnalignedHeapChunk.UnalignedHeader next = HeapChunk.getNext(unalignedChunk);
+            UnalignedHeader next = HeapChunk.getNext(unalignedChunk);
             HeapChunk.setNext(unalignedChunk, Word.nullPointer());
             eden.appendUnalignedHeapChunk(unalignedChunk);
             unalignedChunk = next;
@@ -325,7 +326,7 @@ public class TlabSupport {
     }
 
     @Uninterruptible(reason = "Accesses TLAB")
-    private static UnsignedWord availableTlabMemory(Descriptor tlab) {
+    private static UnsignedWord availableTlabMemory(TlabDescriptor tlab) {
         Pointer top = tlab.getAllocationTop(TLAB_TOP_IDENTITY);
         Pointer end = tlab.getAllocationEnd(TLAB_END_IDENTITY);
         assert top.belowOrEqual(end);
@@ -339,7 +340,7 @@ public class TlabSupport {
     /**
      * If the minimum object size is greater than {@link ObjectLayout#getAlignment()}, we can end up
      * with a shard at the end of the buffer that's smaller than the smallest object (see
-     * {@link com.oracle.svm.core.heap.FillerObject}). We can't allow that because the buffer must
+     * {@link com.oracle.svm.guest.staging.core.heap.FillerObject}). We can't allow that because the buffer must
      * look like it's full of objects when we retire it, so we make sure we always have enough space
      * for a filler object.
      */
@@ -354,7 +355,7 @@ public class TlabSupport {
 
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-23-ga/src/hotspot/share/gc/shared/threadLocalAllocBuffer.cpp#L119-L124")
     @Uninterruptible(reason = "Accesses TLAB")
-    private static void insertFiller(ThreadLocalAllocation.Descriptor tlab) {
+    private static void insertFiller(TlabDescriptor tlab) {
         assert tlab.getAllocationTop(TLAB_TOP_IDENTITY).isNonNull() : "Must not be retired";
         assert tlab.getAllocationEnd(TLAB_END_IDENTITY).isNonNull() : "Must not be retired";
 
@@ -440,7 +441,7 @@ public class TlabSupport {
     }
 
     @Uninterruptible(reason = "Accesses TLAB")
-    private static boolean shouldRetainTlab(Descriptor tlab) {
+    private static boolean shouldRetainTlab(TlabDescriptor tlab) {
         return availableTlabMemory(tlab).aboveThan(refillWasteLimit.get());
     }
 
@@ -494,10 +495,10 @@ public class TlabSupport {
     }
 
     static void logTlabChunks(Log log, IsolateThread thread, String shortSpaceName) {
-        ThreadLocalAllocation.Descriptor tlab = getTlabUnsafe(thread);
+        TlabDescriptor tlab = getTlabUnsafe(thread);
 
         // Aligned chunks are handled in EdenAllocation.
-        UnalignedHeapChunk.UnalignedHeader uChunk = tlab.getUnalignedChunk();
+        UnalignedHeader uChunk = tlab.getUnalignedChunk();
         HeapChunkLogging.logChunks(log, uChunk, shortSpaceName, false);
     }
 
@@ -511,7 +512,7 @@ public class TlabSupport {
     }
 
     static boolean printTlabInfo(Log log, Pointer ptr, IsolateThread thread) {
-        ThreadLocalAllocation.Descriptor tlab = getTlabUnsafe(thread);
+        TlabDescriptor tlab = getTlabUnsafe(thread);
         Pointer start = tlab.getAlignedAllocationStart(SubstrateAllocationSnippets.TLAB_START_IDENTITY);
         Pointer end = tlab.getAllocationEnd(SubstrateAllocationSnippets.TLAB_END_IDENTITY);
         if (start.belowOrEqual(ptr) && ptr.belowOrEqual(end)) {
@@ -522,7 +523,7 @@ public class TlabSupport {
             return true;
         }
 
-        UnalignedHeapChunk.UnalignedHeader uChunk = tlab.getUnalignedChunk();
+        UnalignedHeader uChunk = tlab.getUnalignedChunk();
         while (uChunk.isNonNull()) {
             if (HeapChunk.asPointer(uChunk).belowOrEqual(ptr) && ptr.belowThan(HeapChunk.getEndPointer(uChunk))) {
                 boolean unusablePart = ptr.aboveOrEqual(HeapChunk.getTopPointer(uChunk));
@@ -542,7 +543,7 @@ public class TlabSupport {
     }
 
     @Uninterruptible(reason = "This whole method is unsafe, so it is only uninterruptible to satisfy the checks.")
-    private static Descriptor getTlabUnsafe(IsolateThread thread) {
+    private static TlabDescriptor getTlabUnsafe(IsolateThread thread) {
         assert SubstrateDiagnostics.isFatalErrorHandlingThread() : "can cause crashes, so it may only be used while printing diagnostics";
         return ThreadLocalAllocation.getTlab(thread);
     }

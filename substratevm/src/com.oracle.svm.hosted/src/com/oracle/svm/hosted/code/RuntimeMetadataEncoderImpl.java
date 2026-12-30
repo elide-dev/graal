@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.hosted.code;
 
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.hosted.DeleteGuestValue;
 import static com.oracle.svm.core.code.RuntimeMetadataDecoderImpl.FIRST_ERROR_INDEX;
 import static com.oracle.svm.core.code.RuntimeMetadataDecoderImpl.NULL_OBJECT;
 import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.ALL_FLAGS_MASK;
@@ -51,14 +49,10 @@ import static com.oracle.svm.hosted.code.ReflectionRuntimeMetadata.ReflectParame
 
 import java.lang.annotation.Inherited;
 import java.lang.reflect.AccessibleObject;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
-import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -79,6 +73,7 @@ import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapScanner;
 import com.oracle.graal.pointsto.infrastructure.WrappedElement;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -88,17 +83,20 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.graal.pointsto.util.AnalysisError;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.code.RuntimeMetadataDecoderImpl;
 import com.oracle.svm.core.code.RuntimeMetadataEncoding;
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
-import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.jvmci.shared.meta.SharedField;
-import com.oracle.svm.guest.staging.reflect.target.EncodedRuntimeMetadataSupplier;
 import com.oracle.svm.core.util.ByteArrayReader;
+import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.reflect.target.EncodedRuntimeMetadataSupplier;
+import com.oracle.svm.hosted.DeleteGuestValue;
+import com.oracle.svm.hosted.DynamicAccessSupport;
 import com.oracle.svm.hosted.image.NativeImageCodeCache.ReflectionMetadataEncoderFactory;
 import com.oracle.svm.hosted.image.NativeImageCodeCache.RuntimeMetadataEncoder;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerSingletonLoader;
@@ -109,12 +107,13 @@ import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.hosted.reflect.GuestClassQueries.GuestLinkageError;
 import com.oracle.svm.hosted.reflect.ReflectionDataBuilder;
-import com.oracle.svm.hosted.reflect.ReflectionHostedSupport;
 import com.oracle.svm.hosted.snapshot.util.SnapshotPrimitiveList.Bool;
 import com.oracle.svm.hosted.snapshot.util.SnapshotPrimitiveList.Int;
 import com.oracle.svm.hosted.substitute.DeletedElementException;
 import com.oracle.svm.hosted.substitute.SubstitutionReflectivityFilter;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.ImageSingletonLoader;
 import com.oracle.svm.shared.singletons.ImageSingletonWriter;
@@ -122,14 +121,13 @@ import com.oracle.svm.shared.singletons.LayeredPersistFlags;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
@@ -137,8 +135,11 @@ import jdk.graal.compiler.annotation.TypeAnnotationValue;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.core.common.util.TypeConversion;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.internal.reflect.Reflection;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaRecordComponent;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.annotation.Annotated;
@@ -178,6 +179,8 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         }
     }
 
+    private final GuestAccess guest = GuestAccess.get();
+    private final AnalysisUniverse analysisUniverse;
     private final SnippetReflectionProvider snippetReflection;
     private final CodeInfoEncoder.Encoders encoders;
     private final HostedMetaAccess metaAccess;
@@ -186,7 +189,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     private ReflectionDataBuilder dataBuilder;
     private final SymbolEncoder symbolEncoder = SymbolEncoder.singleton();
     private final LayeredRuntimeMetadataSingleton layeredRuntimeMetadataSingleton;
-    private TreeSet<HostedType> sortedTypes = new TreeSet<>(Comparator.comparingLong(t -> t.getHub().getTypeID()));
+    private TreeSet<HostedType> sortedTypes = new TreeSet<>(Comparator.comparingInt(HostedType::getTypeID));
     private Map<HostedType, ClassMetadata> classData = new HashMap<>();
     private Map<HostedType, Map<Object, FieldMetadata>> fieldData = new HashMap<>();
     private Map<HostedType, Map<Object, MethodMetadata>> methodData = new HashMap<>();
@@ -204,7 +207,8 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         this.snippetReflection = snippetReflection;
         this.encoders = encoders;
         this.metaAccess = metaAccess;
-        this.heapScanner = ((AnalysisMetaAccess) metaAccess.getWrapped()).getUniverse().getHeapScanner();
+        this.analysisUniverse = ((AnalysisMetaAccess) metaAccess.getWrapped()).getUniverse();
+        this.heapScanner = analysisUniverse.getHeapScanner();
         this.accessors = new ReflectionDataAccessors();
         this.dataBuilder = (ReflectionDataBuilder) ImageSingletons.lookup(RuntimeReflectionSupport.class);
 
@@ -216,7 +220,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
 
     private void addType(HostedType type) {
         if (type.getWrapped().isReachable() && sortedTypes.add(type)) {
-            encoders.classes.addObject(type.getJavaClass());
+            encoders.addClass(type);
         }
     }
 
@@ -239,9 +243,12 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private FieldMetadata[] getFields(HostedType declaringType) {
-        Field[] jdkFields = accessors.getDeclaredFields(declaringType.getJavaClass());
-        Map<Object, FieldMetadata> fieldMetadata = fieldData.getOrDefault(declaringType, Collections.emptyMap());
-        return sortElements(jdkFields, fieldMetadata).toArray(new FieldMetadata[0]);
+        Map<Object, FieldMetadata> metadata = fieldData.getOrDefault(declaringType, Collections.emptyMap());
+        if (metadata.isEmpty()) {
+            return new FieldMetadata[0];
+        }
+        ResolvedJavaField[] members = accessors.getDeclaredFields(declaringType);
+        return sortElements(members, metadata).toArray(new FieldMetadata[0]);
     }
 
     /* Reflection keys preserve declaration order, while analysis methods identify substituted executables across layers. */
@@ -255,9 +262,12 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private MethodMetadata[] getMethods(HostedType declaringType) {
-        Method[] jdkMethods = accessors.getDeclaredMethods(declaringType.getJavaClass());
-        Map<Object, MethodMetadata> methodMetadata = methodData.getOrDefault(declaringType, Collections.emptyMap());
-        return sortElements(jdkMethods, methodMetadata).toArray(new MethodMetadata[0]);
+        Map<Object, MethodMetadata> metadata = methodData.getOrDefault(declaringType, Collections.emptyMap());
+        if (metadata.isEmpty()) {
+            return new MethodMetadata[0];
+        }
+        ResolvedJavaMethod[] members = accessors.getDeclaredMethods(declaringType);
+        return sortElements(members, metadata).toArray(new MethodMetadata[0]);
     }
 
     private void registerConstructor(HostedType declaringType, Object constructor, AnalysisMethod analysisMethod, ConstructorMetadata metadata) {
@@ -270,9 +280,12 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private ConstructorMetadata[] getConstructors(HostedType declaringType) {
-        Constructor<?>[] jdkConstructors = accessors.getDeclaredConstructors(declaringType.getJavaClass());
-        Map<Object, ConstructorMetadata> constructorMetadata = constructorData.getOrDefault(declaringType, Collections.emptyMap());
-        return sortElements(jdkConstructors, constructorMetadata).toArray(new ConstructorMetadata[0]);
+        Map<Object, ConstructorMetadata> metadata = constructorData.getOrDefault(declaringType, Collections.emptyMap());
+        if (metadata.isEmpty()) {
+            return new ConstructorMetadata[0];
+        }
+        ResolvedJavaMethod[] members = accessors.getDeclaredConstructors(declaringType);
+        return sortElements(members, metadata).toArray(new ConstructorMetadata[0]);
     }
 
     /* Sort elements in the same order as the JCK */
@@ -282,7 +295,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         for (T element : jdkElements) {
             if (metadata.containsKey(element)) {
                 M elementMetadata = metadata.remove(element);
-                if (element instanceof Method && ((Method) element).isBridge()) {
+                if (element instanceof ResolvedJavaMethod method && method.isBridge()) {
                     trailingElements.add(elementMetadata);
                 } else {
                     orderedElements.add(elementMetadata);
@@ -298,21 +311,21 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     @Override
     public void addClassMetadata(HostedType type, ResolvedJavaType[] innerClasses) {
         AnalysisType analysisType = type.getWrapped();
-        Class<?> javaClass = type.getHub().getHostedJavaClass();
+        JavaConstant javaClass = JVMCIReflectionUtil.asReflectionConstant(guest, type);
         Object enclosingMethodInfo = getEnclosingMethodInfo(javaClass, type);
-        RecordComponentMetadata[] recordComponents = getRecordComponents(type, javaClass);
+        RecordComponentMetadata[] recordComponents = getRecordComponents(type);
         int enabledQueries = dataBuilder.getEnabledReflectionQueries(analysisType);
         ResolvedJavaType[] permittedSubclasses = getPermittedSubclasses(type, enabledQueries);
         ResolvedJavaType[] nestMembers = getNestMembers(type, enabledQueries);
-        Object[] signers = getSigners(javaClass, enabledQueries);
-        int classAccessFlags = Reflection.getClassAccessFlags(javaClass) & CLASS_ACCESS_FLAGS_MASK;
+        JavaConstant[] signerConstants = getSigners(javaClass, enabledQueries);
+        int classAccessFlags = guest.invokeStatic(accessors.getClassAccessFlags, javaClass).asInt() & CLASS_ACCESS_FLAGS_MASK;
         VMError.guarantee((classAccessFlags & enabledQueries) == 0);
         int flags = classAccessFlags | enabledQueries;
-        RuntimeDynamicAccessMetadata dynamicAccess = dataBuilder.getTypeMetadata(javaClass);
-        RuntimeDynamicAccessMetadata unsafeAllocation = dataBuilder.getUnsafeAllocationMetadata(javaClass);
+        RuntimeDynamicAccessMetadata dynamicAccess = dataBuilder.getTypeMetadata(analysisType);
+        RuntimeDynamicAccessMetadata unsafeAllocation = dataBuilder.getUnsafeAllocationMetadata(analysisType);
 
         /* Register string and class values in annotations */
-        encoders.classes.addObject(javaClass);
+        encoders.addClass(type);
         if (enclosingMethodInfo instanceof Throwable) {
             registerError((Throwable) enclosingMethodInfo);
         } else {
@@ -321,22 +334,14 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         HostedType[] innerTypes = registerClassValues(innerClasses);
         HostedType[] permittedSubtypes = (permittedSubclasses != null) ? registerClassValues(permittedSubclasses) : null;
         HostedType[] nestMemberTypes = (nestMembers != null) ? registerClassValues(nestMembers) : null;
-        JavaConstant[] signerConstants = null;
-        if (signers != null) {
-            signerConstants = new JavaConstant[signers.length];
-            for (int i = 0; i < signers.length; ++i) {
-                signerConstants[i] = snippetReflection.forObject(signers[i]);
-                addConstantObject(signerConstants[i]);
-            }
-        }
         if (dynamicAccess != null) {
-            for (Class<?> conditionType : dynamicAccess.getTypesForEncoding()) {
-                encoders.classes.addObject(conditionType);
+            for (ResolvedJavaType conditionType : DynamicAccessSupport.getTypesForEncoding(dynamicAccess)) {
+                encoders.addClass(conditionType);
             }
         }
         if (unsafeAllocation != null) {
-            for (Class<?> conditionType : unsafeAllocation.getTypesForEncoding()) {
-                encoders.classes.addObject(conditionType);
+            for (ResolvedJavaType conditionType : DynamicAccessSupport.getTypesForEncoding(unsafeAllocation)) {
+                encoders.addClass(conditionType);
             }
         }
         AnnotationValue[] annotations = registerAnnotationValues(analysisType);
@@ -351,27 +356,35 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         encoders.objectConstants.addObject(heapScanner.markReachable(constant, RUNTIME_METADATA_CONSTANT));
     }
 
-    private void registerError(Throwable error) {
-        addConstantObject(snippetReflection.forObject(error));
+    private JavaConstant errorConstant(Throwable error) {
+        if (error instanceof GuestLinkageError guestError) {
+            return analysisUniverse.lookup(guestError.getException());
+        } else if (error instanceof InvocationException guestError) {
+            return analysisUniverse.lookup(guestError.getExceptionObject());
+        }
+        return snippetReflection.forObject(error);
     }
 
-    private static final Method getEnclosingMethod0 = ReflectionUtil.lookupMethod(Class.class, "getEnclosingMethod0");
+    private void registerError(Throwable error) {
+        addConstantObject(errorConstant(error));
+    }
 
-    private Object getEnclosingMethodInfo(Class<?> clazz, ResolvedJavaType type) {
+    private Object getEnclosingMethodInfo(JavaConstant clazz, ResolvedJavaType type) {
         try {
-            Object[] enclosingMethod = (Object[]) getEnclosingMethod0.invoke(clazz);
-            if (enclosingMethod == null || enclosingMethod[1] == null) {
-                return enclosingMethod;
+            JavaConstant enclosing = guest.invoke(accessors.getEnclosingMethod, clazz);
+            if (enclosing.isNull()) {
+                return null;
             }
-            enclosingMethod[1] = symbolEncoder.encodeMethod((String) enclosingMethod[1], type);
-            return enclosingMethod;
-        } catch (InvocationTargetException e) {
-            if (e.getCause() instanceof LinkageError) {
-                return e.getCause(); /* It's rethrown at run time. */
+            var reflection = guest.getProviders().getConstantReflection();
+            ResolvedJavaType owner = reflection.asJavaType(reflection.readArrayElement(enclosing, 0));
+            String name = guest.asHostString(reflection.readArrayElement(enclosing, 1));
+            String signature = guest.asHostString(reflection.readArrayElement(enclosing, 2));
+            return new Object[]{owner, name == null ? null : symbolEncoder.encodeMethod(name, type), signature};
+        } catch (InvocationException e) {
+            if (guest.lookupType(LinkageError.class).isInstance(e.getExceptionObject())) {
+                return e; /* Preserve the guest exception for rethrow at run time. */
             }
-            throw VMError.shouldNotReachHere(e);
-        } catch (IllegalAccessException e) {
-            throw VMError.shouldNotReachHere(e);
+            throw e;
         }
     }
 
@@ -379,7 +392,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         if (enclosingMethodInfo == null) {
             return;
         }
-        encoders.classes.addObject((Class<?>) enclosingMethodInfo[0]);
+        encoders.addClass((ResolvedJavaType) enclosingMethodInfo[0]);
         encoders.memberNames.addObject((String) enclosingMethodInfo[1]);
         encoders.otherStrings.addObject((String) enclosingMethodInfo[2]);
     }
@@ -403,11 +416,15 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         return filterDeletedTypes(GuestAccess.get().getNestMembers(type));
     }
 
-    private static Object[] getSigners(Class<?> clazz, int enabledQueries) {
+    private JavaConstant[] getSigners(JavaConstant clazz, int enabledQueries) {
         if ((enabledQueries & ALL_SIGNERS_FLAG) == 0) {
             return null;
         }
-        return clazz.getSigners();
+        JavaConstant signers = guest.invoke(accessors.getSigners, clazz);
+        if (signers.isNull()) {
+            return null;
+        }
+        return guest.asGuestArrayElements(signers, guest.lookupType(Object.class)).map(analysisUniverse::lookup).peek(this::addConstantObject).toArray(JavaConstant[]::new);
     }
 
     private static ResolvedJavaType[] filterDeletedTypes(ResolvedJavaType[] types) {
@@ -429,21 +446,21 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     @Override
-    public void addReflectionFieldMetadata(HostedField hostedField, ConditionalRuntimeValue<Field> conditionalReflectField) {
-        Field reflectField = conditionalReflectField.getValueUnconditionally();
+    public void addReflectionFieldMetadata(HostedField hostedField, ConditionalRuntimeValue<ResolvedJavaField> conditionalReflectField) {
+        ResolvedJavaField reflectField = conditionalReflectField.getValueUnconditionally();
         HostedType declaringType = hostedField.getDeclaringClass();
         String name = hostedField.getName();
         HostedType type = hostedField.getType();
         /* Reflect method because substitution of Object.hashCode() is private */
         int modifiers = reflectField.getModifiers();
-        boolean trustedFinal = isTrustedFinal(reflectField);
+        boolean trustedFinal = guest.invoke(accessors.isTrustedFinal, guest.asFieldConstant(reflectField)).asBoolean();
         AnalysisField analysisField = hostedField.getWrapped();
         /*
          * The generic signature must describe the original declaration, because that is the
          * declaring class reported at run time.
          */
-        Field signatureField = ReflectionDataBuilder.getGenericSignatureDeclaration(analysisField);
-        String signature = getSignature(signatureField != null ? signatureField : reflectField);
+        ResolvedJavaField signatureField = ReflectionDataBuilder.getGenericSignatureDeclaration(analysisField);
+        String signature = JVMCIReflectionUtil.getGenericSignature(signatureField != null ? signatureField : reflectField);
         int offset = hostedField.wrapped.isUnsafeAccessed() ? hostedField.getOffset() : SharedField.LOC_UNINITIALIZED;
         DeleteGuestValue deleteAnnotation = DeleteGuestValue.get(hostedField);
         String deletedReason = (deleteAnnotation != null) ? deleteAnnotation.value() : null;
@@ -451,7 +468,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         /* Fill encoders with the necessary values. */
         registerMemberConditionTypes(dynamicAccessMetadata);
         encoders.memberNames.addObject(name);
-        encoders.classes.addObject(type.getJavaClass());
+        encoders.addClass(type);
         encoders.otherStrings.addObject(signature);
         encoders.otherStrings.addObject(deletedReason);
         /* Register string and class values in annotations */
@@ -465,30 +482,30 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     @Override
-    public void addReflectionExecutableMetadata(HostedMethod hostedMethod, ConditionalRuntimeValue<Executable> conditionalMethod, JavaConstant accessor) {
+    public void addReflectionExecutableMetadata(HostedMethod hostedMethod, ConditionalRuntimeValue<ResolvedJavaMethod> conditionalMethod, JavaConstant accessor) {
         boolean isMethod = !hostedMethod.isConstructor();
         HostedType declaringType = hostedMethod.getDeclaringClass();
         String name = isMethod ? hostedMethod.getReflectionName() : null;
         HostedType[] parameterTypes = getParameterTypes(hostedMethod);
         /* Reflect method because substitution of Object.hashCode() is private */
-        Executable reflectMethod = conditionalMethod.getValueUnconditionally();
+        ResolvedJavaMethod reflectMethod = conditionalMethod.getValueUnconditionally();
         RuntimeDynamicAccessMetadata dynamicAccessMetadata = conditionalMethod.getDynamicAccessMetadata();
         int modifiers = reflectMethod.getModifiers();
         HostedType returnType = hostedMethod.getSignature().getReturnType();
         HostedType[] exceptionTypes = getExceptionTypes(reflectMethod);
-        String signature = getSignature(reflectMethod);
+        String signature = JVMCIReflectionUtil.getGenericSignature(reflectMethod);
 
         /* Fill encoders with the necessary values. */
         registerMemberConditionTypes(dynamicAccessMetadata);
         if (isMethod) {
             encoders.memberNames.addObject(name);
-            encoders.classes.addObject(returnType.getJavaClass());
+            encoders.addClass(returnType);
         }
         for (HostedType parameterType : parameterTypes) {
-            encoders.classes.addObject(parameterType.getJavaClass());
+            encoders.addClass(parameterType);
         }
         for (HostedType exceptionType : exceptionTypes) {
-            encoders.classes.addObject(exceptionType.getJavaClass());
+            encoders.addClass(exceptionType);
         }
         encoders.otherStrings.addObject(signature);
         /* Register string and class values in annotations */
@@ -500,7 +517,6 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         Object reflectParameters = registerReflectParameters(reflectMethod);
         JavaConstant accessorConstant = null;
         if (accessor.isNonNull()) {
-            AnalysisUniverse analysisUniverse = ((AnalysisMetaAccess) metaAccess.getWrapped()).getUniverse();
             accessorConstant = analysisUniverse.lookup(accessor);
             addConstantObject(accessorConstant);
         }
@@ -516,20 +532,10 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         }
     }
 
-    private static final Method isFieldTrustedFinal = ReflectionUtil.lookupMethod(true, Field.class, "isTrustedFinal");
-
-    private static boolean isTrustedFinal(Field field) {
-        try {
-            return (boolean) isFieldTrustedFinal.invoke(field);
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
-    }
-
     @Override
-    public void addHeapAccessibleObjectMetadata(WrappedElement hostedObject, AccessibleObject object, boolean registered) {
-        boolean isExecutable = object instanceof Executable;
-        boolean isMethod = object instanceof Method;
+    public void addHeapAccessibleObjectMetadata(WrappedElement hostedObject, Annotated object, boolean registered) {
+        boolean isExecutable = object instanceof ResolvedJavaMethod;
+        boolean isMethod = isExecutable && !((ResolvedJavaMethod) object).isConstructor();
 
         /* Register string and class values in annotations */
         Annotated analysisObject = hostedObject.getWrapped();
@@ -537,9 +543,10 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         AnnotationValue[][] parameterAnnotations = isExecutable ? registerParameterAnnotationValues((AnalysisMethod) analysisObject) : null;
         TypeAnnotationValue[] typeAnnotations = registerTypeAnnotationValues(analysisObject);
         Object annotationDefault = isMethod ? registerAnnotationDefaultValues((AnalysisMethod) analysisObject) : null;
-        Object reflectParameters = isExecutable ? registerReflectParameters((Executable) object) : null;
-        AccessibleObject holder = RuntimeMetadataEncoder.getHolder(object);
-        JavaConstant heapObjectConstant = snippetReflection.forObject(holder);
+        Object reflectParameters = isExecutable ? registerReflectParameters((ResolvedJavaMethod) object) : null;
+        JavaConstant mirror = JVMCIReflectionUtil.asReflectionConstant(guest, object);
+        JavaConstant root = guest.invoke(accessors.getRoot, mirror);
+        JavaConstant heapObjectConstant = analysisUniverse.lookup(root.isNull() ? mirror : root);
         addConstantObject(heapObjectConstant);
 
         AccessibleObjectMetadata metadata;
@@ -547,25 +554,24 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         RuntimeDynamicAccessMetadata alwaysSatisfied = RuntimeDynamicAccessMetadata.unmodifiableEmptyMetadata();
         if (isMethod) {
             metadata = new MethodMetadata(alwaysSatisfied, registered, heapObjectConstant, annotations, parameterAnnotations, annotationDefault, typeAnnotations, reflectParameters);
-            registerMethod(metaAccess.lookupJavaType(((Method) object).getDeclaringClass()), holder, (AnalysisMethod) analysisObject, (MethodMetadata) metadata);
+            registerMethod(((HostedMethod) hostedObject).getDeclaringClass(), object, (AnalysisMethod) analysisObject, (MethodMetadata) metadata);
         } else if (isExecutable) {
             metadata = new ConstructorMetadata(alwaysSatisfied, registered, heapObjectConstant, annotations, parameterAnnotations, typeAnnotations, reflectParameters);
-            registerConstructor(metaAccess.lookupJavaType(((Constructor<?>) object).getDeclaringClass()), holder, (AnalysisMethod) analysisObject, (ConstructorMetadata) metadata);
+            registerConstructor(((HostedMethod) hostedObject).getDeclaringClass(), object, (AnalysisMethod) analysisObject, (ConstructorMetadata) metadata);
         } else {
             metadata = new FieldMetadata(alwaysSatisfied, registered, heapObjectConstant, annotations, typeAnnotations);
-            registerField(metaAccess.lookupJavaType(((Field) object).getDeclaringClass()), holder, (FieldMetadata) metadata);
+            registerField(((HostedField) hostedObject).getDeclaringClass(), object, (FieldMetadata) metadata);
         }
         heapData.add(metadata);
     }
 
     private HostedType[] registerClassValues(ResolvedJavaType[] types) {
         Set<HostedType> includedTypes = new HashSet<>(); // noEconomicSet(temp)
-        AnalysisUniverse analysisUniverse = ((AnalysisMetaAccess) metaAccess.getWrapped()).getUniverse();
         for (ResolvedJavaType type : types) {
             AnalysisType analysisType = analysisUniverse.optionalLookup(type);
             HostedType hostedType = analysisType == null ? null : metaAccess.getUniverse().optionalLookup(analysisType);
             if (hostedType != null && hostedType.getWrapped().isReachable()) {
-                encoders.classes.addObject(hostedType.getJavaClass());
+                encoders.addClass(hostedType);
                 includedTypes.add(hostedType);
             }
         }
@@ -610,7 +616,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         AnnotationMetadataEncoder.registerAnnotationMember(annotationValue, encoders);
     }
 
-    private Object registerReflectParameters(Executable executable) {
+    private Object registerReflectParameters(ResolvedJavaMethod executable) {
         Object reflectParameters = getReflectParameters(executable);
         if (reflectParameters != null) {
             if (reflectParameters instanceof Throwable paramError) {
@@ -628,7 +634,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     public void addHidingFieldMetadata(AnalysisField analysisField, HostedType declaringType, String name, HostedType type, int modifiers) {
         /* Fill encoders with the necessary values. */
         encoders.memberNames.addObject(name);
-        encoders.classes.addObject(type.getJavaClass());
+        encoders.addClass(type);
 
         addType(declaringType);
         registerField(declaringType, analysisField, new FieldMetadata(RuntimeDynamicAccessMetadata.alwaysAvailable(false), declaringType, name, type, modifiers));
@@ -639,9 +645,9 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         /* Fill encoders with the necessary values. */
         encoders.memberNames.addObject(name);
         for (HostedType parameterType : parameterTypes) {
-            encoders.classes.addObject(parameterType.getJavaClass());
+            encoders.addClass(parameterType);
         }
-        encoders.classes.addObject(returnType.getJavaClass());
+        encoders.addClass(returnType);
 
         addType(declaringType);
         registerMethod(declaringType, analysisMethod, analysisMethod, new MethodMetadata(RuntimeDynamicAccessMetadata.alwaysAvailable(false), declaringType, name, parameterTypes, modifiers,
@@ -691,7 +697,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     public void addNegativeMethodQueryMetadata(HostedType declaringClass, String methodName, HostedType[] parameterTypes) {
         encoders.memberNames.addObject(methodName);
         for (HostedType parameterType : parameterTypes) {
-            encoders.classes.addObject(parameterType.getJavaClass());
+            encoders.addClass(parameterType);
         }
         registerMethod(declaringClass, Pair.create(methodName, parameterTypes), null, new MethodMetadata(RuntimeDynamicAccessMetadata.alwaysAvailable(false), declaringClass, methodName,
                         parameterTypes));
@@ -700,7 +706,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     @Override
     public void addNegativeConstructorQueryMetadata(HostedType declaringClass, HostedType[] parameterTypes) {
         for (HostedType parameterType : parameterTypes) {
-            encoders.classes.addObject(parameterType.getJavaClass());
+            encoders.addClass(parameterType);
         }
         registerConstructor(declaringClass, parameterTypes, null, new ConstructorMetadata(RuntimeDynamicAccessMetadata.alwaysAvailable(false), declaringClass, parameterTypes));
     }
@@ -766,57 +772,55 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         return parameterTypeNames;
     }
 
-    private HostedType[] getExceptionTypes(Executable reflectMethod) {
-        Class<?>[] exceptionClasses = reflectMethod.getExceptionTypes();
+    private HostedType[] getExceptionTypes(ResolvedJavaMethod reflectMethod) {
+        ResolvedJavaType[] exceptionClasses = JVMCIReflectionUtil.getExceptionTypes(reflectMethod);
         HostedType[] exceptionTypes = exceptionClasses.length == 0 ? HostedType.EMPTY_ARRAY : new HostedType[exceptionClasses.length];
         for (int i = 0; i < exceptionClasses.length; ++i) {
-            exceptionTypes[i] = metaAccess.lookupJavaType(exceptionClasses[i]);
+            exceptionTypes[i] = metaAccess.getUniverse().lookup(analysisUniverse.lookup(exceptionClasses[i]));
         }
         return exceptionTypes;
     }
 
-    private static Object getReflectParameters(Executable reflectMethod) {
-        Parameter[] rawParameters;
+    private Object getReflectParameters(ResolvedJavaMethod reflectMethod) {
+        JavaConstant rawParameters;
         try {
-            rawParameters = ReflectionUtil.invokeMethod(getExecutableParameters, reflectMethod);
-        } catch (IllegalArgumentException ex) {
-            /*
-             * Executable.parameterData catches this exception and then reports it as a class format
-             * error. We need to do preserve the exception and re-throw it at image run time.
-             */
-            return ex;
+            rawParameters = guest.invoke(accessors.getParameters, guest.asExecutableConstant(reflectMethod));
+        } catch (InvocationException e) {
+            if (guest.lookupType(IllegalArgumentException.class).isInstance(e.getExceptionObject())) {
+                /* Executable.parameterData reports this exception as a class format error. */
+                return e;
+            }
+            throw e;
         }
-
-        if (rawParameters == null) {
+        if (rawParameters.isNull()) {
             return null;
         }
-        ReflectParameterMetadata[] reflectParameters = new ReflectParameterMetadata[rawParameters.length];
-        for (int i = 0; i < rawParameters.length; ++i) {
-            reflectParameters[i] = new ReflectParameterMetadata(rawParameters[i].getName(), rawParameters[i].getModifiers());
-        }
-        return reflectParameters;
+        return guest.asGuestArrayElements(rawParameters, guest.lookupType(Parameter.class))
+                        .map(parameter -> new ReflectParameterMetadata(guest.asHostString(guest.invoke(accessors.getParameterName, parameter)),
+                                        guest.invoke(accessors.getParameterModifiers, parameter).asInt()))
+                        .toArray(ReflectParameterMetadata[]::new);
     }
 
-    private RecordComponentMetadata[] getRecordComponents(HostedType declaringType, Class<?> clazz) {
-        RecordComponent[] recordComponents = ImageSingletons.lookup(ReflectionHostedSupport.class).getRecordComponents(clazz);
+    private RecordComponentMetadata[] getRecordComponents(HostedType declaringType) {
+        List<? extends ResolvedJavaRecordComponent> recordComponents = dataBuilder.getRecordComponents(declaringType.getWrapped());
         if (recordComponents == null) {
             return null;
         }
-        RecordComponentMetadata[] metadata = new RecordComponentMetadata[recordComponents.length];
-        for (int i = 0; i < recordComponents.length; ++i) {
-            RecordComponent recordComponent = recordComponents[i];
+        RecordComponentMetadata[] metadata = new RecordComponentMetadata[recordComponents.size()];
+        for (int i = 0; i < recordComponents.size(); ++i) {
+            ResolvedJavaRecordComponent recordComponent = recordComponents.get(i);
             String name = recordComponent.getName();
-            HostedType type = metaAccess.lookupJavaType(recordComponent.getType());
-            String signature = recordComponent.getGenericSignature();
+            ResolvedJavaType componentType = recordComponent.getType().resolve(recordComponent.getDeclaringRecord());
+            HostedType type = metaAccess.getUniverse().lookup(analysisUniverse.lookup(componentType));
+            String signature = JVMCIReflectionUtil.getGenericSignature(recordComponent);
 
             /* Fill encoders with the necessary values. */
             encoders.memberNames.addObject(name);
-            encoders.classes.addObject(type.getJavaClass());
+            encoders.addClass(type);
             encoders.otherStrings.addObject(signature);
             /* Register string and class values in annotations */
-            ResolvedJavaRecordComponent rec = metaAccess.lookupJavaRecordComponent(recordComponent);
-            AnnotationValue[] annotations = registerAnnotationValues(rec);
-            TypeAnnotationValue[] typeAnnotations = registerTypeAnnotationValues(rec);
+            AnnotationValue[] annotations = registerAnnotationValues(recordComponent);
+            TypeAnnotationValue[] typeAnnotations = registerTypeAnnotationValues(recordComponent);
 
             metadata[i] = new RecordComponentMetadata(declaringType, name, type, signature, annotations, typeAnnotations);
         }
@@ -836,8 +840,9 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         UnsafeArrayTypeWriter buf = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
         int typesIndex = encodeAndAddCollection(buf, sortedTypes.toArray(HostedType.EMPTY_ARRAY), this::encodeType, false);
         assert typesIndex == 0;
+        var installer = new DynamicHubUtils.MetadataInstaller();
         for (HostedType declaringType : sortedTypes) {
-            DynamicHub hub = declaringType.getHub();
+            JavaConstant hub = declaringType.getHubConstant();
             ClassMetadata classMetadata = classData.get(declaringType);
 
             if (declaringType.getWrapped().getWrapped() instanceof BaseLayerType) {
@@ -859,13 +864,13 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
                 int nestMembersEncodingIndex = encodeAndAddCollection(buf, classMetadata.nestMembers, this::encodeType, true);
                 int signersEncodingIndex = encodeAndAddCollection(buf, classMetadata.signers, this::encodeObject, true);
                 if (anySet(enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesIndex, nestMembersEncodingIndex, signersEncodingIndex)) {
-                    DynamicHubUtils.setHubMetadata(hub, enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesIndex, nestMembersEncodingIndex,
+                    installer.setHubMetadata(hub, enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesIndex, nestMembersEncodingIndex,
                                     signersEncodingIndex);
                 }
                 if (assignEmptyAnnotationData && classMetadata.annotations.length == 0) {
                     HostedClass superclass = declaringType.getSuperclass();
                     if (superclass == null || hasNoInheritableAnnotations(superclass, inheritedAnnotationType, cachedNoInheritableAnnotations)) {
-                        DynamicHubUtils.setEmptyAnnotationData(hub);
+                        installer.setEmptyAnnotationData(hub);
                     }
                 }
             }
@@ -877,33 +882,43 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
                             this::encodeRecordComponent, true);
             int dynamicAccessIndex = encodeAndAddElement(buf, b -> encodeDynamicAccess(b, classMetadata != null ? classMetadata.dynamicAccess : null));
             int unsafeAllocationIndex = encodeAndAddElement(buf, b -> encodeDynamicAccess(b, classMetadata != null ? classMetadata.unsafeAllocation : null));
-            int classFlags = classMetadata != null ? classMetadata.flags : hub.getModifiers();
-            if (anySet(fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex) || classFlags != hub.getModifiers()) {
-                DynamicHubUtils.setReflectionMetadata(hub, fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex, classFlags);
+            int modifiers = installer.getModifiers(hub);
+            int classFlags = classMetadata != null ? classMetadata.flags : modifiers;
+            if (anySet(fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex) || classFlags != modifiers) {
+                installer.setReflectionMetadata(hub, fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex, classFlags, modifiers);
             }
         }
 
-        EncodedRuntimeMetadataSupplierImpl encodings = EncodedRuntimeMetadataSupplierImpl.create();
+        ResolvedJavaType supplierType = guest.lookupType(EncodedRuntimeMetadataSupplier.class);
+        JavaConstant encodings = JVMCIReflectionUtil.newInstance(supplierType);
+        ResolvedJavaMethod put = guest.lookupMethod(supplierType, "put", AccessibleObject.class, byte[].class, byte[].class, byte[].class, byte[].class, byte[].class);
         for (AccessibleObjectMetadata metadata : heapData) {
-            AccessibleObject heapObject = snippetReflection.asObject(AccessibleObject.class, metadata.heapObject);
-            encodings.annotationsEncodings.put(heapObject, encodeAnnotations(metadata.annotations));
-            encodings.typeAnnotationsEncodings.put(heapObject, encodeTypeAnnotations(metadata.typeAnnotations));
-            if (metadata instanceof ExecutableMetadata em) {
-                encodings.parameterAnnotationsEncodings.put((Executable) heapObject, encodeParameterAnnotations(em.parameterAnnotations));
-                if (em.reflectParameters != null) {
-                    encodings.reflectParametersEncodings.put((Executable) heapObject, encodeReflectParameters(em.reflectParameters));
-                }
-                if (metadata instanceof MethodMetadata mmd) {
-                    encodings.annotationDefaultEncodings.put((Method) heapObject, encodeAnnotationDefault(mmd.annotationDefault));
-                }
-            }
+            JavaConstant member = ((ImageHeapConstant) metadata.heapObject).getHostedObject();
+            ExecutableMetadata executable = metadata instanceof ExecutableMetadata em ? em : null;
+            guest.invoke(put, encodings, member, guestBytes(encodeAnnotations(metadata.annotations)), guestBytes(encodeTypeAnnotations(metadata.typeAnnotations)),
+                            executable == null ? JavaConstant.NULL_POINTER : guestBytes(encodeParameterAnnotations(executable.parameterAnnotations)),
+                            executable == null ? JavaConstant.NULL_POINTER : guestBytes(encodeReflectParameters(executable.reflectParameters)),
+                            metadata instanceof MethodMetadata method ? guestBytes(encodeAnnotationDefault(method.annotationDefault)) : JavaConstant.NULL_POINTER);
         }
         install(buf);
-        RuntimeMetadataEncoding.currentLayer().trimReflectionMetadataEncoding();
+        RuntimeMetadataEncoding encoding = RuntimeMetadataEncoding.currentLayer();
+        encoding.trimReflectionMetadataEncoding();
+        if (guest.isFullyIsolated()) {
+            /* Only the finished encodings belong to the runtime VM. */
+            var type = guest.lookupType(RuntimeMetadataEncoding.class);
+            var install = guest.lookupMethod(type, "install", byte[].class, byte[].class);
+            JavaConstant currentLayer = guest.invokeStatic(guest.lookupMethod(type, "currentLayer"));
+            guest.invoke(install, currentLayer, guest.getSnippetReflection().forObject(encoding.getEncoding()),
+                            guest.getSnippetReflection().forObject(encoding.getReflectionMetadataEncoding()));
+        }
         /* Enable field recomputers in reflection objects to see the computed values */
-        ImageSingletons.add(EncodedRuntimeMetadataSupplier.class, encodings);
+        GuestImageSingletonSupport.add(supplierType, encodings);
         dataBuilder.afterRuntimeMetadataEncoding();
         clearDataAfterEncoding();
+    }
+
+    private JavaConstant guestBytes(byte[] bytes) {
+        return bytes == null ? JavaConstant.NULL_POINTER : guest.getSnippetReflection().forObject(bytes);
     }
 
     /**
@@ -927,7 +942,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private int encodeErrorIndex(Throwable error) {
-        int index = encoders.objectConstants.getIndex(snippetReflection.forObject(error));
+        int index = encoders.objectConstants.getIndex(errorConstant(error));
         int encodedIndex = FIRST_ERROR_INDEX - index;
         VMError.guarantee(RuntimeMetadataDecoderImpl.isErrorIndex(encodedIndex));
         return encodedIndex;
@@ -1054,12 +1069,12 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private void registerMemberConditionTypes(RuntimeDynamicAccessMetadata metadata) {
-        for (Class<?> type : metadata.getTypesForEncoding()) {
-            encoders.classes.addObject(type);
+        for (ResolvedJavaType type : DynamicAccessSupport.getTypesForEncoding(metadata)) {
+            encoders.addClass(type);
         }
         if (metadata.queryConditions() != metadata) {
-            for (Class<?> type : metadata.queryConditions().getTypesForEncoding()) {
-                encoders.classes.addObject(type);
+            for (ResolvedJavaType type : DynamicAccessSupport.getTypesForEncoding(metadata.queryConditions())) {
+                encoders.addClass(type);
             }
         }
     }
@@ -1073,8 +1088,8 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private void encodeConditions(UnsafeArrayTypeWriter buf, RuntimeDynamicAccessMetadata dynamicAccessMetadata) {
-        EconomicSet<Class<?>> typesForEncoding = dynamicAccessMetadata.getTypesForEncoding();
-        encodeArray(buf, typesForEncoding.toArray(new Class<?>[typesForEncoding.size()]), t -> encodeType(buf, t));
+        EconomicSet<ResolvedJavaType> typesForEncoding = DynamicAccessSupport.getTypesForEncoding(dynamicAccessMetadata);
+        encodeArray(buf, typesForEncoding.toArray(new ResolvedJavaType[typesForEncoding.size()]), t -> encodeType(buf, t));
     }
 
     private boolean hasNoInheritableAnnotations(HostedType type, ResolvedJavaType inheritedAnnotationType, Map<HostedType, Boolean> cachedResults) {
@@ -1154,7 +1169,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
                 encodeOtherString(buf, executable.signature);
                 encodeByteArray(buf, encodeAnnotations(executable.annotations));
                 encodeByteArray(buf, encodeParameterAnnotations(executable.parameterAnnotations));
-                if (isMethod && executable.declaringType.getHub().getHostedJavaClass().isAnnotation()) {
+                if (isMethod && executable.declaringType.isAnnotation()) {
                     encodeByteArray(buf, encodeAnnotationDefault(((MethodMetadata) executable).annotationDefault));
                 }
                 encodeByteArray(buf, encodeTypeAnnotations(executable.typeAnnotations));
@@ -1164,12 +1179,8 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         }
     }
 
-    private void encodeType(UnsafeArrayTypeWriter buf, HostedType type) {
-        encodeType(buf, type.getJavaClass());
-    }
-
-    private void encodeType(UnsafeArrayTypeWriter buf, Class<?> type) {
-        buf.putSV(encoders.classes.getIndex(type));
+    private void encodeType(UnsafeArrayTypeWriter buf, ResolvedJavaType type) {
+        buf.putSV(encoders.classIndex(type));
     }
 
     private void encodeMemberName(UnsafeArrayTypeWriter buf, String name) {
@@ -1217,27 +1228,6 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     private static void encodeBytes(UnsafeArrayTypeWriter buf, byte[] bytes) {
         for (byte b : bytes) {
             buf.putS1(b);
-        }
-    }
-
-    private static final Method getFieldSignature = ReflectionUtil.lookupMethod(Field.class, "getGenericSignature");
-    private static final Method getMethodSignature = ReflectionUtil.lookupMethod(Method.class, "getGenericSignature");
-    private static final Method getConstructorSignature = ReflectionUtil.lookupMethod(Constructor.class, "getSignature");
-    private static final Method getExecutableParameters = ReflectionUtil.lookupMethod(Executable.class, "getParameters0");
-
-    private static String getSignature(Field field) {
-        try {
-            return (String) getFieldSignature.invoke(field);
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
-    }
-
-    private static String getSignature(Executable executable) {
-        try {
-            return (String) (executable instanceof Method ? getMethodSignature.invoke(executable) : getConstructorSignature.invoke(executable));
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere(e);
         }
     }
 
@@ -1324,47 +1314,51 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
             return;
         }
         assert enclosingMethodInfo.length == 3;
-        encodeType(buf, (Class<?>) enclosingMethodInfo[0]);
+        buf.putSV(encoders.classIndex((ResolvedJavaType) enclosingMethodInfo[0]));
         encodeMemberName(buf, (String) enclosingMethodInfo[1]);
         encodeOtherString(buf, (String) enclosingMethodInfo[2]);
     }
 
-    static final class ReflectionDataAccessors {
-        private final Method privateGetDeclaredFields;
-        private final Method privateGetDeclaredMethods;
-        private final Method privateGetDeclaredConstructors;
+    /** Cache the guest JDK entry points for this encoding pass only. */
+    private final class ReflectionDataAccessors {
+        private final ResolvedJavaMethod getClassAccessFlags = guest.lookupMethod(guest.lookupType(Reflection.class), "getClassAccessFlags", Class.class);
+        private final ResolvedJavaMethod getSigners = guest.lookupMethod(guest.elements.java_lang_Class, "getSigners");
+        private final ResolvedJavaMethod getEnclosingMethod = guest.lookupMethod(guest.elements.java_lang_Class, "getEnclosingMethod0");
+        private final ResolvedJavaMethod isTrustedFinal = guest.lookupMethod(guest.lookupType(Field.class), "isTrustedFinal");
+        private final ResolvedJavaMethod getRoot = guest.lookupMethod(guest.lookupType(AccessibleObject.class), "getRoot");
+        private final ResolvedJavaMethod getParameters = guest.lookupMethod(guest.lookupType(Executable.class), "getParameters0");
+        private final ResolvedJavaMethod getParameterName = guest.lookupMethod(guest.lookupType(Parameter.class), "getName");
+        private final ResolvedJavaMethod getParameterModifiers = guest.lookupMethod(guest.lookupType(Parameter.class), "getModifiers");
+        private final ResolvedJavaMethod privateGetDeclaredFields = guest.lookupMethod(guest.elements.java_lang_Class, "privateGetDeclaredFields", boolean.class);
+        private final ResolvedJavaMethod privateGetDeclaredMethods = guest.lookupMethod(guest.elements.java_lang_Class, "privateGetDeclaredMethods", boolean.class);
+        private final ResolvedJavaMethod privateGetDeclaredConstructors = guest.lookupMethod(guest.elements.java_lang_Class, "privateGetDeclaredConstructors", boolean.class);
 
-        ReflectionDataAccessors() {
-            privateGetDeclaredFields = ReflectionUtil.lookupMethod(Class.class, "privateGetDeclaredFields", boolean.class);
-            privateGetDeclaredMethods = ReflectionUtil.lookupMethod(Class.class, "privateGetDeclaredMethods", boolean.class);
-            privateGetDeclaredConstructors = ReflectionUtil.lookupMethod(Class.class, "privateGetDeclaredConstructors", boolean.class);
-        }
-
-        Field[] getDeclaredFields(Object obj) {
+        private JavaConstant getDeclared(HostedType type, ResolvedJavaMethod query) {
+            JavaConstant mirror = JVMCIReflectionUtil.asReflectionConstant(guest, type);
+            if (mirror == null) {
+                return null;
+            }
             try {
-                return (Field[]) privateGetDeclaredFields.invoke(obj, false);
-            } catch (IllegalAccessException | InvocationTargetException e) {
-                /* Don't enforce an order if querying fails */
-                return new Field[0];
+                return guest.invoke(query, mirror, JavaConstant.FALSE);
+            } catch (InvocationException e) {
+                /* Do not enforce an order if resolving the declarations failed. */
+                return null;
             }
         }
 
-        Method[] getDeclaredMethods(Object obj) {
-            try {
-                return (Method[]) privateGetDeclaredMethods.invoke(obj, false);
-            } catch (IllegalAccessException | InvocationTargetException e) {
-                /* Don't enforce an order if querying fails */
-                return new Method[0];
-            }
+        ResolvedJavaField[] getDeclaredFields(HostedType type) {
+            JavaConstant members = getDeclared(type, privateGetDeclaredFields);
+            return members == null ? new ResolvedJavaField[0] : guest.asResolvedJavaFields(members);
         }
 
-        Constructor<?>[] getDeclaredConstructors(Object obj) {
-            try {
-                return (Constructor<?>[]) privateGetDeclaredConstructors.invoke(obj, false);
-            } catch (IllegalAccessException | InvocationTargetException e) {
-                /* Don't enforce an order if querying fails */
-                return new Constructor<?>[0];
-            }
+        ResolvedJavaMethod[] getDeclaredMethods(HostedType type) {
+            JavaConstant members = getDeclared(type, privateGetDeclaredMethods);
+            return members == null ? new ResolvedJavaMethod[0] : guest.asResolvedJavaMethods(members);
+        }
+
+        ResolvedJavaMethod[] getDeclaredConstructors(HostedType type) {
+            JavaConstant members = getDeclared(type, privateGetDeclaredConstructors);
+            return members == null ? new ResolvedJavaMethod[0] : guest.asResolvedJavaMethods(members);
         }
     }
 
@@ -1430,7 +1424,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
             int fieldId = switch (field) {
                 case AnalysisField analysisField -> analysisField.getId();
                 case HostedField hostedField -> hostedField.getWrapped().getId();
-                case Field f -> metaAccess.lookupJavaField(f).getId();
+                case ResolvedJavaField f -> metaAccess.getUniverse().lookup(f).getId();
                 case null, default -> -1;
             };
             if (fieldId == -1) {
@@ -1521,55 +1515,6 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
 
                 return new LayeredRuntimeMetadataSingleton(previousLayerRegisteredMethods, previousLayerRegisteredFields);
             }
-        }
-    }
-
-    /**
-     * Container for data required in later phases. Cleaner separation, rest of
-     * RuntimeMetadataEncoderImpl can be cleaned after encoding.
-     *
-     * GR-71595: This class does not need to have a particular behavior for Layered Image, as it
-     * only holds the data produced by RuntimeMetadataEncoderImpl. However, the data needs to be
-     * checked across layers to ensure it is consistent.
-     */
-    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
-    record EncodedRuntimeMetadataSupplierImpl(Map<AccessibleObject, byte[]> annotationsEncodings,
-                    Map<Executable, byte[]> parameterAnnotationsEncodings,
-                    Map<Method, byte[]> annotationDefaultEncodings,
-                    Map<AccessibleObject, byte[]> typeAnnotationsEncodings,
-                    Map<Executable, byte[]> reflectParametersEncodings) implements EncodedRuntimeMetadataSupplier {
-        static EncodedRuntimeMetadataSupplierImpl create() {
-            return new EncodedRuntimeMetadataSupplierImpl(
-                            new HashMap<>(),  // annotationsEncodings
-                            new HashMap<>(),  // parameterAnnotationsEncodings
-                            new HashMap<>(),  // annotationDefaultEncodings
-                            new HashMap<>(),  // typeAnnotationsEncodings
-                            new HashMap<>()); // reflectParametersEncodings
-        }
-
-        @Override
-        public byte[] getAnnotationsEncoding(AccessibleObject object) {
-            return annotationsEncodings.get(object);
-        }
-
-        @Override
-        public byte[] getParameterAnnotationsEncoding(Executable object) {
-            return parameterAnnotationsEncodings.get(object);
-        }
-
-        @Override
-        public byte[] getAnnotationDefaultEncoding(Method object) {
-            return annotationDefaultEncodings.get(object);
-        }
-
-        @Override
-        public byte[] getTypeAnnotationsEncoding(AccessibleObject object) {
-            return typeAnnotationsEncodings.get(object);
-        }
-
-        @Override
-        public byte[] getReflectParametersEncoding(Executable object) {
-            return reflectParametersEncodings.get(object);
         }
     }
 }

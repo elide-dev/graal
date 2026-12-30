@@ -35,10 +35,12 @@ import org.graalvm.nativeimage.c.struct.CField;
 import org.graalvm.nativeimage.c.struct.CPointerTo;
 import org.graalvm.nativeimage.c.struct.CStruct;
 import org.graalvm.nativeimage.c.type.CCharPointer;
+import org.graalvm.nativeimage.c.type.VoidPointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.shared.c.libc.GLibC;
 import com.oracle.svm.shared.c.libc.LibCSpecific;
@@ -46,7 +48,8 @@ import com.oracle.svm.shared.c.libc.LibCSpecific;
 // Checkstyle: stop
 
 /**
- * Definitions manually translated from the C header file dlfcn.h.
+ * POSIX loader API. Myna generates the calls from the project's bindings directory.
+ * Keep constants and the native struct layout tied to the target's dlfcn.h.
  */
 @CContext(PosixDirectives.class)
 @CLibrary("dl")
@@ -67,17 +70,25 @@ public class Dlfcn {
     @CConstant
     public static native PointerBase RTLD_DEFAULT();
 
-    @CFunction
-    public static native PointerBase dlopen(CCharPointer file, int mode);
+    private static VoidPointer asVoidPointer(WordBase value) {
+        return Word.pointer(value.rawValue());
+    }
 
-    @CFunction
-    public static native int dlclose(PointerBase handle);
+    public static PointerBase dlopen(CCharPointer file, int mode) {
+        return PosixLoader.dlopen(file, mode);
+    }
 
-    @CFunction
-    public static native <T extends PointerBase> T dlsym(PointerBase handle, CCharPointer name);
+    public static int dlclose(PointerBase handle) {
+        return PosixLoader.dlclose(asVoidPointer(handle));
+    }
 
-    @CFunction
-    public static native CCharPointer dlerror();
+    public static <T extends PointerBase> T dlsym(PointerBase handle, CCharPointer name) {
+        return Word.pointer(PosixLoader.dlsym(asVoidPointer(handle), name).rawValue());
+    }
+
+    public static CCharPointer dlerror() {
+        return PosixLoader.dlerror();
+    }
 
     @CContext(PosixDirectives.class)
     @CLibrary("dl")
@@ -93,7 +104,7 @@ public class Dlfcn {
     }
 
     @CStruct
-    public interface Dl_info extends PointerBase {
+    public interface Dl_info extends PosixLoader.Dl_info {
         @CField
         CCharPointer dli_fname();
 
@@ -107,8 +118,9 @@ public class Dlfcn {
         Pointer dli_saddr();
     }
 
-    @CFunction
-    public static native int dladdr(WordBase address, Dl_info info);
+    public static int dladdr(WordBase address, Dl_info info) {
+        return PosixLoader.dladdr(asVoidPointer(address), info);
+    }
 
     @Platforms(Platform.LINUX.class)
     @CContext(PosixDirectives.class)
@@ -133,10 +145,12 @@ public class Dlfcn {
         @CConstant
         public static native int LM_ID_BASE();
 
-        @CFunction
-        public static native PointerBase dlmopen(Lmid_t lmid, CCharPointer filename, int mode);
+        public static PointerBase dlmopen(Lmid_t lmid, CCharPointer filename, int mode) {
+            return GlibcLoader.dlmopen(lmid.rawValue(), filename, mode);
+        }
 
-        @CFunction
-        public static native int dlinfo(PointerBase handle, int request, PointerBase info);
+        public static int dlinfo(PointerBase handle, int request, PointerBase info) {
+            return GlibcLoader.dlinfo(asVoidPointer(handle), request, asVoidPointer(info));
+        }
     }
 }

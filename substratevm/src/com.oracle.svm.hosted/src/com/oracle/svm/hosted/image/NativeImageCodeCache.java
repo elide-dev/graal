@@ -29,10 +29,6 @@ import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
 
 import java.io.PrintWriter;
-import java.lang.reflect.AccessibleObject;
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -44,12 +40,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -60,6 +54,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.AbstractAnalysisEngine;
 import com.oracle.graal.pointsto.BigBang;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.infrastructure.WrappedElement;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
@@ -70,7 +65,6 @@ import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
@@ -80,19 +74,21 @@ import com.oracle.svm.core.code.FrameInfoDecoder.ConstantAccess;
 import com.oracle.svm.core.code.FrameInfoEncoder;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.code.FrameSourceInfo;
+import com.oracle.svm.core.code.GuestImageCodeInfo;
 import com.oracle.svm.core.code.ImageCodeInfo.HostedImageCodeInfo;
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
 import com.oracle.svm.core.graal.code.SubstrateDataBuilder;
 import com.oracle.svm.core.graal.nodes.TLABObjectHeaderConstant;
-import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.CompressedNullConstant;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.core.sampler.CallStackFrameMethodInfo;
-import com.oracle.svm.core.util.Counter;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.util.Counter;
 import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.code.CodeSectionLayouter;
@@ -110,10 +106,11 @@ import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.reflect.ReflectionHostedSupport;
 import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.HostedOptionValues;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
@@ -135,9 +132,11 @@ import jdk.vm.ci.code.site.Infopoint;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.VMConstant;
+import jdk.vm.ci.meta.annotation.Annotated;
 
 public abstract class NativeImageCodeCache {
 
@@ -471,7 +470,7 @@ public abstract class NativeImageCodeCache {
             if (object == null) {
                 return isCompressedReference ? CompressedNullConstant.COMPRESSED_NULL : JavaConstant.NULL_POINTER;
             }
-            JavaConstant constant = snippetReflection.forObject(object);
+            JavaConstant constant = object instanceof JavaConstant value && GuestAccess.get().isFullyIsolated() ? value : snippetReflection.forObject(object);
             if (constant instanceof CompressibleConstant compressible && isCompressedReference != compressible.isCompressed()) {
                 return isCompressedReference ? compressible.compress() : compressible.uncompress();
             }
@@ -489,13 +488,10 @@ public abstract class NativeImageCodeCache {
         HostedFrameInfoCustomization frameInfoCustomization = new HostedFrameInfoCustomization();
         CodeInfoEncoder.Encoders encoders = new CodeInfoEncoder.Encoders(true, clazz -> {
             if (clazz != null) {
-                Optional<HostedType> hostedType = imageHeap.hMetaAccess.optionalLookupJavaType(clazz);
-                if (hostedType.isPresent()) {
-                    boolean reachable = hostedType.get().getWrapped().isReachable();
-                    VMError.guarantee(reachable, "Type added to the runtime metadata was seen by the analysis, but not marked as reachable: %s", clazz);
-                } else {
-                    throw VMError.shouldNotReachHere("Type added to the runtime metadata without being seen by the analysis: %s", clazz);
-                }
+                AnalysisType analysisType = imageHeap.aUniverse.optionalLookup(clazz);
+                VMError.guarantee(analysisType != null && imageHeap.hUniverse.optionalLookup(analysisType) != null,
+                                "Type added to the runtime metadata without being seen by the analysis: %s", clazz);
+                VMError.guarantee(analysisType.isReachable(), "Type added to the runtime metadata was seen by the analysis, but not marked as reachable: %s", clazz);
             }
         }, false);
         HostedConstantAccess hostedConstantAccess = new HostedConstantAccess(snippetReflection);
@@ -512,55 +508,54 @@ public abstract class NativeImageCodeCache {
         ReflectionHostedSupport reflectionSupport = ImageSingletons.lookup(ReflectionHostedSupport.class);
 
         Map<ResolvedJavaType, Set<ResolvedJavaType>> innerClasses = reflectionSupport.getReflectionInnerClasses();
-        Set<?> heapDynamicHubs = reflectionSupport.getHeapDynamicHubs();
         for (HostedType type : hUniverse.getTypes()) {
-            if (type.getWrapped().isReachable() && heapDynamicHubs.contains(type.getHub())) {
+            if (type.getWrapped().isReachable() && reflectionSupport.hasHeapDynamicHub(type.getWrapped())) {
                 ResolvedJavaType[] typeInnerClasses = innerClasses.getOrDefault(OriginalClassProvider.getOriginalType(type), Collections.emptySet()).toArray(new ResolvedJavaType[0]);
                 runtimeMetadataEncoder.addClassMetadata(type, typeInnerClasses);
             }
         }
 
         reflectionSupport.getClassLookupErrors().forEach((clazz, error) -> {
-            HostedType type = hMetaAccess.lookupJavaType(clazz);
+            HostedType type = hUniverse.lookup(clazz);
             runtimeMetadataEncoder.addClassLookupError(type, error);
         });
 
-        Map<Class<?>, Throwable> declaredFieldLookupErrors = reflectionSupport.getDeclaredFieldLookupErrors();
-        Map<Class<?>, Throwable> publicFieldLookupErrors = reflectionSupport.getPublicFieldLookupErrors();
-        Set<Class<?>> fieldLookupErrorClasses = new HashSet<>(declaredFieldLookupErrors.keySet());
+        Map<AnalysisType, Throwable> declaredFieldLookupErrors = reflectionSupport.getDeclaredFieldLookupErrors();
+        Map<AnalysisType, Throwable> publicFieldLookupErrors = reflectionSupport.getPublicFieldLookupErrors();
+        Set<AnalysisType> fieldLookupErrorClasses = new HashSet<>(declaredFieldLookupErrors.keySet());
         fieldLookupErrorClasses.addAll(publicFieldLookupErrors.keySet());
         fieldLookupErrorClasses.forEach(clazz -> {
-            HostedType type = hMetaAccess.lookupJavaType(clazz);
+            HostedType type = hUniverse.lookup(clazz);
             runtimeMetadataEncoder.addFieldLookupErrors(type, declaredFieldLookupErrors.get(clazz), publicFieldLookupErrors.get(clazz));
         });
 
-        Map<Class<?>, Throwable> declaredMethodLookupErrors = reflectionSupport.getDeclaredMethodLookupErrors();
-        Map<Class<?>, Throwable> publicMethodLookupErrors = reflectionSupport.getPublicMethodLookupErrors();
-        Set<Class<?>> methodLookupErrorClasses = new HashSet<>(declaredMethodLookupErrors.keySet());
+        Map<AnalysisType, Throwable> declaredMethodLookupErrors = reflectionSupport.getDeclaredMethodLookupErrors();
+        Map<AnalysisType, Throwable> publicMethodLookupErrors = reflectionSupport.getPublicMethodLookupErrors();
+        Set<AnalysisType> methodLookupErrorClasses = new HashSet<>(declaredMethodLookupErrors.keySet());
         methodLookupErrorClasses.addAll(publicMethodLookupErrors.keySet());
         methodLookupErrorClasses.forEach(clazz -> {
-            HostedType type = hMetaAccess.lookupJavaType(clazz);
+            HostedType type = hUniverse.lookup(clazz);
             runtimeMetadataEncoder.addMethodLookupErrors(type, declaredMethodLookupErrors.get(clazz), publicMethodLookupErrors.get(clazz));
         });
 
-        Map<Class<?>, Throwable> declaredConstructorLookupErrors = reflectionSupport.getDeclaredConstructorLookupErrors();
-        Map<Class<?>, Throwable> publicConstructorLookupErrors = reflectionSupport.getPublicConstructorLookupErrors();
-        Set<Class<?>> constructorLookupErrorClasses = new HashSet<>(declaredConstructorLookupErrors.keySet());
+        Map<AnalysisType, Throwable> declaredConstructorLookupErrors = reflectionSupport.getDeclaredConstructorLookupErrors();
+        Map<AnalysisType, Throwable> publicConstructorLookupErrors = reflectionSupport.getPublicConstructorLookupErrors();
+        Set<AnalysisType> constructorLookupErrorClasses = new HashSet<>(declaredConstructorLookupErrors.keySet());
         constructorLookupErrorClasses.addAll(publicConstructorLookupErrors.keySet());
         constructorLookupErrorClasses.forEach(clazz -> {
-            HostedType type = hMetaAccess.lookupJavaType(clazz);
+            HostedType type = hUniverse.lookup(clazz);
             runtimeMetadataEncoder.addConstructorLookupErrors(type, declaredConstructorLookupErrors.get(clazz), publicConstructorLookupErrors.get(clazz));
         });
 
         reflectionSupport.getRecordComponentLookupErrors().forEach((clazz, error) -> {
-            HostedType type = hMetaAccess.lookupJavaType(clazz);
+            HostedType type = hUniverse.lookup(clazz);
             runtimeMetadataEncoder.addRecordComponentsLookupError(type, error);
         });
 
         EconomicSet<AnalysisField> includedFields = EconomicSet.create();
         EconomicSet<AnalysisMethod> includedMethods = EconomicSet.create();
-        Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> configurationFields = reflectionSupport.getReflectionFields();
-        Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<Executable>>> configurationExecutables = reflectionSupport.getReflectionExecutables();
+        Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<ResolvedJavaField>>> configurationFields = reflectionSupport.getReflectionFields();
+        Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<ResolvedJavaMethod>>> configurationExecutables = reflectionSupport.getReflectionExecutables();
 
         reflectionSupport.getHeapReflectionFields().forEach(((analysisField, reflectField) -> {
             if (includedFields.add(analysisField)) {
@@ -734,13 +729,22 @@ public abstract class NativeImageCodeCache {
         HostedImageCodeInfo imageCodeInfo = CodeInfoTable.getCurrentLayerImageCodeCache().getHostedImageCodeInfo();
         codeInfoEncoder.encodeAllAndInstall(imageCodeInfo, new HostedInstantReferenceAdjuster(snippetReflection), watchdog::recordActivity);
         runtimeMetadataEncoder.encodeAllAndInstall();
-        imageCodeInfo.setCodeStart(firstMethod);
-        imageCodeInfo.setCodeSize(codeSize);
-        imageCodeInfo.setDataOffset(codeSize);
-        imageCodeInfo.setDataSize(Word.zero()); // (only for data immediately after code)
-        imageCodeInfo.setCodeAndDataMemorySize(codeSize);
-        imageCodeInfo.setRelativeIPOffset(Word.zero());
+        CodeInfoTable.getCurrentLayerImageCodeCache().setCodeLocation(firstMethod, codeSize.rawValue());
+        if (GuestAccess.get().isFullyIsolated()) {
+            GuestImageCodeInfo.install(codeInfoEncoder.getEncoders().getEncodedClasses(), NativeImageCodeCache::guestCodeConstant);
+        }
         return imageCodeInfo;
+    }
+
+    private static JavaConstant guestCodeConstant(JavaConstant value) {
+        if (value == null || value.isNull()) {
+            return JavaConstant.NULL_POINTER;
+        }
+        if (value instanceof ImageHeapConstant constant) {
+            VMError.guarantee(constant.isBackedByHostedObject(), "Code table entry has no guest instance: %s", constant);
+            return constant.getHostedObject();
+        }
+        return value;
     }
 
     protected void encodeMethod(CodeInfoEncoder codeInfoEncoder, Pair<HostedMethod, CompilationResult> pair) {
@@ -974,13 +978,6 @@ public abstract class NativeImageCodeCache {
         int numDuringCallEntryPoints;
 
         @Override
-        protected Class<?> getDeclaringJavaClass(ResolvedJavaMethod method) {
-            HostedType type = (HostedType) method.getDeclaringClass();
-            assert type.getWrapped().isReachable() : "Declaring class not marked as used, therefore the DynamicHub is not initialized properly: " + method.format("%H.%n(%p)");
-            return type.getJavaClass();
-        }
-
-        @Override
         protected int computeSourceMethodFlags(ResolvedJavaMethod method, boolean isHidden, boolean isLambdaFormCompiled) {
             return FrameSourceInfo.MethodFlags.computeSourceMethodFlags(method.getModifiers(), isHidden, isLambdaFormCompiled, isInterpreterBytecodeHandlerStub(method));
         }
@@ -1053,11 +1050,11 @@ public abstract class NativeImageCodeCache {
     public interface RuntimeMetadataEncoder {
         void addClassMetadata(HostedType type, ResolvedJavaType[] reflectionClasses);
 
-        void addReflectionFieldMetadata(HostedField sharedField, ConditionalRuntimeValue<Field> reflectField);
+        void addReflectionFieldMetadata(HostedField sharedField, ConditionalRuntimeValue<ResolvedJavaField> reflectField);
 
-        void addReflectionExecutableMetadata(HostedMethod sharedMethod, ConditionalRuntimeValue<Executable> reflectMethod, JavaConstant accessor);
+        void addReflectionExecutableMetadata(HostedMethod sharedMethod, ConditionalRuntimeValue<ResolvedJavaMethod> reflectMethod, JavaConstant accessor);
 
-        void addHeapAccessibleObjectMetadata(WrappedElement hostedElement, AccessibleObject object, boolean registered);
+        void addHeapAccessibleObjectMetadata(WrappedElement hostedElement, Annotated object, boolean registered);
 
         void addHidingFieldMetadata(AnalysisField analysisField, HostedType declType, String name, HostedType type, int modifiers);
 
@@ -1084,18 +1081,6 @@ public abstract class NativeImageCodeCache {
         void addRecordComponentsLookupError(HostedType declaringClass, Throwable exception);
 
         void encodeAllAndInstall();
-
-        Method getRoot = ReflectionUtil.lookupMethod(AccessibleObject.class, "getRoot");
-
-        static AccessibleObject getHolder(AccessibleObject accessibleObject) {
-            try {
-                AccessibleObject root = (AccessibleObject) getRoot.invoke(accessibleObject);
-                return root == null ? accessibleObject : root;
-            } catch (InvocationTargetException | IllegalAccessException e) {
-                throw VMError.shouldNotReachHere(e);
-            }
-        }
-
     }
 
     public interface ReflectionMetadataEncoderFactory {

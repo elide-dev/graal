@@ -25,6 +25,11 @@
 package com.oracle.svm.core.image;
 
 import java.io.FileDescriptor;
+import java.io.Serial;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.MemorySegment.Scope;
+import java.lang.management.ManagementFactory;
+import java.lang.management.PlatformManagedObject;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
 import java.lang.reflect.Field;
@@ -38,11 +43,16 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.random.RandomGenerator;
 import java.util.zip.ZipFile;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
 import com.oracle.svm.core.ForeignSupport;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.ReflectionUtil;
 
+import jdk.internal.foreign.MemorySessionImpl;
 import jdk.internal.ref.CleanerFactory;
 
 public final class DisallowedImageHeapObjects {
@@ -64,6 +74,45 @@ public final class DisallowedImageHeapObjects {
     public static final Class<?> SCOPE_CLASS = ReflectionUtil.lookupClass("java.lang.foreign.MemorySegment$Scope");
 
     public static void check(Object obj, DisallowedObjectReporter reporter) {
+        check(obj, reporter, ForeignSupport.isAvailable());
+    }
+
+    /** Query the management factory of the VM that owns the object. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static boolean isManagementFactoryBean(PlatformManagedObject object) {
+        for (Class<? extends PlatformManagedObject> clazz : ManagementFactory.getPlatformManagementInterfaces()) {
+            if (clazz.isInstance(object) && ManagementFactory.getPlatformMXBeans(clazz).contains(object)) {
+                return true;
+            }
+        }
+
+        // Applications can also supply their own management beans.
+        return false;
+    }
+
+    /** Only the diagnostic crosses the VM boundary. Keep unrelated exceptions visible. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static String[] checkForImage(Object obj, boolean foreignSupport) {
+        try {
+            check(obj, (message, _, action) -> new Violation(message, action), foreignSupport);
+            return null;
+        } catch (Violation violation) {
+            return new String[]{violation.getMessage(), violation.action};
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static final class Violation extends RuntimeException {
+        @Serial private static final long serialVersionUID = 1L;
+        private final String action;
+
+        Violation(String message, String action) {
+            super(message);
+            this.action = action;
+        }
+    }
+
+    private static void check(Object obj, DisallowedObjectReporter reporter, boolean foreignSupport) {
         if (obj instanceof SplittableRandom random) {
             onSplittableRandomReachable(random, reporter);
         } else if (obj instanceof Random random) {
@@ -102,12 +151,43 @@ public final class DisallowedImageHeapObjects {
             onCancellableReachable(obj, reporter);
         }
 
-        if (MEMORY_SEGMENT_CLASS.isInstance(obj) && ForeignSupport.isAvailable()) {
-            ForeignSupport.singleton().onMemorySegmentReachable(obj, reporter);
+        if (MEMORY_SEGMENT_CLASS.isInstance(obj) && foreignSupport) {
+            onMemorySegmentReachable(obj, reporter);
         }
 
-        if (SCOPE_CLASS.isInstance(obj) && ForeignSupport.isAvailable()) {
-            ForeignSupport.singleton().onScopeReachable(obj, reporter);
+        if (SCOPE_CLASS.isInstance(obj) && foreignSupport) {
+            onScopeReachable(obj, reporter);
+        }
+    }
+
+    private static void onMemorySegmentReachable(Object memorySegmentObj, DisallowedObjectReporter reporter) {
+        VMError.guarantee(memorySegmentObj instanceof MemorySegment);
+
+        MemorySegment memorySegment = (MemorySegment) memorySegmentObj;
+        if (memorySegment.isNative() && !MemorySegment.NULL.equals(memorySegment)) {
+            throw reporter.raise("Detected a native MemorySegment in the image heap. " +
+                            "A native MemorySegment has a pointer to unmanaged C memory, and C memory from the image generator is not available at image runtime.", memorySegment,
+                            "Try avoiding to initialize the class that called 'MemorySegment.ofAddress'.");
+        }
+    }
+
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/java.base/share/classes/java/lang/foreign/MemorySegment.java#L2708")
+    private static void onScopeReachable(Object scopeObj, DisallowedObjectReporter reporter) {
+        VMError.guarantee(scopeObj instanceof Scope);
+
+        /*
+         * We never allow memory sessions with state 'OPEN' to be included in the image heap because
+         * native memory may be associated with them which will be attempted to be free'd if the
+         * session is closed. Non-closable or closed sessions are allowed.
+         *
+         * Note: This assumes that there is only one implementor of interface Scope which is
+         * MemorySessionImpl. If JDK's class hierarchy changes, we need to adapt this as well.
+         */
+        if (scopeObj instanceof MemorySessionImpl memorySessionImpl && memorySessionImpl.isAlive() && memorySessionImpl.isCloseable()) {
+            throw reporter.raise("Detected an open but closable MemorySegment.Scope in the image heap. " +
+                            "A MemorySegment.Scope may have associated unmanaged C memory that will be attempted to be free'd if the scope is closed. " +
+                            "However, C memory from the image generator is no longer available at image runtime.", memorySessionImpl,
+                            "Try avoiding to initialize the class that called 'Arena.ofConfined/ofShared'.");
         }
     }
 

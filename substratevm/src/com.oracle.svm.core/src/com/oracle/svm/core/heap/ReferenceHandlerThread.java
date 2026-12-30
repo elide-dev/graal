@@ -33,6 +33,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -41,13 +42,12 @@ import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class ReferenceHandlerThread implements Runnable {
@@ -139,9 +139,9 @@ public final class ReferenceHandlerThread implements Runnable {
         return ImageSingletons.lookup(ReferenceHandlerThread.class);
     }
 
-    @Fold
+    @GuestFold
     static boolean isSupported() {
-        return SubstrateOptions.AllowVMInternalThreads.getValue() && !SubstrateOptions.useEpsilonGC();
+        return ImageSingletons.contains(ReferenceHandlerThread.class);
     }
 }
 
@@ -149,11 +149,12 @@ public final class ReferenceHandlerThread implements Runnable {
 class ReferenceHandlerThreadFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return ReferenceHandlerThread.isSupported() && ImageLayerBuildingSupport.firstImageBuild();
+        return SubstrateOptions.AllowVMInternalThreads.getValue() && !SubstrateOptions.useEpsilonGC() && ImageLayerBuildingSupport.firstImageBuild();
     }
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
         ImageSingletons.add(ReferenceHandlerThread.class, new ReferenceHandlerThread());
+        GuestImageSingletonSupport.installRuntimeInstance(ReferenceHandlerThread.class, ReferenceHandlerThread.class);
     }
 }

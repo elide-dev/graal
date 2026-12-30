@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -62,7 +62,6 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.util.Digest;
-import jdk.internal.loader.ClassLoaderValue;
 import jdk.internal.loader.NativeLibrary;
 
 /**
@@ -277,13 +276,6 @@ public final class Target_java_lang_ClassLoader {
         return ClassRegistries.findLoadedClass(className, SubstrateUtil.cast(this, ClassLoader.class));
     }
 
-    /**
-     * Most {@link ClassLoaderValue}s are reset. For the list of preserved transformers see
-     * {@link ClassLoaderValueMapFieldValueTransformer}.
-     */
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ClassLoaderValueMapFieldValueTransformer.class)//
-    volatile ConcurrentHashMap<?, ?> classLoaderValueMap;
-
     /// The packages defined in this class loader. A package is defined in this class
     /// loader when a class in the package is loaded by this class loader.
     ///
@@ -295,24 +287,6 @@ public final class Target_java_lang_ClassLoader {
 
     @Alias
     native Target_java_lang_NamedPackage getNamedPackage(String pn, Module m);
-
-    /**
-     * This substitution is a temporary workaround for GR-33896 until GR-36494 is merged.
-     */
-    @Substitute //
-    @SuppressWarnings({"unused"}) //
-    ConcurrentHashMap<?, ?> createOrGetClassLoaderValueMap() {
-        ConcurrentHashMap<?, ?> result = classLoaderValueMap;
-        if (result == null) {
-            synchronized (this) {
-                result = classLoaderValueMap;
-                if (result == null) {
-                    classLoaderValueMap = result = new ConcurrentHashMap<>();
-                }
-            }
-        }
-        return result;
-    }
 
     @Alias
     native Stream<Package> packages();

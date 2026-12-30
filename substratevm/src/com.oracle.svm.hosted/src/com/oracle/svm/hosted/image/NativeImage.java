@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,10 +27,6 @@ package com.oracle.svm.hosted.image;
 import static com.oracle.svm.shared.util.SubstrateUtil.mangleName;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintWriter;
-import java.lang.invoke.MethodType;
-import java.lang.reflect.AnnotatedType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
@@ -38,7 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -47,19 +43,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import com.oracle.svm.core.code.DynamicMethodAddressResolutionHeapSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.c.CHeader;
-import org.graalvm.nativeimage.c.CHeader.Header;
 import org.graalvm.nativeimage.c.function.CEntryPoint.Publish;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.nativeimage.c.type.CConst;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.objectfile.BasicProgbitsSectionImpl;
 import com.oracle.objectfile.BuildDependency;
 import com.oracle.objectfile.LayoutDecision;
@@ -74,41 +64,40 @@ import com.oracle.objectfile.elf.ELFObjectFile;
 import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.BuildArtifacts.ArtifactType;
 import com.oracle.svm.core.BuilderUtil;
-import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
-import com.oracle.svm.core.InvalidMethodPointerHandler;
 import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.c.function.GraalIsolateHeader;
-import com.oracle.svm.hosted.TemporaryBuildDirectoryProvider;
-import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.code.DynamicMethodAddressResolutionHeapSupport;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
 import com.oracle.svm.core.graal.code.CGlobalDataDirectReference;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.graal.nodes.TLABObjectHeaderConstant;
-import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jni.access.JNIAccessibleMethod;
-import com.oracle.svm.guest.staging.meta.MethodOffset;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
-import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.os.ImageHeapProvider;
 import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
-import com.oracle.svm.core.reflect.SubstrateAccessor;
 import com.oracle.svm.core.util.ByteFormattingUtil;
-import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
-import com.oracle.svm.hosted.CHeaderGuestValue;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
+import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
+import com.oracle.svm.guest.staging.core.InvalidMethodPointerHandler;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.guest.staging.reflect.SubstrateAccessor;
 import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.NativeImageOptions;
+import com.oracle.svm.hosted.TemporaryBuildDirectoryProvider;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 import com.oracle.svm.hosted.c.NativeLibraries;
+import com.oracle.svm.hosted.c.codegen.CHeaderInfo;
 import com.oracle.svm.hosted.c.codegen.CSourceCodeWriter;
 import com.oracle.svm.hosted.code.CEntryPointCallStubMethod;
 import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
@@ -126,12 +115,12 @@ import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.pltgot.HostedPLTGOTConfiguration;
 import com.oracle.svm.hosted.pltgot.PLTSupport;
 import com.oracle.svm.hosted.util.CPUTypeAMD64;
+import com.oracle.svm.sdk.staging.hosted.layeredimage.LayeredCompilationSupport;
+import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
-import com.oracle.svm.shared.util.ReflectionUtil;
-import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.asm.aarch64.AArch64Assembler;
 import jdk.graal.compiler.code.CompilationResult;
@@ -148,6 +137,7 @@ import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaMethod.Parameter;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public abstract class NativeImage extends AbstractImage {
     public static final long RWDATA_CGLOBALS_PARTITION_OFFSET = 0;
@@ -268,19 +258,18 @@ public abstract class NativeImage extends AbstractImage {
 
     void writeHeaderFiles(Path outputDir, String imageName, boolean dynamic) {
         /* Group methods by header files. */
-        Map<? extends Class<? extends Header>, List<HostedMethod>> hostedMethods = uniqueEntryPoints.stream() //
+        Map<ResolvedJavaType, List<HostedMethod>> hostedMethods = uniqueEntryPoints.stream() //
                         .filter(this::shouldWriteHeader) //
-                        .map(m -> Pair.create(cHeader(m), m)) //
-                        .collect(Collectors.groupingBy(Pair::getLeft, Collectors.mapping(Pair::getRight, Collectors.toList())));
+                        .collect(Collectors.groupingBy(m -> CHeaderInfo.headerType(entryPoint(m))));
 
-        hostedMethods.forEach((headerClass, methods) -> {
+        hostedMethods.forEach((headerType, methods) -> {
             methods.sort(NativeImage::sortMethodsByFileNameAndPosition);
-            Header header = headerClass == Header.class ? defaultCHeaderAnnotation(imageName) : instantiateCHeader(headerClass);
+            CHeaderInfo header = CHeaderInfo.read(headerType, imageName);
             writeHeaderFile(outputDir, header, methods, dynamic);
         });
     }
 
-    private void writeHeaderFile(Path outDir, Header header, List<HostedMethod> methods, boolean dynamic) {
+    private void writeHeaderFile(Path outDir, CHeaderInfo header, List<HostedMethod> methods, boolean dynamic) {
         CSourceCodeWriter writer = new CSourceCodeWriter(outDir);
         String imageHeaderGuard = "__" + header.name().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_") + "_H";
         String dynamicSuffix = dynamic ? "_dynamic.h" : ".h";
@@ -292,16 +281,10 @@ public abstract class NativeImage extends AbstractImage {
 
         writer.writeCStandardHeaders();
 
-        List<String> dependencies = header.dependsOn().stream() //
-                        .map(NativeImage::instantiateCHeader) //
-                        .map(depHeader -> "<" + depHeader.name() + dynamicSuffix + ">").collect(Collectors.toList());
+        List<String> dependencies = header.dependencies().stream().map(name -> "<" + name + dynamicSuffix + ">").toList();
         writer.includeFiles(dependencies);
 
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        PrintWriter printWriter = new PrintWriter(baos);
-        header.writePreamble(printWriter);
-        printWriter.flush();
-        for (String line : baos.toString().split("\\r?\\n")) {
+        for (String line : header.preamble().split("\\r?\\n")) {
             writer.appendln(line);
         }
 
@@ -325,68 +308,23 @@ public abstract class NativeImage extends AbstractImage {
         BuildArtifacts.singleton().add(ArtifactType.C_HEADER, headerFile);
     }
 
-    /**
-     * Looks up the corresponding {@link CHeader} annotation for the {@link HostedMethod}. Returns
-     * {@code null} if no annotation was found.
-     * <p>
-     * GR-78934: Header generation still instantiates {@link Header} in the builder. Remove
-     * this conversion when header callbacks execute in the guest context.
-     */
-    @SuppressWarnings("unchecked")
-    private static Class<? extends CHeader.Header> cHeader(HostedMethod entryPointStub) {
-        /* check if method is annotated */
-        AnalysisMethod entryPoint = CEntryPointCallStubSupport.singleton().getMethodForStub((CEntryPointCallStubMethod) entryPointStub.wrapped.wrapped);
-        CHeaderGuestValue methodAnnotation = CHeaderGuestValue.get(entryPoint);
-        if (methodAnnotation != null) {
-            return (Class<? extends CHeader.Header>) OriginalClassProvider.getJavaClass(methodAnnotation.value());
-        }
-
-        /* check if enclosing classes are annotated */
-        AnalysisType enclosingType = entryPoint.getDeclaringClass();
-        while (enclosingType != null) {
-            CHeaderGuestValue enclosing = CHeaderGuestValue.get(enclosingType);
-            if (enclosing != null) {
-                return (Class<? extends CHeader.Header>) OriginalClassProvider.getJavaClass(enclosing.value());
-            }
-            enclosingType = enclosingType.getEnclosingType();
-        }
-
-        return CHeader.Header.class;
-    }
-
-    private static Header instantiateCHeader(Class<? extends CHeader.Header> header) {
-        try {
-            return ReflectionUtil.newInstance(header);
-        } catch (ReflectionUtilError ex) {
-            throw UserError.abort(ex.getCause(), "CHeader %s cannot be instantiated. Please make sure that it has a nullary constructor and is not abstract.", header.getName());
-        }
-    }
-
-    private static CHeader.Header defaultCHeaderAnnotation(String defaultHeaderName) {
-        return new CHeader.Header() {
-            @Override
-            public String name() {
-                return defaultHeaderName;
-            }
-
-            @Override
-            public List<Class<? extends Header>> dependsOn() {
-                return Collections.singletonList(GraalIsolateHeader.class);
-            }
-        };
+    private static AnalysisMethod entryPoint(HostedMethod stub) {
+        return CEntryPointCallStubSupport.singleton().getMethodForStub((CEntryPointCallStubMethod) stub.wrapped.wrapped);
     }
 
     private static int sortMethodsByFileNameAndPosition(HostedMethod stub1, HostedMethod stub2) {
-        ResolvedJavaMethod rm1 = CEntryPointCallStubSupport.singleton().getMethodForStub((CEntryPointCallStubMethod) stub1.wrapped.wrapped).wrapped;
-        ResolvedJavaMethod rm2 = CEntryPointCallStubSupport.singleton().getMethodForStub((CEntryPointCallStubMethod) stub2.wrapped.wrapped).wrapped;
+        ResolvedJavaMethod rm1 = entryPoint(stub1).wrapped;
+        ResolvedJavaMethod rm2 = entryPoint(stub2).wrapped;
 
-        int fileComparison = rm1.getDeclaringClass().getSourceFileName().compareTo(rm2.getDeclaringClass().getSourceFileName());
+        // Class files compiled without debug information have no source file or line table.
+        int fileComparison = Comparator.nullsLast(String::compareTo).compare(rm1.getDeclaringClass().getSourceFileName(), rm2.getDeclaringClass().getSourceFileName());
         if (fileComparison != 0) {
             return fileComparison;
         }
         int rm1Line = rm1.getLineNumberTable() != null ? rm1.getLineNumberTable().getLineNumber(0) : -1;
         int rm2Line = rm2.getLineNumberTable() != null ? rm2.getLineNumberTable().getLineNumber(0) : -1;
-        return rm1Line - rm2Line;
+        int lineComparison = Integer.compare(rm1Line, rm2Line);
+        return lineComparison != 0 ? lineComparison : rm1.format("%H.%n(%P)").compareTo(rm2.format("%H.%n(%P)"));
     }
 
     private void writeMethodHeader(HostedMethod stubMethod, CSourceCodeWriter writer, boolean dynamic) {
@@ -396,7 +334,7 @@ public abstract class NativeImage extends AbstractImage {
          * Get the target method that will be invoked by the stub. We need its signature because the
          * stub signature has different types (primitive instead of object types) and no metadata.
          */
-        HostedMethod targetMethod = metaAccess.lookupJavaMethod(getMethod(stubMethod));
+        HostedMethod targetMethod = universe.lookup(entryPoint(stubMethod));
 
         CEntryPointData cEntryPointData = (CEntryPointData) stubMethod.getWrapped().getNativeEntryPointData();
         String docComment = cEntryPointData.getDocumentation();
@@ -411,7 +349,8 @@ public abstract class NativeImage extends AbstractImage {
         }
 
         var signature = targetMethod.getSignature();
-        writer.append(CSourceCodeWriter.toCTypeName(targetMethod, signature.getReturnType(), getAnnotatedReturnType(stubMethod), false, metaAccess, nativeLibs));
+        CHeaderInfo.Signature annotations = CHeaderInfo.Signature.read(targetMethod);
+        writer.append(CSourceCodeWriter.toCTypeName(targetMethod, signature.getReturnType(), annotations.result(), metaAccess, nativeLibs));
         writer.append(" ");
 
         String symbolName = cEntryPointData.getSymbolName();
@@ -425,9 +364,8 @@ public abstract class NativeImage extends AbstractImage {
 
         /* Write the signature. */
         int numParams = signature.getParameterCount(false);
-        AnnotatedType[] annotatedTypes = getAnnotatedParameterTypes(stubMethod);
         Parameter[] parameters = targetMethod.getParameters();
-        assert annotatedTypes.length == numParams;
+        assert annotations.parameters().size() == numParams;
         assert parameters.length == numParams;
 
         for (int i = 0; i < numParams; i++) {
@@ -435,8 +373,7 @@ public abstract class NativeImage extends AbstractImage {
                 writer.append(", ");
             }
 
-            boolean isConst = annotatedTypes[i].isAnnotationPresent(CConst.class);
-            writer.append(CSourceCodeWriter.toCTypeName(targetMethod, signature.getParameterType(i), annotatedTypes[i], isConst, metaAccess, nativeLibs));
+            writer.append(CSourceCodeWriter.toCTypeName(targetMethod, signature.getParameterType(i), annotations.parameters().get(i), metaAccess, nativeLibs));
             if (parameters[i].isNamePresent()) {
                 writer.append(" ");
                 writer.append(parameters[i].getName());
@@ -444,26 +381,6 @@ public abstract class NativeImage extends AbstractImage {
         }
         writer.appendln(");");
         writer.appendln();
-    }
-
-    /** Workaround for lack of `Method.getAnnotatedReturnType` in the JVMCI API (GR-9241). */
-    private AnnotatedType getAnnotatedReturnType(HostedMethod hostedMethod) {
-        return getMethod(hostedMethod).getAnnotatedReturnType();
-    }
-
-    /** Workaround for lack of `Method.getAnnotatedParameterTypes` in the JVMCI API (GR-9241). */
-    private AnnotatedType[] getAnnotatedParameterTypes(HostedMethod hostedMethod) {
-        return getMethod(hostedMethod).getAnnotatedParameterTypes();
-    }
-
-    private Method getMethod(HostedMethod hostedMethod) {
-        AnalysisMethod entryPoint = CEntryPointCallStubSupport.singleton().getMethodForStub(((CEntryPointCallStubMethod) hostedMethod.wrapped.wrapped));
-        try {
-            return OriginalClassProvider.getJavaClass(entryPoint.getDeclaringClass()).getDeclaredMethod(entryPoint.getName(),
-                            MethodType.fromMethodDescriptorString(entryPoint.getSignature().toMethodDescriptor(), imageClassLoader).parameterArray());
-        } catch (NoSuchMethodException e) {
-            throw shouldNotReachHere(e);
-        }
     }
 
     private boolean shouldWriteHeader(HostedMethod method) {
@@ -771,7 +688,7 @@ public abstract class NativeImage extends AbstractImage {
 
     public static HostedMethod replaceMethodRefTargetIfNotCompiled(HostedMetaAccess metaAccess, HostedMethod method) {
         if (isInjectedNotCompiled(method)) {
-            return metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD);
+            return metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.Methods.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD);
         }
         return method;
     }
@@ -1137,14 +1054,22 @@ public abstract class NativeImage extends AbstractImage {
 @AutomaticallyRegisteredFeature
 final class MethodPointerInvalidHandlerFeature implements InternalFeature {
     @Override
+    public void duringSetup(DuringSetupAccess access) {
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            LayeredCompilationSupport.singleton().registerCompilationBehavior(InvalidMethodPointerHandler.Methods.INVALID_VTABLE_ENTRY_HANDLER_METHOD,
+                            LayeredCompilationBehavior.Behavior.FULLY_DELAYED_TO_APPLICATION_LAYER);
+        }
+    }
+
+    @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
         Method invalidCodeAddressHandler = getInvalidCodeAddressHandler();
         if (invalidCodeAddressHandler != null) {
             access.registerAsRoot(invalidCodeAddressHandler, true, "Registered in " + MethodPointerInvalidHandlerFeature.class);
         }
-        access.registerAsRoot(InvalidMethodPointerHandler.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD, true, "Registered in " + MethodPointerInvalidHandlerFeature.class);
-        access.registerAsRoot(InvalidMethodPointerHandler.INVALID_VTABLE_ENTRY_HANDLER_METHOD, true, "Registered in " + MethodPointerInvalidHandlerFeature.class);
+        access.registerAsRoot(InvalidMethodPointerHandler.Methods.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD, true, "Registered in " + MethodPointerInvalidHandlerFeature.class);
+        access.registerAsRoot(InvalidMethodPointerHandler.Methods.INVALID_VTABLE_ENTRY_HANDLER_METHOD, true, "Registered in " + MethodPointerInvalidHandlerFeature.class);
     }
 
     static Method getInvalidCodeAddressHandler() {
@@ -1152,6 +1077,6 @@ final class MethodPointerInvalidHandlerFeature implements InternalFeature {
             /* Code offset 0 is in the initial layer, where the handler is already present. */
             return null;
         }
-        return InvalidMethodPointerHandler.INVALID_CODE_ADDRESS_HANDLER_METHOD;
+        return InvalidMethodPointerHandler.Methods.INVALID_CODE_ADDRESS_HANDLER_METHOD;
     }
 }

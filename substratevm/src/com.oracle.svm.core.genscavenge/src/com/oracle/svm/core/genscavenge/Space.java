@@ -34,6 +34,11 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.ChunkSpace;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.TlabDescriptor;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.genscavenge.GCImpl.ChunkReleaser;
 import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
@@ -52,7 +57,7 @@ import com.oracle.svm.shared.util.VMError;
  * Each Space keeps two collections: one of {@link AlignedHeapChunk} and one of
  * {@link UnalignedHeapChunk}.
  */
-public final class Space {
+public final class Space implements ChunkSpace {
     private final String name;
     private final String shortName;
     private final boolean isToSpace;
@@ -60,10 +65,10 @@ public final class Space {
     private final ChunksAccounting accounting;
 
     /* Heads and tails of the HeapChunk lists. */
-    private AlignedHeapChunk.AlignedHeader firstAlignedHeapChunk;
-    private AlignedHeapChunk.AlignedHeader lastAlignedHeapChunk;
-    private UnalignedHeapChunk.UnalignedHeader firstUnalignedHeapChunk;
-    private UnalignedHeapChunk.UnalignedHeader lastUnalignedHeapChunk;
+    private AlignedHeader firstAlignedHeapChunk;
+    private AlignedHeader lastAlignedHeapChunk;
+    private UnalignedHeader firstUnalignedHeapChunk;
+    private UnalignedHeader lastUnalignedHeapChunk;
 
     /**
      * Space creation is HOSTED_ONLY because all Spaces must be constructed during native image
@@ -86,14 +91,14 @@ public final class Space {
     }
 
     void clean(boolean cleanUnusedMemory, boolean cleanFillerObjectMemory) {
-        AlignedHeapChunk.AlignedHeader aChunk = getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
             AlignedHeapChunk.clean(aChunk, cleanUnusedMemory, cleanFillerObjectMemory);
             aChunk = HeapChunk.getNext(aChunk);
         }
         if (cleanUnusedMemory) {
             // Unaligned chunks never contain filler objects.
-            UnalignedHeapChunk.UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
+            UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
             while (uChunk.isNonNull()) {
                 UnalignedHeapChunk.clean(uChunk);
                 uChunk = HeapChunk.getNext(uChunk);
@@ -177,12 +182,12 @@ public final class Space {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public void walkObjects(ObjectVisitor visitor) {
-        AlignedHeapChunk.AlignedHeader aChunk = getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
             AlignedHeapChunk.walkObjects(aChunk, visitor);
             aChunk = HeapChunk.getNext(aChunk);
         }
-        UnalignedHeapChunk.UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
+        UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
         while (uChunk.isNonNull()) {
             UnalignedHeapChunk.walkObjects(uChunk, visitor);
             uChunk = HeapChunk.getNext(uChunk);
@@ -191,10 +196,10 @@ public final class Space {
 
     @Uninterruptible(reason = CORE_GC_CODE)
     void walkAlignedHeapChunks(AlignedHeapChunk.Visitor visitor) {
-        AlignedHeapChunk.AlignedHeader chunk = getFirstAlignedHeapChunk();
+        AlignedHeader chunk = getFirstAlignedHeapChunk();
         while (chunk.isNonNull()) {
             // Get the next chunk first in case the chunk gets unlinked by the visitor.
-            AlignedHeapChunk.AlignedHeader next = HeapChunk.getNext(chunk);
+            AlignedHeader next = HeapChunk.getNext(chunk);
             visitor.visitChunk(chunk);
             chunk = next;
         }
@@ -233,7 +238,7 @@ public final class Space {
     }
 
     @Uninterruptible(reason = CORE_GC_CODE)
-    void appendAlignedHeapChunk(AlignedHeapChunk.AlignedHeader aChunk) {
+    void appendAlignedHeapChunk(AlignedHeader aChunk) {
         assert VMOperation.isInProgressAtSafepoint();
         appendAlignedHeapChunkUnsafe(aChunk);
     }
@@ -243,8 +248,8 @@ public final class Space {
      * between threads. If possible, please use {@link #appendAlignedHeapChunk} instead.
      */
     @Uninterruptible(reason = "GC must see a consistent state.")
-    public void appendAlignedHeapChunkUnsafe(AlignedHeapChunk.AlignedHeader aChunk) {
-        AlignedHeapChunk.AlignedHeader oldLast = getLastAlignedHeapChunk();
+    public void appendAlignedHeapChunkUnsafe(AlignedHeader aChunk) {
+        AlignedHeader oldLast = getLastAlignedHeapChunk();
         HeapChunk.setSpace(aChunk, this);
         HeapChunk.setPrevious(aChunk, oldLast);
         HeapChunk.setNext(aChunk, Word.nullPointer());
@@ -260,11 +265,11 @@ public final class Space {
     }
 
     @Uninterruptible(reason = "GC must see a consistent state.")
-    void extractAlignedHeapChunk(AlignedHeapChunk.AlignedHeader aChunk) {
+    void extractAlignedHeapChunk(AlignedHeader aChunk) {
         assert VMOperation.isGCInProgress() : "Should only be called by the collector.";
 
-        AlignedHeapChunk.AlignedHeader chunkNext = HeapChunk.getNext(aChunk);
-        AlignedHeapChunk.AlignedHeader chunkPrev = HeapChunk.getPrevious(aChunk);
+        AlignedHeader chunkNext = HeapChunk.getNext(aChunk);
+        AlignedHeader chunkPrev = HeapChunk.getPrevious(aChunk);
         if (chunkPrev.isNonNull()) {
             HeapChunk.setNext(chunkPrev, chunkNext);
         } else {
@@ -288,14 +293,14 @@ public final class Space {
     }
 
     @Uninterruptible(reason = "GC must see a consistent state.")
-    void appendUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader uChunk) {
+    void appendUnalignedHeapChunk(UnalignedHeader uChunk) {
         /*
          * This method is used both during a VM operation and while detaching a thread. So, it
          * cannot check more than that there is some mutual exclusion.
          */
         VMError.guarantee(ThreadsLock.hasWriteAccess(), "Trying to append an unaligned chunk but no mutual exclusion.");
 
-        UnalignedHeapChunk.UnalignedHeader oldLast = getLastUnalignedHeapChunk();
+        UnalignedHeader oldLast = getLastUnalignedHeapChunk();
         HeapChunk.setSpace(uChunk, this);
         HeapChunk.setPrevious(uChunk, oldLast);
         HeapChunk.setNext(uChunk, Word.nullPointer());
@@ -311,11 +316,11 @@ public final class Space {
     }
 
     @Uninterruptible(reason = "GC must see a consistent state.")
-    void extractUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader uChunk) {
+    void extractUnalignedHeapChunk(UnalignedHeader uChunk) {
         assert VMOperation.isGCInProgress() : "Trying to extract an unaligned chunk but not in a VMOperation.";
 
-        UnalignedHeapChunk.UnalignedHeader chunkNext = HeapChunk.getNext(uChunk);
-        UnalignedHeapChunk.UnalignedHeader chunkPrev = HeapChunk.getPrevious(uChunk);
+        UnalignedHeader chunkNext = HeapChunk.getNext(uChunk);
+        UnalignedHeader chunkPrev = HeapChunk.getPrevious(uChunk);
         if (chunkPrev.isNonNull()) {
             HeapChunk.setNext(chunkPrev, chunkNext);
         } else {
@@ -335,42 +340,42 @@ public final class Space {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public AlignedHeapChunk.AlignedHeader getFirstAlignedHeapChunk() {
+    public AlignedHeader getFirstAlignedHeapChunk() {
         return firstAlignedHeapChunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void setFirstAlignedHeapChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    private void setFirstAlignedHeapChunk(AlignedHeader chunk) {
         firstAlignedHeapChunk = chunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    AlignedHeapChunk.AlignedHeader getLastAlignedHeapChunk() {
+    AlignedHeader getLastAlignedHeapChunk() {
         return lastAlignedHeapChunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void setLastAlignedHeapChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    private void setLastAlignedHeapChunk(AlignedHeader chunk) {
         lastAlignedHeapChunk = chunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public UnalignedHeapChunk.UnalignedHeader getFirstUnalignedHeapChunk() {
+    public UnalignedHeader getFirstUnalignedHeapChunk() {
         return firstUnalignedHeapChunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void setFirstUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader chunk) {
+    private void setFirstUnalignedHeapChunk(UnalignedHeader chunk) {
         this.firstUnalignedHeapChunk = chunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    UnalignedHeapChunk.UnalignedHeader getLastUnalignedHeapChunk() {
+    UnalignedHeader getLastUnalignedHeapChunk() {
         return lastUnalignedHeapChunk;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void setLastUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader chunk) {
+    private void setLastUnalignedHeapChunk(UnalignedHeader chunk) {
         lastUnalignedHeapChunk = chunk;
     }
 
@@ -380,16 +385,16 @@ public final class Space {
          * Absorb the chunks of a source into this Space. I cannot just copy the lists, because each
          * HeapChunk has a reference to the Space it is in, so I have to touch them all.
          */
-        AlignedHeapChunk.AlignedHeader aChunk = src.getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = src.getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
-            AlignedHeapChunk.AlignedHeader next = HeapChunk.getNext(aChunk);
+            AlignedHeader next = HeapChunk.getNext(aChunk);
             src.extractAlignedHeapChunk(aChunk);
             appendAlignedHeapChunk(aChunk);
             aChunk = next;
         }
-        UnalignedHeapChunk.UnalignedHeader uChunk = src.getFirstUnalignedHeapChunk();
+        UnalignedHeader uChunk = src.getFirstUnalignedHeapChunk();
         while (uChunk.isNonNull()) {
-            UnalignedHeapChunk.UnalignedHeader next = HeapChunk.getNext(uChunk);
+            UnalignedHeader next = HeapChunk.getNext(uChunk);
             src.extractUnalignedHeapChunk(uChunk);
             appendUnalignedHeapChunk(uChunk);
             uChunk = next;
@@ -414,7 +419,7 @@ public final class Space {
         } else if (VMOperation.isInProgressAtSafepoint()) {
             /* Verify that there are no threads that have a TLAB. */
             for (IsolateThread thread = VMThreads.firstThread(); thread.isNonNull(); thread = VMThreads.nextThread(thread)) {
-                ThreadLocalAllocation.Descriptor tlab = ThreadLocalAllocation.getTlab(thread);
+                TlabDescriptor tlab = ThreadLocalAllocation.getTlab(thread);
                 if (tlab.getAlignedAllocationStart(SubstrateAllocationSnippets.TLAB_START_IDENTITY).isNonNull() || tlab.getUnalignedChunk().isNonNull()) {
                     return false;
                 }
@@ -437,7 +442,7 @@ public final class Space {
 
     private UnsignedWord computeAlignedObjectBytes() {
         UnsignedWord result = Word.zero();
-        AlignedHeapChunk.AlignedHeader aChunk = getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
             UnsignedWord allocatedBytes = HeapChunk.getTopOffset(aChunk).subtract(AlignedHeapChunk.getObjectsStartOffset());
             result = result.add(allocatedBytes);
@@ -448,7 +453,7 @@ public final class Space {
 
     private UnsignedWord computeUnalignedObjectBytes() {
         UnsignedWord result = Word.zero();
-        UnalignedHeapChunk.UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
+        UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
         while (uChunk.isNonNull()) {
             UnsignedWord allocatedBytes = HeapChunk.getTopOffset(uChunk).subtract(UnalignedHeapChunk.getObjectStartOffset(uChunk));
             result = result.add(allocatedBytes);
@@ -459,7 +464,7 @@ public final class Space {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public boolean contains(Pointer p) {
-        AlignedHeapChunk.AlignedHeader aChunk = getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
             Pointer start = AlignedHeapChunk.getObjectsStart(aChunk);
             if (start.belowOrEqual(p) && p.belowThan(HeapChunk.getTopPointer(aChunk))) {
@@ -468,7 +473,7 @@ public final class Space {
             aChunk = HeapChunk.getNext(aChunk);
         }
 
-        UnalignedHeapChunk.UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
+        UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
         while (uChunk.isNonNull()) {
             Pointer start = UnalignedHeapChunk.getObjectStart(uChunk);
             if (start.belowOrEqual(p) && p.belowThan(HeapChunk.getTopPointer(uChunk))) {
@@ -480,7 +485,7 @@ public final class Space {
     }
 
     public boolean printLocationInfo(Log log, Pointer p) {
-        AlignedHeapChunk.AlignedHeader aChunk = getFirstAlignedHeapChunk();
+        AlignedHeader aChunk = getFirstAlignedHeapChunk();
         while (aChunk.isNonNull()) {
             if (HeapChunk.asPointer(aChunk).belowOrEqual(p) && p.belowThan(HeapChunk.getEndPointer(aChunk))) {
                 boolean unusablePart = p.aboveOrEqual(HeapChunk.getTopPointer(aChunk));
@@ -490,7 +495,7 @@ public final class Space {
             aChunk = HeapChunk.getNext(aChunk);
         }
 
-        UnalignedHeapChunk.UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
+        UnalignedHeader uChunk = getFirstUnalignedHeapChunk();
         while (uChunk.isNonNull()) {
             if (HeapChunk.asPointer(uChunk).belowOrEqual(p) && p.belowThan(HeapChunk.getEndPointer(uChunk))) {
                 boolean unusablePart = p.aboveOrEqual(HeapChunk.getTopPointer(uChunk));
@@ -502,7 +507,7 @@ public final class Space {
         return false;
     }
 
-    private void printChunkInfo(Log log, HeapChunk.Header<?> chunk, String chunkType, boolean unusablePart) {
+    private void printChunkInfo(Log log, Header<?> chunk, String chunkType, boolean unusablePart) {
         String toSpace = isToSpace ? "-T" : "";
         String unusable = unusablePart ? "unusable part of " : "";
         log.string("points into ").string(unusable).string(chunkType).string(" chunk ").zhex(chunk).spaces(1);

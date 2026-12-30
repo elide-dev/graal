@@ -29,6 +29,8 @@ import java.util.function.Function;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.guest.staging.util.ImageHeapCollectionSupport;
+import com.oracle.svm.guest.staging.util.ImageHeapList.HostedImageHeapList;
+import com.oracle.svm.guest.staging.util.ImageHeapMap.HostedImageHeapMap;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestInvoked;
@@ -57,9 +59,19 @@ final class GuestImageHeapCollectionSupport {
         JavaConstant support = GuestImageSingletonSupport.lookup(type);
         ResolvedJavaMethod replaceMethod = guest.lookupMethod(type, "replaceHostedWithRuntime", Object.class);
 
+        ResolvedJavaType hostedMap = guest.lookupType(HostedImageHeapMap.class);
+        ResolvedJavaType hostedList = guest.lookupType(HostedImageHeapList.class);
         return constant -> {
-            if (constant instanceof PatchedWordConstant) {
+            if (constant instanceof PatchedWordConstant || constant.isNull()) {
                 return constant;
+            }
+            /* Only these two final classes have a runtime counterpart. Avoid entering the guest
+             * for every other heap edge, including during fixed-point verification. */
+            if (guest.isFullyIsolated()) {
+                ResolvedJavaType actual = guest.getProviders().getMetaAccess().lookupJavaType(constant);
+                if (!actual.equals(hostedMap) && !actual.equals(hostedList)) {
+                    return constant;
+                }
             }
             return guest.invoke(replaceMethod, support, constant);
         };

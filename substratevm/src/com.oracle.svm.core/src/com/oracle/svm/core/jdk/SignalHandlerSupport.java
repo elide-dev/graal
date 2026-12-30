@@ -28,6 +28,8 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.IsolateListenerSupport;
 import com.oracle.svm.core.IsolateListenerSupport.IsolateListener;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -85,11 +87,12 @@ class SignalHandlerFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (ImageSingletons.contains(SignalHandlerSupport.class)) {
             SignalHandlerSupport support = SignalHandlerSupport.singleton();
-            RuntimeSupport.getRuntimeSupport().addTearDownHook(new StopDispatcherThread());
-            IsolateListenerSupport.singleton().register(support);
+            GuestRuntimeHooks.addTearDownHook(StopDispatcherThread.class);
+            IsolateListenerSupport.registerSingleton(SignalHandlerSupport.class, support);
         } else {
             /* Fallback for platforms where there is no signal handling implementation. */
             ImageSingletons.add(SignalHandlerSupport.class, new NoSignalHandlerSupport());
+            GuestImageSingletonSupport.installRuntimeInstance(NoSignalHandlerSupport.class, SignalHandlerSupport.class);
         }
     }
 }

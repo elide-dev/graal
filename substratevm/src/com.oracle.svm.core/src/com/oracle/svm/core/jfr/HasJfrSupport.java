@@ -40,6 +40,15 @@ import jdk.graal.compiler.api.replacements.Fold;
  * mean that JFR is really enabled at runtime.
  */
 public class HasJfrSupport implements BooleanSupplier {
+    @Fold
+    public static boolean shouldRegisterVThreadsEagerly() {
+        /*
+         * In a signal handler, we can only execute async-signal-safe code. Registering vthreads
+         * in the thread repository is therefore impossible, and we need to do that eagerly.
+         */
+        return get() && JfrOptions.SignalHandlerBasedExecutionSampler.getValue();
+    }
+
     @Override
     public boolean getAsBoolean() {
         return get();

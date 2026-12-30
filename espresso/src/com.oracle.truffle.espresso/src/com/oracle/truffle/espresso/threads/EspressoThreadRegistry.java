@@ -171,6 +171,7 @@ public final class EspressoThreadRegistry extends ContextAccessImpl {
      */
     @SuppressFBWarnings(value = "NN", justification = "Removing a thread from the active set is the state change we need.")
     public boolean unregisterThread(StaticObject thread) {
+        Thread hostThread;
         synchronized (activeThreadLock) {
             if (!activeThreads.remove(thread)) {
                 // Already unregistered
@@ -181,7 +182,7 @@ public final class EspressoThreadRegistry extends ContextAccessImpl {
                 long guestId = getThreadAccess().getThreadId(thread);
                 return String.format("unregisterThread([GUEST:%s, %d])", guestName, guestId);
             });
-            Thread hostThread = getThreadAccess().getHost(thread);
+            hostThread = getThreadAccess().getHost(thread);
             int id = Math.toIntExact(getThreadId(hostThread));
             if (id == mainThreadId) {
                 mainThreadId = -1;
@@ -212,7 +213,11 @@ public final class EspressoThreadRegistry extends ContextAccessImpl {
                 }
             }
         }
-        getLanguage().getThreadLocalState().clearCurrentThread(thread);
+        // During context disposal Truffle can unregister inactive host threads from a
+        // different thread. Its own thread-local state belongs to the disposing thread.
+        if (hostThread == Thread.currentThread()) {
+            getLanguage().getThreadLocalState().clearCurrentThread(thread);
+        }
         getContext().notifyShutdownSynchronizer();
         return true;
     }

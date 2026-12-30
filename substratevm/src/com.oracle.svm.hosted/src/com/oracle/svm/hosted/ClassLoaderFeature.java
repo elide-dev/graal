@@ -110,6 +110,11 @@ public class ClassLoaderFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ResourceLoaderKeys.initializeHostedResourceLoaderSupport(appClassLoader, platformClassLoader, bootClassLoader, ClassLoaderFeature::getRuntimeClassLoader);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var initialize = guest.lookupMethod(guest.lookupType(ResourceLoaderKeys.class), "initializeGuestResourceLoaderSupport", ClassLoader.class);
+            guest.invokeStatic(initialize, BootLoaderSupport.getGuestBootLoader());
+        }
     }
 
     @Override
@@ -122,7 +127,8 @@ public class ClassLoaderFeature implements InternalFeature {
 
         var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            access.registerObjectReplacer(this::runtimeClassLoaderObjectReplacer);
+            // Only the two builder loaders recognized by replaceWithAppClassLoader need remapping.
+            accessImpl.registerTypedObjectReplacer(this::runtimeClassLoaderObjectReplacer, NativeImageSystemClassLoader.class, NativeImageClassLoader.class);
             if (ImageLayerBuildingSupport.buildingInitialLayer()) {
                 accessImpl.registerObjectReachabilityHandler(classLoader -> {
                     if (HostedClassLoaderPackageManagement.isGeneratedSerializationClassLoader(classLoader)) {
@@ -132,12 +138,21 @@ public class ClassLoaderFeature implements InternalFeature {
             }
         } else {
             var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
-            // JVMCI migration blocked by GR-72593: Migrate ClassLoaderFeature to terminus
-            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> (ImageHeapConstant) replaceClassLoadersWithLayerConstant(registry,
-                            hostedValuesProvider.asObject(Object.class, constant)));
-            // relink packages defined in the prior layers
-            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> packageManager.replaceWithPriorLayerPackage(
-                            hostedValuesProvider.asObject(Object.class, constant)));
+            var elements = GuestAccess.elements();
+            var hostVM = accessImpl.getHostVM();
+            // GR-72593: Layer lookups still require the hosted loaders and packages.
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> {
+                if (hostVM.isRelocatedPointer(constant)) {
+                    return null;
+                }
+                if (elements.java_lang_ClassLoader.isInstance(constant)) {
+                    return (ImageHeapConstant) replaceClassLoadersWithLayerConstant(registry, hostedValuesProvider.asObject(ClassLoader.class, constant));
+                }
+                if (elements.java_lang_Package.isInstance(constant)) {
+                    return packageManager.replaceWithPriorLayerPackage(hostedValuesProvider.asObject(Package.class, constant));
+                }
+                return null;
+            });
         }
     }
 
@@ -213,11 +228,15 @@ public class ClassLoaderFeature implements InternalFeature {
         }
     }
 
-    static final class TraditionalPackageMapTransformer extends PackageMapTransformer {
+    static final class TraditionalPackageMapTransformer implements JVMCIFieldValueTransformer {
+        @Override
+        public boolean isAvailable() {
+            return BuildPhaseProvider.isHostedUniverseBuilt();
+        }
 
         @Override
-        public Object transform(Object receiver, Object originalValue) {
-            return doTransform(receiver, originalValue);
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            return HostedClassLoaderPackageManagement.singleton().getGuestPackages(receiver);
         }
     }
 

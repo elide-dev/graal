@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,12 +27,14 @@ package com.oracle.svm.hosted.jdk;
 import java.util.concurrent.ForkJoinPool;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jdk.DeferredCommonPool;
+import com.oracle.svm.guest.staging.core.jdk.DeferredCommonPool;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.JavaConstant;
 
@@ -43,34 +45,19 @@ class ForkJoinPoolFeature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant commonPool = guest.invokeStatic(guest.lookupMethod(guest.lookupType(ForkJoinPool.class), "commonPool"));
         CrossLayerConstantRegistry registry = CrossLayerConstantRegistry.singletonOrNull();
         if (ImageLayerBuildingSupport.buildingExtensionLayer() && registry.constantExists(KEY_NAME)) {
-            var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
-            var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
-            // JVMCI migration blocked by GR-80268: Migrate ForkJoinPoolFeature to Terminus
-            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> (ImageHeapConstant) replaceCommonPoolWithLayerConstant(registry,
-                            hostedValuesProvider.asObject(Object.class, constant)));
+            accessImpl.registerJVMCIObjectToConstantReplacer(source -> commonPool.equals(source) ? (ImageHeapConstant) registry.getConstant(KEY_NAME) : null);
         } else {
-            var commonPool = new DeferredCommonPool();
-            access.registerObjectReplacer(obj -> replaceCommonPoolWithRuntimeObject(obj, commonPool));
+            JavaConstant deferredPool = JVMCIReflectionUtil.newInstance(guest.lookupType(DeferredCommonPool.class));
+            accessImpl.registerJVMCIObjectReplacer(source -> commonPool.equals(source) ? deferredPool : source);
 
             if (ImageLayerBuildingSupport.buildingSharedLayer()) {
-                registry.registerConstantCandidate(KEY_NAME, commonPool);
+                registry.registerConstantCandidate(KEY_NAME, guest.asHostObject(DeferredCommonPool.class, deferredPool));
             }
         }
-    }
-
-    private static Object replaceCommonPoolWithRuntimeObject(Object original, DeferredCommonPool commonPool) {
-        if (original == ForkJoinPool.commonPool()) {
-            return commonPool;
-        }
-        return original;
-    }
-
-    private static JavaConstant replaceCommonPoolWithLayerConstant(CrossLayerConstantRegistry registry, Object original) {
-        if (original == ForkJoinPool.commonPool()) {
-            return registry.getConstant(KEY_NAME);
-        }
-        return null;
     }
 }

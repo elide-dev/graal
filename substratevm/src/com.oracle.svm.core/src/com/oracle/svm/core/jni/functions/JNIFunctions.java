@@ -58,17 +58,22 @@ import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.configure.ClassNameSupport;
-import com.oracle.svm.core.JavaMemoryUtil;
 import com.oracle.svm.core.MissingRegistrationUtils;
+import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.guest.staging.core.JavaMemoryUtil;
 import com.oracle.svm.guest.staging.core.handles.PrimitiveArrayView;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleField;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethodDescriptor;
+import com.oracle.svm.guest.staging.core.util.ArrayUtil;
 import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.core.hub.RuntimeReflectionMetadata;
 import com.oracle.svm.core.hub.crema.CremaResolvedJavaField;
@@ -87,9 +92,6 @@ import com.oracle.svm.core.jni.JNIThreadLocalPendingException;
 import com.oracle.svm.core.jni.JNIThreadLocalPrimitiveArrayViews;
 import com.oracle.svm.core.jni.JNIThreadOwnedMonitors;
 import com.oracle.svm.core.jni.MissingJNIRegistrationUtils;
-import com.oracle.svm.core.jni.access.JNIAccessibleField;
-import com.oracle.svm.core.jni.access.JNIAccessibleMethod;
-import com.oracle.svm.core.jni.access.JNIAccessibleMethodDescriptor;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.core.jni.access.JNIReflectionDictionary;
 import com.oracle.svm.core.jni.functions.JNIFunctions.Support.JNIEnvEnterFatalOnFailurePrologue;
@@ -129,7 +131,6 @@ import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.Target_java_lang_BaseVirtualThread;
 import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
 import com.oracle.svm.core.thread.VMThreads.SafepointBehavior;
-import com.oracle.svm.core.util.ArrayUtil;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.function.CEntryPointActions;
@@ -2149,7 +2150,7 @@ public final class JNIFunctions {
             if (RuntimeClassLoading.isSupported() && InterpreterJNIFieldIds.isInterpreterFieldId(fieldId)) {
                 return InterpreterJNIFieldIds.getInstanceFieldOffset(fieldId);
             }
-            return JNIAccessibleField.getOffsetFromId(fieldId).rawValue();
+            return JNIAccessibleField.getOffsetFromId((UnsignedWord) fieldId).rawValue();
         }
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -2157,7 +2158,7 @@ public final class JNIFunctions {
             if (RuntimeClassLoading.isSupported() && InterpreterJNIFieldIds.isInterpreterFieldId(fieldId)) {
                 return InterpreterJNIFieldIds.getStaticFieldOffset(fieldId);
             }
-            return JNIAccessibleField.getOffsetFromId(fieldId).rawValue();
+            return JNIAccessibleField.getOffsetFromId((UnsignedWord) fieldId).rawValue();
         }
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -2165,7 +2166,8 @@ public final class JNIFunctions {
             if (InterpreterSupport.isEnabled() && InterpreterJNIFieldIds.isInterpreterFieldId(fieldId)) {
                 return InterpreterSupport.singleton().getJNIStaticFieldBase(fieldId, primitive);
             }
-            return primitive ? JNIAccessibleField.getStaticPrimitiveFieldsAtRuntime(fieldId) : JNIAccessibleField.getStaticObjectFieldsAtRuntime(fieldId);
+            int layer = JNIAccessibleField.getLayerNumberFromId((UnsignedWord) fieldId);
+            return primitive ? StaticFieldsSupport.getStaticPrimitiveFieldsAtRuntime(layer) : StaticFieldsSupport.getStaticObjectFieldsAtRuntime(layer);
         }
 
         static CShortPointer getNulTerminatedStringCharsAndPin(JNIObjectHandle hstr, CCharPointer isCopy) {

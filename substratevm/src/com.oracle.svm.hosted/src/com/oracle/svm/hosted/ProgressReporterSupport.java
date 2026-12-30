@@ -38,12 +38,11 @@ import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.jdk.resources.NativeImageResourceFileSystem;
-import com.oracle.svm.core.jni.access.JNIAccessibleClass;
-import com.oracle.svm.core.jni.access.JNIReflectionDictionary;
 import com.oracle.svm.hosted.FeatureImpl.AfterCompilationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeImageWriteAccessImpl;
 import com.oracle.svm.hosted.ProgressReporter.DirectPrinter;
 import com.oracle.svm.hosted.jdk.JNIRegistrationSupport;
+import com.oracle.svm.hosted.jni.JNIAccessFeature;
 import com.oracle.svm.hosted.util.CPUTypeAArch64;
 import com.oracle.svm.hosted.util.CPUTypeAMD64;
 import com.oracle.svm.hosted.util.CPUTypeRISCV64;
@@ -132,20 +131,15 @@ public class ProgressReporterSupport {
     }
 
     private static boolean recommendTraceAgentForAWT() {
-        if (!ImageSingletons.contains(JNIRegistrationSupport.class) || !ImageSingletons.contains(JNIReflectionDictionary.class)) {
+        if (!ImageSingletons.contains(JNIRegistrationSupport.class) || !ImageSingletons.contains(JNIAccessFeature.class)) {
             return false;
         }
         if (!JNIRegistrationSupport.singleton().isCurrentLayerRegisteredLibrary("awt")) {
             return false; // AWT not used
         }
         // check if any class located in java.awt or sun.awt is registered for JNI access
-        for (JNIAccessibleClass clazz : JNIReflectionDictionary.currentLayer().getClasses()) {
-            String className = clazz.getClassObject().getName();
-            if (className.startsWith("java.awt") || className.startsWith("sun.awt")) {
-                return false;
-            }
-        }
-        return true;
+        JNIAccessFeature jni = JNIAccessFeature.singleton();
+        return !jni.containsClassInPackage("java.awt") && !jni.containsClassInPackage("sun.awt");
     }
 
     public record UserRecommendation(String id, String description, Supplier<Boolean> isApplicable) {

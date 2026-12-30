@@ -24,14 +24,34 @@
  */
 package com.oracle.svm.graal.stubs;
 
+import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX;
+
+import java.util.EnumSet;
+
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
+import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheckImpl;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.graal.copying.RawMemCopyNode;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.graal.RuntimeCPUFeatureRegion;
+import com.oracle.svm.guest.staging.graal.stubs.ArrayCopyRuntimeCalls;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+
+import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInlineOnlyInvocationPlugin;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
+import jdk.graal.compiler.phases.util.Providers;
+import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @AutomaticallyRegisteredFeature
 @Platforms(InternalPlatform.NATIVE_ONLY.class)
@@ -45,6 +65,32 @@ class ArrayCopyForeignCallsFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         BeforeAnalysisAccessImpl impl = (BeforeAnalysisAccessImpl) access;
         impl.registerForeignCallRoots(SubstrateArrayCopyLookup.FOREIGN_CALLS, "Array copy foreign calls, registered in " + ArrayCopyForeignCallsFeature.class);
+    }
+
+    @Override
+    public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
+        Registration registration = new Registration(plugins.getInvocationPlugins(), ArrayCopyRuntimeCalls.class);
+        registration.register(new RequiredInlineOnlyInvocationPlugin("isAVXSupported") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused) {
+                return RuntimeCPUFeatureCheckImpl.intrinsify(b, AVX);
+            }
+        });
+        registration.register(new RequiredInlineOnlyInvocationPlugin("copyRawMemory", char.class, boolean.class, Word.class, Word.class, Word.class, boolean.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode elementType, ValueNode disjoint, ValueNode source, ValueNode destination,
+                            ValueNode length, ValueNode useAVX) {
+                GraalError.guarantee(elementType.isConstant() && disjoint.isConstant() && useAVX.isConstant(), "Array copy kind, direction and AVX mode must be constant");
+                JavaKind kind = JavaKind.fromPrimitiveOrVoidTypeChar((char) elementType.asJavaConstant().asInt());
+                boolean isDisjoint = disjoint.asJavaConstant().asInt() != 0;
+                if (useAVX.asJavaConstant().asInt() != 0) {
+                    RuntimeCPUFeatureRegion.GraphBuilder.addInRegion(b, EnumSet.of(AVX), new RawMemCopyNode(kind, isDisjoint, source, destination, length, AVX));
+                } else {
+                    b.add(new RawMemCopyNode(kind, isDisjoint, source, destination, length));
+                }
+                return true;
+            }
+        });
     }
 
     @Override

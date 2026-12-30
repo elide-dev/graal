@@ -49,7 +49,6 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import jdk.graal.compiler.vmaccess.InvocationException;
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -60,6 +59,7 @@ import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.serviceprovider.GraalServices;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
 import jdk.graal.compiler.vmaccess.ResolvedJavaModuleLayer;
 import jdk.graal.compiler.vmaccess.ResolvedJavaPackage;
@@ -116,6 +116,23 @@ public final class GuestAccess implements VMAccess {
         this.snippetReflection = providers.getSnippetReflection();
         /* This must be last because it needs a fully initialized GuestAccess instance. */
         this.elements = new GuestElementsImpl();
+    }
+
+    /** A failure during option parsing may precede VM selection. Do not create a VM on exit. */
+    public static void closeIfInitialized() {
+        if (providersInit != null) {
+            singleton.close();
+        }
+    }
+
+    @Override
+    public void close() {
+        delegate.close();
+    }
+
+    @Override
+    public GuestScope enterGuestScope() {
+        return delegate.enterGuestScope();
     }
 
     @Override
@@ -333,6 +350,21 @@ public final class GuestAccess implements VMAccess {
         return typeCache.computeIfAbsent(cls, metaAccess::lookupJavaType);
     }
 
+    /**
+     * Look up an optional runtime type without requiring the isolated guest to contain a
+     * builder-only class. Required lookups must continue to use {@link #lookupType(Class)}.
+     */
+    public ResolvedJavaType optionalLookupType(Class<?> cls) {
+        if (!isFullyIsolated() || cls.isPrimitive()) {
+            return lookupType(cls);
+        }
+        if (cls.isArray()) {
+            ResolvedJavaType component = optionalLookupType(cls.getComponentType());
+            return component == null ? null : component.getArrayClass();
+        }
+        return lookupType(cls.getName());
+    }
+
     public ResolvedJavaMethod lookupMethod(Executable exe) {
         return methodCache.computeIfAbsent(exe, metaAccess::lookupJavaMethod);
     }
@@ -457,6 +489,18 @@ public final class GuestAccess implements VMAccess {
     }
 
     /**
+     * Publish a target property to hosted code in both contexts. Only explicit build-time
+     * properties belong here. The builder VM's own system properties remain private.
+     */
+    public void setBuildTimeProperty(String key, String value) {
+        System.setProperty(key, value);
+        if (isFullyIsolated()) {
+            var setter = lookupMethod(lookupType(System.class), "setProperty", String.class, String.class);
+            invokeStatic(setter, asGuestString(key), asGuestString(value));
+        }
+    }
+
+    /**
      * Converts the host string {@code value} to a guest instance and returns a reference to it as a
      * {@link JavaConstant}.
      */
@@ -487,7 +531,7 @@ public final class GuestAccess implements VMAccess {
     /**
      * Decodes the elements of a guest array while preserving null entries as guest null constants.
      */
-    Stream<JavaConstant> asGuestArrayElementsAllowingNull(JavaConstant array, ResolvedJavaType expectedComponentClass) {
+    public Stream<JavaConstant> asGuestArrayElementsAllowingNull(JavaConstant array, ResolvedJavaType expectedComponentClass) {
         return readGuestArrayElements(array, expectedComponentClass, true);
     }
 
@@ -729,6 +773,11 @@ public final class GuestAccess implements VMAccess {
         return delegate.owns(value);
     }
 
+    @Override
+    public void link(ResolvedJavaType type) {
+        delegate.link(isFullyIsolated() ? OriginalClassProvider.getOriginalType(type) : type);
+    }
+
     /**
      * Invokes the provided method. Unlike {@link VMAccess#invoke}, this method rethrows builder
      * exceptions returned through host proxies directly instead of wrapping them in an
@@ -815,6 +864,11 @@ public final class GuestAccess implements VMAccess {
     @Override
     public ResolvedJavaType lookupAppClassLoaderType(String name) {
         return delegate.lookupAppClassLoaderType(name);
+    }
+
+    @Override
+    public ResolvedJavaType lookupAppClassLoaderTypeForMetadata(String name) {
+        return delegate.lookupAppClassLoaderTypeForMetadata(name);
     }
 
     @Override

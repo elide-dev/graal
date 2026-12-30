@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.code;
 
-import static com.oracle.svm.core.MissingRegistrationUtils.throwMissingRegistrationErrors;
-
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
@@ -44,6 +42,7 @@ import org.graalvm.nativeimage.impl.InternalPlatform;
 import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.RuntimeMetadataDecoderSupport;
+import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.reflect.target.ReflectionObjectFactory;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Executable;
@@ -439,7 +438,7 @@ public class RuntimeMetadataDecoderImpl implements RuntimeMetadataDecoder {
              * Query conditions are only checked when missing registrations throw. Without that
              * option, keeping them would only make their metadata class reachable in every image.
              */
-            return throwMissingRegistrationErrors() ? accessMetadata.withQueryConditions(queryMetadata) : accessMetadata;
+            return GuestStagingDependencyBridge.singleton().throwMissingRegistrationErrors() ? accessMetadata.withQueryConditions(queryMetadata) : accessMetadata;
         }
     }
 

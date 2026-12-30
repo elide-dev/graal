@@ -27,19 +27,53 @@ package com.oracle.svm.guest.staging.reflect.target;
 import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+
+/**
+ * Keep the encodings used by field recomputations in the VM that owns the reflection objects.
+ * Equal copies of a member share the encodings of its root.
+ *
+ * GR-71595: Check consistency of the encoded data across layers.
+ */
 @Platforms(Platform.HOSTED_ONLY.class)
-public interface EncodedRuntimeMetadataSupplier {
-    byte[] getAnnotationsEncoding(AccessibleObject object);
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
+public final class EncodedRuntimeMetadataSupplier {
+    private record Encodings(byte[] annotations, byte[] typeAnnotations, byte[] parameterAnnotations, byte[] parameters, byte[] annotationDefault) {
+    }
 
-    byte[] getParameterAnnotationsEncoding(Executable object);
+    private static final Encodings EMPTY = new Encodings(null, null, null, null, null);
+    private final Map<AccessibleObject, Encodings> entries = new HashMap<>();
 
-    byte[] getAnnotationDefaultEncoding(Method object);
+    public void put(AccessibleObject member, byte[] annotations, byte[] typeAnnotations, byte[] parameterAnnotations, byte[] parameters, byte[] annotationDefault) {
+        entries.put(member, new Encodings(annotations, typeAnnotations, parameterAnnotations, parameters, annotationDefault));
+    }
 
-    byte[] getTypeAnnotationsEncoding(AccessibleObject object);
+    byte[] getAnnotationsEncoding(AccessibleObject object) {
+        return entries.getOrDefault(object, EMPTY).annotations();
+    }
 
-    byte[] getReflectParametersEncoding(Executable object);
+    byte[] getParameterAnnotationsEncoding(Executable object) {
+        return entries.getOrDefault(object, EMPTY).parameterAnnotations();
+    }
+
+    byte[] getAnnotationDefaultEncoding(Method object) {
+        return entries.getOrDefault(object, EMPTY).annotationDefault();
+    }
+
+    byte[] getTypeAnnotationsEncoding(AccessibleObject object) {
+        return entries.getOrDefault(object, EMPTY).typeAnnotations();
+    }
+
+    byte[] getReflectParametersEncoding(Executable object) {
+        return entries.getOrDefault(object, EMPTY).parameters();
+    }
 }

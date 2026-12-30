@@ -30,6 +30,7 @@ import org.graalvm.word.Pointer;
 import com.oracle.svm.core.MemoryWalker;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
+import com.oracle.svm.shared.meta.GuestFold;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -39,7 +40,7 @@ public interface AuxiliaryImageHeap {
         return ImageSingletons.contains(AuxiliaryImageHeap.class);
     }
 
-    @Fold
+    @GuestFold
     static AuxiliaryImageHeap singleton() {
         return ImageSingletons.lookup(AuxiliaryImageHeap.class);
     }

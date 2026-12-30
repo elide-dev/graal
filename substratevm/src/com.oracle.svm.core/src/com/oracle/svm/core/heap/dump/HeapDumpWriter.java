@@ -47,6 +47,7 @@ import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.NeverInline;
@@ -69,7 +70,6 @@ import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.VirtualFrame;
 import com.oracle.svm.core.heap.CodeReferenceMapDecoder;
 import com.oracle.svm.guest.staging.core.heap.FillerArray;
-import com.oracle.svm.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.NoAllocationVerifier;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;

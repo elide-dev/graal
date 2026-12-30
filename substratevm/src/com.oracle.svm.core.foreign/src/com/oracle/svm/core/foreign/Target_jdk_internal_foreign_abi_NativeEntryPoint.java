@@ -26,26 +26,17 @@ package com.oracle.svm.core.foreign;
 
 import java.lang.invoke.MethodType;
 
-import org.graalvm.nativeimage.MissingForeignRegistrationError;
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
 import com.oracle.svm.core.annotate.Inject;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
-import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.UserError.UserException;
-import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.GuestAccess;
 
 import jdk.internal.foreign.abi.ABIDescriptor;
 import jdk.internal.foreign.abi.NativeEntryPoint;
 import jdk.internal.foreign.abi.VMStorage;
-import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Packs the address of a {@code com.oracle.svm.hosted.foreign.DowncallStub} with some extra
@@ -56,17 +47,21 @@ import jdk.vm.ci.meta.JavaConstant;
 public final class Target_jdk_internal_foreign_abi_NativeEntryPoint {
 
     @Substitute //
-    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, declClass = MethodTypeTransformer.class) //
+    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, //
+                    declClassName = "com.oracle.svm.core.foreign.NativeEntryPointHelper$MethodTypeTransformer") //
     private MethodType methodType;
 
-    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, declClass = DowncallAddressTransformer.class) //
+    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, //
+                    declClassName = "com.oracle.svm.core.foreign.NativeEntryPointHelper$DowncallAddressTransformer") //
     final CFunctionPointer downcallStubPointer;
 
     @Inject //
-    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, declClass = CaptureMaskTransformer.class) //
+    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, //
+                    declClassName = "com.oracle.svm.core.foreign.NativeEntryPointHelper$CaptureMaskTransformer") //
     final int captureMask;
 
-    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, declClass = DowncallInvokerAddressTransformer.class) //
+    @RecomputeFieldValue(isFinal = true, kind = RecomputeFieldValue.Kind.Custom, //
+                    declClassName = "com.oracle.svm.core.foreign.NativeEntryPointHelper$DowncallInvokerAddressTransformer") //
     final CFunctionPointer downcallInvokerPointer;
 
     @Inject //
@@ -116,68 +111,5 @@ public final class Target_jdk_internal_foreign_abi_NativeEntryPoint {
     @Substitute
     public MethodType type() {
         return methodType;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    static final class MethodTypeTransformer implements FieldValueTransformer {
-        @Override
-        public Object transform(Object receiver, Object originalValue) {
-            assert receiver.getClass() == NativeEntryPoint.class;
-            return ((NativeEntryPoint) receiver).type();
-        }
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    static final class DowncallAddressTransformer implements FieldValueTransformer {
-        private final ForeignFunctionsRuntime foreignFunctionsRuntime = ForeignFunctionsRuntime.singleton();
-
-        @Override
-        public Object transform(Object receiver, Object originalValue) {
-            assert receiver.getClass() == NativeEntryPoint.class;
-            try {
-                JavaConstant nativeEntryPoint = GuestAccess.get().getSnippetReflection().forObject(receiver);
-                NativeEntryPointInfo nativeEntryPointInfo = NativeEntryPointHelper.extractNativeEntryPointInfo(nativeEntryPoint);
-                VMError.guarantee(nativeEntryPointInfo != null, "Cannot extract info for NativeEntryPoint because it is not in NEP_CACHE");
-                return foreignFunctionsRuntime.ensureDowncallStubCreated(nativeEntryPointInfo);
-            } catch (MissingForeignRegistrationError e) {
-                throw rethrowMissingForeignRegistrationError(e);
-            }
-        }
-
-        static UserException rethrowMissingForeignRegistrationError(MissingForeignRegistrationError e) {
-            /*
-             * MissingForeignRegistrationError is a LinkageError, which are deliberately ignored in
-             * the ImageHeapScanner when reading a hosted field value. Therefore, explicitly catch
-             * and rethrow with UserError.
-             */
-            throw UserError.abort(e, "Missing downcall stub registration");
-        }
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    static final class DowncallInvokerAddressTransformer implements FieldValueTransformer {
-        private final ForeignFunctionsRuntime foreignFunctionsRuntime = ForeignFunctionsRuntime.singleton();
-
-        @Override
-        public Object transform(Object receiver, Object originalValue) {
-            assert receiver.getClass() == NativeEntryPoint.class;
-            try {
-                return foreignFunctionsRuntime.ensureDowncallStubInvokerCreated(((NativeEntryPoint) receiver).type());
-            } catch (MissingForeignRegistrationError e) {
-                throw DowncallAddressTransformer.rethrowMissingForeignRegistrationError(e);
-            }
-        }
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    static final class CaptureMaskTransformer implements FieldValueTransformer {
-        @Override
-        public Object transform(Object receiver, Object originalValue) {
-            assert receiver.getClass() == NativeEntryPoint.class;
-            JavaConstant nativeEntryPoint = GuestAccess.get().getSnippetReflection().forObject(receiver);
-            JavaConstant cacheKeyConstant = NativeEntryPointHelper.findCacheKey(nativeEntryPoint);
-            VMError.guarantee(cacheKeyConstant != null, "Cannot extract capture mask for NativeEntryPoint because it is not in NEP_CACHE");
-            return NativeEntryPointHelper.readCapturedStateMask(cacheKeyConstant);
-        }
     }
 }

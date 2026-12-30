@@ -38,6 +38,7 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.Isolates;
+import com.oracle.svm.guest.staging.core.thread.VMOperationExecution;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.ConcealedOptions;
@@ -52,6 +53,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.VMThreads.SafepointBehavior;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
@@ -108,14 +110,19 @@ public final class VMOperationControl {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     VMOperationControl() {
-        this.dedicatedVMOperationThread = new VMOperationThread();
-        this.mainQueues = new WorkQueues("main", VM_OPERATION_MUTEX);
-        this.immediateQueues = new WorkQueues("immediate", null);
-        this.inProgress = new OpInProgress();
-        this.history = new VMOpHistory();
+        this(SubstrateOptions.DiagnosticBufferSize.getValue(), useDedicatedVMOperationThread());
     }
 
-    @Fold
+    @Platforms(Platform.HOSTED_ONLY.class)
+    VMOperationControl(int historySize, boolean dedicatedThread) {
+        this.dedicatedVMOperationThread = new VMOperationThread();
+        this.mainQueues = new WorkQueues("main", VM_OPERATION_MUTEX, dedicatedThread);
+        this.immediateQueues = new WorkQueues("immediate", null, false);
+        this.inProgress = new OpInProgress();
+        this.history = new VMOpHistory(historySize);
+    }
+
+    @GuestFold
     static VMOperationControl get() {
         return ImageSingletons.lookup(VMOperationControl.class);
     }
@@ -202,7 +209,7 @@ public final class VMOperationControl {
             log.string("VMOperation in progress: ").string(op.getName()).indent(true);
             log.string("Safepoint: ").bool(op.getCausesSafepoint()).newline();
             log.string("QueuingThread: ").zhex(control.inProgress.queueingThread).newline();
-            log.string("ExecutingThread: ").zhex(control.inProgress.executingThread).newline();
+            log.string("ExecutingThread: ").zhex(VMOperationExecution.getExecutingThread()).newline();
             log.redent(false);
         } else {
             log.string("VMOperation in progress: ").zhex(Word.objectToUntrackedPointer(op)).newline();
@@ -228,11 +235,11 @@ public final class VMOperationControl {
         } else {
             if (inProgress.operation != null) {
                 inProgress.nestingLevel--;
-                history.add(VMOpStatus.Finished, inProgress.operation, inProgress.queueingThread, inProgress.executingThread, inProgress.nestingLevel);
+                history.add(VMOpStatus.Finished, inProgress.operation, inProgress.queueingThread, VMOperationExecution.getExecutingThread(), inProgress.nestingLevel);
             }
         }
 
-        inProgress.executingThread = executingThread;
+        VMOperationExecution.setExecutingThread(executingThread);
         inProgress.operation = operation;
         inProgress.queueingThread = queueingThread;
 
@@ -319,9 +326,7 @@ public final class VMOperationControl {
          * - Thread A allocates an object while still holding the lock. The allocation would need
          * to execute a GC but the VM thread is blocked.
          */
-        VMOperationControl control = VMOperationControl.get();
-        OpInProgress opInProgress = control.getInProgress();
-        return !VMOperation.isInProgress(opInProgress);
+        return !VMOperationExecution.isInProgress();
     }
 
     public static void guaranteeOkayToBlock(String message) {
@@ -414,14 +419,14 @@ public final class VMOperationControl {
         private final VMCondition operationFinished;
 
         @Platforms(Platform.HOSTED_ONLY.class)
-        WorkQueues(String prefix, VMMutex mutex) {
+        WorkQueues(String prefix, VMMutex mutex, boolean dedicatedThread) {
             this.mutex = mutex;
             this.nativeNonSafepointOperations = new NativeVMOperationQueue(prefix + "NativeNonSafepointOperations");
             this.nativeSafepointOperations = new NativeVMOperationQueue(prefix + "NativeSafepointOperations");
             this.javaNonSafepointOperations = new JavaVMOperationQueue(prefix + "JavaNonSafepointOperations");
             this.javaSafepointOperations = new JavaVMOperationQueue(prefix + "JavaSafepointOperations");
-            this.operationQueued = createCondition("operationQueued");
-            this.operationFinished = createCondition("operationFinished");
+            this.operationQueued = dedicatedThread ? new VMCondition(mutex, "operationQueued") : null;
+            this.operationFinished = dedicatedThread ? new VMCondition(mutex, "operationFinished") : null;
         }
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -651,14 +656,6 @@ public final class VMOperationControl {
                 assert mutex.isOwner() : "must be locked";
             }
         }
-
-        @Platforms(value = Platform.HOSTED_ONLY.class)
-        private VMCondition createCondition(String name) {
-            if (mutex != null && useDedicatedVMOperationThread()) {
-                return new VMCondition(mutex, name);
-            }
-            return null;
-        }
     }
 
     /**
@@ -806,7 +803,6 @@ public final class VMOperationControl {
     protected static class OpInProgress {
         VMOperation operation;
         IsolateThread queueingThread;
-        IsolateThread executingThread;
         int nestingLevel;
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -816,11 +812,6 @@ public final class VMOperationControl {
 
         public IsolateThread getQueuingThread() {
             return queueingThread;
-        }
-
-        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public IsolateThread getExecutingThread() {
-            return executingThread;
         }
     }
 
@@ -837,8 +828,8 @@ public final class VMOperationControl {
         private static final RingBuffer.Consumer<VMOpStatusChange> PRINT_WITHOUT_JAVA_HEAP_DATA = VMOpHistory::printEntryWithoutJavaHeapData;
 
         @Platforms(Platform.HOSTED_ONLY.class)
-        VMOpHistory() {
-            history = new RingBuffer<>(SubstrateOptions.DiagnosticBufferSize.getValue(), VMOpStatusChange::new);
+        VMOpHistory(int historySize) {
+            history = new RingBuffer<>(historySize, VMOpStatusChange::new);
         }
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

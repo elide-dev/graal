@@ -36,50 +36,44 @@ import static jdk.graal.compiler.replacements.SnippetTemplate.DEFAULT_REPLACER;
 import java.util.Arrays;
 import java.util.Map;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.UnsignedWord;
-import org.graalvm.word.impl.BarrieredAccess;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.configure.ConfigurationFile;
-import com.oracle.svm.core.FutureDefaultsOptions;
-import com.oracle.svm.core.MissingRegistrationUtils;
-import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.guest.staging.SubstrateGCOptions;
-import com.oracle.svm.guest.staging.SubstrateGCOptions.TLABPolicy;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.allocationprofile.AllocationCounter;
 import com.oracle.svm.core.allocationprofile.AllocationSite;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.nodes.NewPodInstanceNode;
 import com.oracle.svm.core.graal.nodes.NewStoredContinuationNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
-import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.PodBuildTimeSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
-import com.oracle.svm.core.hub.DynamicHubUtils;
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
-import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.metadata.MetadataTracer;
-import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.thread.ContinuationSupport;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.guest.staging.SubstrateGCOptions.TLABPolicy;
+import com.oracle.svm.guest.staging.core.allocationprofile.AllocationCounter;
+import com.oracle.svm.guest.staging.core.graal.snippets.AllocationRuntimeCalls;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
-import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.api.replacements.Snippet.ConstantParameter;
@@ -119,34 +113,34 @@ import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.AllocationSnippets;
 import jdk.graal.compiler.replacements.ReplacementsUtil;
-import jdk.graal.compiler.replacements.SnippetCounter;
 import jdk.graal.compiler.replacements.SnippetTemplate;
 import jdk.graal.compiler.replacements.SnippetTemplate.Arguments;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.vector.replacements.LoweredDynamicNewObjectArrayNode;
 import jdk.graal.compiler.vector.replacements.LoweredDynamicNewUnknownArrayNode;
 import jdk.graal.compiler.vector.replacements.LoweredNewArrayNode;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
-public class SubstrateAllocationSnippets extends AllocationSnippets {
+public class SubstrateAllocationSnippets extends AllocationSnippets<AllocationCounter> {
     public static final LocationIdentity TLAB_START_IDENTITY = NamedLocationIdentity.mutable("TLAB.start");
     public static final LocationIdentity TLAB_TOP_IDENTITY = NamedLocationIdentity.mutable("TLAB.top");
     public static final LocationIdentity TLAB_END_IDENTITY = NamedLocationIdentity.mutable("TLAB.end");
     public static final Object[] ALLOCATION_LOCATIONS = {TLAB_START_IDENTITY, TLAB_TOP_IDENTITY, TLAB_END_IDENTITY, IdentityHashCodeSupport.IDENTITY_HASHCODE_SALT_LOCATION,
-                    AllocationCounter.COUNT_FIELD, AllocationCounter.SIZE_FIELD};
+                    ReflectionUtil.lookupField(AllocationCounter.class, "count"), ReflectionUtil.lookupField(AllocationCounter.class, "size")};
     public static final LocationIdentity[] GC_LOCATIONS = {TLAB_START_IDENTITY, TLAB_TOP_IDENTITY, TLAB_END_IDENTITY, IdentityHashCodeSupport.IDENTITY_HASHCODE_SALT_LOCATION};
 
-    private static final SubstrateForeignCallDescriptor NEW_MULTI_ARRAY = SnippetRuntime.findForeignCall(SubstrateAllocationSnippets.class, "newMultiArrayStub", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor TRACE_UNSAFE_ALLOCATION = SnippetRuntime.findForeignCall(SubstrateAllocationSnippets.class, "traceUnsafeAllocation", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor SLOW_PATH_HUB_OR_UNSAFE_INSTANTIATE_ERROR = SnippetRuntime.findForeignCall(SubstrateAllocationSnippets.class,
+    private static final SubstrateForeignCallDescriptor NEW_MULTI_ARRAY = SnippetRuntime.findForeignCall(AllocationRuntimeCalls.class, "newMultiArrayStub", NO_SIDE_EFFECT);
+    private static final SubstrateForeignCallDescriptor TRACE_UNSAFE_ALLOCATION = SnippetRuntime.findForeignCall(AllocationRuntimeCalls.class, "traceUnsafeAllocation", NO_SIDE_EFFECT);
+    private static final SubstrateForeignCallDescriptor SLOW_PATH_HUB_OR_UNSAFE_INSTANTIATE_ERROR = SnippetRuntime.findForeignCall(AllocationRuntimeCalls.class,
                     "slowPathHubOrUnsafeInstantiationError", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor ARRAY_HUB_ERROR = SnippetRuntime.findForeignCall(SubstrateAllocationSnippets.class, "arrayHubErrorStub", NO_SIDE_EFFECT);
+    private static final SubstrateForeignCallDescriptor ARRAY_HUB_ERROR = SnippetRuntime.findForeignCall(AllocationRuntimeCalls.class, "arrayHubErrorStub", NO_SIDE_EFFECT);
     private static final SubstrateForeignCallDescriptor[] UNCONDITIONAL_FOREIGN_CALLS = {NEW_MULTI_ARRAY, TRACE_UNSAFE_ALLOCATION, SLOW_PATH_HUB_OR_UNSAFE_INSTANTIATE_ERROR, ARRAY_HUB_ERROR};
 
-    private static final SubstrateForeignCallDescriptor GET_OR_CREATE_ARRAY_HUB = SnippetRuntime.findForeignCall(SubstrateAllocationSnippets.class, "getOrCreateArrayHub", NO_SIDE_EFFECT);
+    private static final SubstrateForeignCallDescriptor GET_OR_CREATE_ARRAY_HUB = SnippetRuntime.findForeignCall(AllocationRuntimeCalls.class, "getOrCreateArrayHub", NO_SIDE_EFFECT);
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(UNCONDITIONAL_FOREIGN_CALLS);
@@ -161,9 +155,9 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean useTLAB,
                     @ConstantParameter FillContent fillContents,
                     @ConstantParameter boolean emitMemoryBarrier,
-                    @ConstantParameter AllocationProfilingData profilingData,
+                    @ConstantParameter AllocationCounter allocationCounter,
                     @ConstantParameter boolean withException) {
-        Object result = allocateInstanceImpl(encodeAsTLABObjectHeader(hub), Word.unsigned(size), useTLAB, fillContents, emitMemoryBarrier, true, profilingData, withException);
+        Object result = allocateInstanceImpl(encodeAsTLABObjectHeader(hub), Word.unsigned(size), useTLAB, fillContents, emitMemoryBarrier, true, allocationCounter, withException);
         return piCastToSnippetReplaceeStamp(result);
     }
 
@@ -173,9 +167,9 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean useTLAB,
                     @ConstantParameter FillContent fillContents,
                     @ConstantParameter boolean emitMemoryBarrier,
-                    @ConstantParameter AllocationProfilingData profilingData,
+                    @ConstantParameter AllocationCounter allocationCounter,
                     @ConstantParameter boolean withException) {
-        Object result = allocateInstanceImpl(Word.unsigned(objectHeader), Word.unsigned(size), useTLAB, fillContents, emitMemoryBarrier, true, profilingData, withException);
+        Object result = allocateInstanceImpl(Word.unsigned(objectHeader), Word.unsigned(size), useTLAB, fillContents, emitMemoryBarrier, true, allocationCounter, withException);
         return piCastToSnippetReplaceeStamp(result);
     }
 
@@ -190,10 +184,10 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean maybeUnroll,
                     @ConstantParameter boolean supportsBulkZeroing,
                     @ConstantParameter boolean supportsOptimizedFilling,
-                    @ConstantParameter AllocationProfilingData profilingData,
+                    @ConstantParameter AllocationCounter allocationCounter,
                     @ConstantParameter boolean withException) {
         Object result = allocateArrayImpl(encodeAsTLABObjectHeader(hub), length, useTLAB, arrayBaseOffset, log2ElementSize, fillContents,
-                        afterArrayLengthOffset(), emitMemoryBarrier, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling, profilingData, withException);
+                        afterArrayLengthOffset(), emitMemoryBarrier, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling, allocationCounter, withException);
         return piArrayCastToSnippetReplaceeStamp(result, length);
     }
 
@@ -208,10 +202,10 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean maybeUnroll,
                     @ConstantParameter boolean supportsBulkZeroing,
                     @ConstantParameter boolean supportsOptimizedFilling,
-                    @ConstantParameter AllocationProfilingData profilingData,
+                    @ConstantParameter AllocationCounter allocationCounter,
                     @ConstantParameter boolean withException) {
         Object result = allocateArrayImpl(Word.unsigned(objectHeader), length, useTLAB, arrayBaseOffset, log2ElementSize, fillContents,
-                        afterArrayLengthOffset(), emitMemoryBarrier, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling, profilingData, withException);
+                        afterArrayLengthOffset(), emitMemoryBarrier, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling, allocationCounter, withException);
         return piArrayCastToSnippetReplaceeStamp(result, length);
     }
 
@@ -223,7 +217,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter int log2ElementSize,
                     @ConstantParameter long ipOffset,
                     @ConstantParameter boolean emitMemoryBarrier,
-                    @ConstantParameter AllocationProfilingData profilingData) {
+                    @ConstantParameter AllocationCounter allocationCounter) {
         Word threadLocalData = getThreadLocalData();
         Word top = readTlabTop(threadLocalData);
         Word end = readTlabEnd(threadLocalData);
@@ -238,12 +232,11 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
         if (useTLAB && probability(FAST_PATH_PROBABILITY, shouldAllocateInTLAB(allocationSize, true)) && probability(FAST_PATH_PROBABILITY, newTop.belowOrEqual(end))) {
             writeTlabTop(threadLocalData, newTop);
             emitPrefetchAllocate(newTop, true);
-            result = formatStoredContinuation(encodeAsTLABObjectHeader(hub), allocationSize, length, top, emitMemoryBarrier, ipOffset, profilingData.snippetCounters);
+            result = formatStoredContinuation(encodeAsTLABObjectHeader(hub), allocationSize, length, top, emitMemoryBarrier, ipOffset);
         } else {
-            profilingData.snippetCounters.stub.inc();
-            result = callSlowNewStoredContinuation(gcAllocationSupport().getNewStoredContinuationStub(), encodeAsTLABObjectHeader(hub), length);
+            result = callSlowNewStoredContinuation(newStoredContinuationDescriptor(), encodeAsTLABObjectHeader(hub), length);
         }
-        profileAllocation(profilingData, allocationSize);
+        profileAllocation(allocationCounter, allocationSize);
         return piArrayCastToSnippetReplaceeStamp(verifyOop(result), length);
     }
 
@@ -256,7 +249,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean maybeUnroll,
                     @ConstantParameter boolean supportsBulkZeroing,
                     @ConstantParameter boolean supportsOptimizedFilling,
-                    @ConstantParameter AllocationSnippets.AllocationProfilingData profilingData) {
+                    @ConstantParameter AllocationCounter allocationCounter) {
         Word threadLocalData = getThreadLocalData();
         Word top = readTlabTop(threadLocalData);
         Word end = readTlabEnd(threadLocalData);
@@ -273,12 +266,11 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
             writeTlabTop(threadLocalData, newTop);
             emitPrefetchAllocate(newTop, true);
             result = formatPod(encodeAsTLABObjectHeader(hub), hub, allocationSize, arrayLength, referenceMap, top, AllocationSnippets.FillContent.WITH_ZEROES,
-                            emitMemoryBarrier, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling, profilingData.snippetCounters);
+                            emitMemoryBarrier, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling);
         } else {
-            profilingData.snippetCounters.stub.inc();
-            result = callSlowNewPodInstance(gcAllocationSupport().getNewPodInstanceStub(), encodeAsTLABObjectHeader(hub), arrayLength, referenceMap);
+            result = callSlowNewPodInstance(newPodInstanceDescriptor(), encodeAsTLABObjectHeader(hub), arrayLength, referenceMap);
         }
-        profileAllocation(profilingData, allocationSize);
+        profileAllocation(allocationCounter, allocationSize);
         return piArrayCastToSnippetReplaceeStamp(verifyOop(result), arrayLength);
     }
 
@@ -287,11 +279,11 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean useTLAB,
                     @ConstantParameter FillContent fillContents,
                     @ConstantParameter boolean emitMemoryBarrier,
-                    @ConstantParameter AllocationProfilingData profilingData,
+                    @ConstantParameter AllocationCounter allocationCounter,
                     @ConstantParameter boolean withException) {
         // The hub was already verified by a ValidateNewInstanceClassNode.
         UnsignedWord size = LayoutEncoding.getPureInstanceAllocationSize(hub.getLayoutEncoding());
-        Object result = allocateInstanceImpl(encodeAsTLABObjectHeader(hub), size, useTLAB, fillContents, emitMemoryBarrier, false, profilingData, withException);
+        Object result = allocateInstanceImpl(encodeAsTLABObjectHeader(hub), size, useTLAB, fillContents, emitMemoryBarrier, false, allocationCounter, withException);
         return piCastToSnippetReplaceeStamp(result);
     }
 
@@ -304,7 +296,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     @ConstantParameter boolean supportsBulkZeroing,
                     @ConstantParameter boolean supportsOptimizedFilling,
                     @ConstantParameter boolean withException,
-                    @ConstantParameter AllocationProfilingData profilingData) {
+                    @ConstantParameter AllocationCounter allocationCounter) {
         DynamicHub checkedArrayHub = getCheckedArrayHub(elementType);
 
         int layoutEncoding = checkedArrayHub.getLayoutEncoding();
@@ -312,7 +304,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
         int log2ElementSize = LayoutEncoding.getArrayIndexShift(layoutEncoding);
 
         Object result = allocateArrayImpl(encodeAsTLABObjectHeader(checkedArrayHub), length, useTLAB, arrayBaseOffset, log2ElementSize, fillContents,
-                        arrayBaseOffset, emitMemoryBarrier, false, supportsBulkZeroing, supportsOptimizedFilling, profilingData, withException);
+                        arrayBaseOffset, emitMemoryBarrier, false, supportsBulkZeroing, supportsOptimizedFilling, allocationCounter, withException);
 
         return piArrayCastToSnippetReplaceeStamp(result, length);
     }
@@ -326,83 +318,42 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
     private static DynamicHub validateNewInstanceClass(DynamicHub hub) {
         if (probability(EXTREMELY_FAST_PATH_PROBABILITY, hub != null)) {
             DynamicHub nonNullHub = (DynamicHub) PiNode.piCastNonNull(hub, SnippetAnchorNode.anchor());
-            if (probability(EXTREMELY_FAST_PATH_PROBABILITY, MetadataTracer.enabled())) {
-                traceUnsafeAllocationStub(TRACE_UNSAFE_ALLOCATION, DynamicHub.toClass(nonNullHub));
+            if (metadataTracingSupported()) {
+                traceUnsafeAllocationStub(traceUnsafeAllocationDescriptor(), DynamicHub.toClass(nonNullHub));
             }
             if (probability(EXTREMELY_FAST_PATH_PROBABILITY, nonNullHub.canUnsafeInstantiateAsInstanceFastPath())) {
                 return nonNullHub;
             }
         }
-        DynamicHub slowPathStub = slowPathHubOrUnsafeInstantiationErrorStub(SLOW_PATH_HUB_OR_UNSAFE_INSTANTIATE_ERROR, DynamicHub.toClass(hub));
+        DynamicHub slowPathStub = slowPathHubOrUnsafeInstantiationErrorStub(slowPathHubOrUnsafeInstantiationErrorDescriptor(), DynamicHub.toClass(hub));
         return (DynamicHub) PiNode.piCastNonNull(slowPathStub, SnippetAnchorNode.anchor());
     }
 
-    /** Foreign call: {@link #NEW_MULTI_ARRAY}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static Object newMultiArrayStub(Word dynamicHub, int rank, Word dimensionsStackValue) {
-        // newMultiArray does not have a fast path, so there is no need to encode the hub as an
-        // object header.
-        DynamicHub hub = (DynamicHub) dynamicHub.toObject();
-        return newMultiArrayRecursion(hub, rank, dimensionsStackValue);
+    /** Include the tracing stub only in images that can enable tracing at run time. */
+    @Fold
+    static boolean metadataTracingSupported() {
+        return MetadataTracer.Options.MetadataTracingSupport.getValue();
     }
 
-    private static Object newMultiArrayRecursion(DynamicHub hub, int rank, Word dimensionsStackValue) {
-        int length = dimensionsStackValue.readInt(0);
-        Object result = java.lang.reflect.Array.newInstance(DynamicHub.toClass(hub.getComponentHub()), length);
+    @Fold
+    static ForeignCallDescriptor traceUnsafeAllocationDescriptor() {
+        return TRACE_UNSAFE_ALLOCATION;
+    }
 
-        if (probability(LIKELY_PROBABILITY, rank > 1)) {
-            UnsignedWord offset = LayoutEncoding.getArrayBaseOffset(hub.getLayoutEncoding());
-            UnsignedWord endOffset = LayoutEncoding.getArrayElementOffset(hub.getLayoutEncoding(), length);
-
-            while (GraalDirectives.injectIterationCount(10, offset.belowThan(endOffset))) {
-                // Each newMultiArrayRecursion could create a cross-generational reference.
-                BarrieredAccess.writeObject(result, offset,
-                                newMultiArrayRecursion(hub.getComponentHub(), rank - 1, dimensionsStackValue.add(4)));
-                offset = offset.add(ObjectLayout.singleton().getReferenceSize());
-            }
-        }
-        return result;
+    @Fold
+    static ForeignCallDescriptor slowPathHubOrUnsafeInstantiationErrorDescriptor() {
+        return SLOW_PATH_HUB_OR_UNSAFE_INSTANTIATE_ERROR;
     }
 
     @NodeIntrinsic(value = ForeignCallWithExceptionNode.class)
     private static native DynamicHub traceUnsafeAllocationStub(@ConstantNodeParameter ForeignCallDescriptor descriptor, Class<?> hub);
 
-    /** Foreign call: {@link #TRACE_UNSAFE_ALLOCATION}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void traceUnsafeAllocation(DynamicHub hub) {
-        if (MetadataTracer.shouldTraceMetadata(hub.getUnsafeAllocationMetadata())) {
-            MetadataTracer.singleton().traceUnsafeAllocatedType(DynamicHub.toClass(hub));
-        }
-    }
-
     @NodeIntrinsic(value = ForeignCallWithExceptionNode.class)
     private static native DynamicHub slowPathHubOrUnsafeInstantiationErrorStub(@ConstantNodeParameter ForeignCallDescriptor descriptor, Class<?> hub);
 
-    /** Foreign call: {@link #SLOW_PATH_HUB_OR_UNSAFE_INSTANTIATE_ERROR}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static DynamicHub slowPathHubOrUnsafeInstantiationError(DynamicHub hub) throws InstantiationException {
-        validateUnsafeInstanceAllocationHub(hub);
-        return hub;
-    }
-
-    public static void validateUnsafeInstanceAllocationHub(DynamicHub hub) throws InstantiationException {
-        if (hub == null) {
-            throw new NullPointerException("Allocation type is null.");
-        } else if (!hub.isInstanceClass() || LayoutEncoding.isSpecial(hub.getLayoutEncoding())) {
-            throw new InstantiationException("Can only allocate instance objects for concrete classes: " + DynamicHub.toClass(hub).getTypeName());
-        } else if (LayoutEncoding.isHybrid(hub.getLayoutEncoding())) {
-            throw new InstantiationException("Cannot allocate objects of special hybrid types: " + DynamicHub.toClass(hub).getTypeName());
-        } else if (!hub.canUnsafeInstantiateAsInstanceSlowPath()) {
-            Class<?> clazz = DynamicHub.toClass(hub);
-            if (FutureDefaultsOptions.exactReflection()) {
-                throw MissingReflectionRegistrationUtils.reportUnsafeAllocation(clazz);
-            }
-            if (MissingRegistrationUtils.throwMissingRegistrationErrors()) {
-                MissingReflectionRegistrationUtils.reportUnsafeAllocation(clazz);
-            }
-            throw new IllegalArgumentException("Type " + clazz.getTypeName() + " is instantiated reflectively but was never registered." +
-                            " Register the type by adding \"unsafeAllocated\" for the type in " + ConfigurationFile.REFLECTION.getFileName() + ".");
-        }
+    @Fold
+    static boolean supportsRuntimeClassLoading() {
+        return RuntimeClassLoading.isSupported();
     }
 
     private static DynamicHub getCheckedArrayHub(DynamicHub elementType) {
@@ -414,16 +365,26 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 if (probability(EXTREMELY_FAST_PATH_PROBABILITY, nonNullArrayHub.isInstantiated())) {
                     return nonNullArrayHub;
                 }
-            } else if (RuntimeClassLoading.isSupported()) {
-                arrayHub = callCreateArrayHubStub(GET_OR_CREATE_ARRAY_HUB, DynamicHub.toClass(elementType));
+            } else if (supportsRuntimeClassLoading()) {
+                arrayHub = callCreateArrayHubStub(getOrCreateArrayHubDescriptor(), DynamicHub.toClass(elementType));
                 if (probability(EXTREMELY_FAST_PATH_PROBABILITY, arrayHub != null)) {
                     return (DynamicHub) PiNode.piCastNonNull(arrayHub, SnippetAnchorNode.anchor());
                 }
             }
         }
 
-        callArrayHubErrorStub(ARRAY_HUB_ERROR, DynamicHub.toClass(elementType));
+        callArrayHubErrorStub(arrayHubErrorDescriptor(), DynamicHub.toClass(elementType));
         throw UnreachableNode.unreachable();
+    }
+
+    @Fold
+    static ForeignCallDescriptor getOrCreateArrayHubDescriptor() {
+        return GET_OR_CREATE_ARRAY_HUB;
+    }
+
+    @Fold
+    static ForeignCallDescriptor arrayHubErrorDescriptor() {
+        return ARRAY_HUB_ERROR;
     }
 
     @NodeIntrinsic(value = ForeignCallNode.class)
@@ -432,57 +393,44 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
     @NodeIntrinsic(value = ForeignCallNode.class)
     private static native DynamicHub callCreateArrayHubStub(@ConstantNodeParameter ForeignCallDescriptor descriptor, Class<?> elementType);
 
-    /** Foreign call: {@link #ARRAY_HUB_ERROR}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static void arrayHubErrorStub(DynamicHub elementType) {
-        if (elementType == null) {
-            throw new NullPointerException("Allocation type is null.");
-        } else if (elementType == DynamicHub.fromClass(void.class)) {
-            throw new IllegalArgumentException("Cannot allocate void array.");
-        } else if (elementType.getArrayHub() == null || !elementType.getArrayHub().isInstantiated()) {
-            throw MissingReflectionRegistrationUtils.reportArrayInstantiation(DynamicHub.toClass(elementType), 1);
-        } else {
-            VMError.shouldNotReachHereUnexpectedInput(elementType); // ExcludeFromJacocoGeneratedReport
-        }
-    }
-
-    /** Foreign call: {@link #GET_OR_CREATE_ARRAY_HUB}. */
-    @SubstrateForeignCallTarget(stubCallingConvention = true)
-    private static DynamicHub getOrCreateArrayHub(DynamicHub componentType) {
-        assert RuntimeClassLoading.isSupported();
-        return componentType.getOrCreateArrayHub();
-    }
-
     @NodeIntrinsic(value = ForeignCallNode.class)
     private static native Object callSlowNewPodInstance(@ConstantNodeParameter ForeignCallDescriptor descriptor, Word hub, int length, byte[] referenceMap);
 
     public Object formatArray(Word hub, UnsignedWord allocationSize, int length, Word memory, FillContent fillContents, boolean emitMemoryBarrier, boolean maybeUnroll, boolean supportsBulkZeroing,
-                    boolean supportsOptimizedFilling, AllocationSnippetCounters snippetCounters) {
+                    boolean supportsOptimizedFilling) {
         return formatArray(hub, allocationSize, length, memory, fillContents, emitMemoryBarrier, SubstrateAllocationSnippets.afterArrayLengthOffset(), maybeUnroll, supportsBulkZeroing,
-                        supportsOptimizedFilling, snippetCounters);
+                        supportsOptimizedFilling, null);
     }
 
-    public Object formatStoredContinuation(Word objectHeader, UnsignedWord allocationSize, int arrayLength, Word memory, boolean emitMemoryBarrier, long ipOffset,
-                    AllocationSnippetCounters snippetCounters) {
-        Object result = formatArray(objectHeader, allocationSize, arrayLength, memory, FillContent.DO_NOT_FILL, false, false, false, false, snippetCounters);
-        memory.writeWord(Word.unsigned(ipOffset), Word.nullPointer(), LocationIdentity.init());
+    public Object formatStoredContinuation(Word objectHeader, UnsignedWord allocationSize, int arrayLength, Word memory, boolean emitMemoryBarrier, long ipOffset) {
+        Object result = formatArray(objectHeader, allocationSize, arrayLength, memory, FillContent.DO_NOT_FILL, false, false, false, false);
+        memory.writeWord(Word.unsigned(ipOffset), Word.nullPointer(), initLocation());
         emitMemoryBarrierIf(emitMemoryBarrier);
         return result;
     }
 
     public Object formatPod(Word objectHeader, DynamicHub hub, UnsignedWord allocationSize, int arrayLength, byte[] referenceMap, Word memory, FillContent fillContents, boolean emitMemoryBarrier,
-                    boolean maybeUnroll, boolean supportsBulkZeroing, boolean supportsOptimizedFilling, AllocationSnippetCounters snippetCounters) {
-        Object result = formatArray(objectHeader, allocationSize, arrayLength, memory, fillContents, false, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling,
-                        snippetCounters);
+                    boolean maybeUnroll, boolean supportsBulkZeroing, boolean supportsOptimizedFilling) {
+        Object result = formatArray(objectHeader, allocationSize, arrayLength, memory, fillContents, false, maybeUnroll, supportsBulkZeroing, supportsOptimizedFilling);
 
-        int fromOffset = ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte);
+        int fromOffset = byteArrayBaseOffset();
         int toOffset = LayoutEncoding.getArrayBaseOffsetAsInt(hub.getLayoutEncoding()) + arrayLength - referenceMap.length;
         for (int i = 0; probability(LIKELY_PROBABILITY, i < referenceMap.length); i++) {
             byte b = ObjectAccess.readByte(referenceMap, fromOffset + i, byteArrayIdentity());
-            ObjectAccess.writeByte(result, toOffset + i, b, LocationIdentity.INIT_LOCATION);
+            ObjectAccess.writeByte(result, toOffset + i, b, initLocation());
         }
         emitMemoryBarrierIf(emitMemoryBarrier);
         return result;
+    }
+
+    @Fold
+    static LocationIdentity initLocation() {
+        return LocationIdentity.init();
+    }
+
+    @Fold
+    static int byteArrayBaseOffset() {
+        return ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte);
     }
 
     @Fold
@@ -490,11 +438,13 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
         return NamedLocationIdentity.getArrayLocation(JavaKind.Byte);
     }
 
+    @Fold
     @Override
     protected final int getPrefetchStyle() {
         return SubstrateOptions.getAllocatePrefetchStyle();
     }
 
+    @Fold
     @Override
     protected int getPrefetchLines(boolean isArray) {
         if (isArray) {
@@ -504,11 +454,13 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
         }
     }
 
+    @Fold
     @Override
     protected final int getPrefetchStepSize() {
         return SubstrateOptions.AllocatePrefetchStepSize.getValue();
     }
 
+    @Fold
     @Override
     protected final int getPrefetchDistance() {
         return SubstrateOptions.AllocatePrefetchDistance.getValue();
@@ -525,13 +477,16 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
     }
 
     @Override
-    protected final void profileAllocation(AllocationProfilingData profilingData, UnsignedWord size) {
-        if (AllocationSite.Options.AllocationProfiling.getValue()) {
-            SubstrateAllocationProfilingData svmProfilingData = (SubstrateAllocationProfilingData) profilingData;
-            AllocationCounter allocationSiteCounter = svmProfilingData.allocationSiteCounter;
-            allocationSiteCounter.incrementCount();
-            allocationSiteCounter.incrementSize(size.rawValue());
+    protected final void profileAllocation(AllocationCounter allocationCounter, UnsignedWord size) {
+        if (allocationProfilingEnabled()) {
+            allocationCounter.incrementCount();
+            allocationCounter.incrementSize(size.rawValue());
         }
+    }
+
+    @Fold
+    static boolean allocationProfilingEnabled() {
+        return AllocationSite.Options.AllocationProfiling.getValue();
     }
 
     @Fold
@@ -560,31 +515,56 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
     }
 
     public static Word encodeAsTLABObjectHeader(DynamicHub hub) {
-        return Heap.getHeap().getObjectHeader().encodeAsTLABObjectHeader(hub);
+        return ObjectHeader.singleton().encodeAsTLABObjectHeader(hub);
     }
 
     @Override
     protected final Object callNewInstanceStub(Word objectHeader, boolean withException) {
         if (withException) {
-            return callSlowNewInstanceWithException(gcAllocationSupport().getNewInstanceStub(), objectHeader);
+            return callSlowNewInstanceWithException(newInstanceDescriptor(), objectHeader);
         }
-        return callSlowNewInstance(gcAllocationSupport().getNewInstanceStub(), objectHeader);
+        return callSlowNewInstance(newInstanceDescriptor(), objectHeader);
     }
 
     @Override
     protected final Object callNewArrayStub(Word objectHeader, int length, boolean withException) {
         if (withException) {
-            return callSlowNewArrayWithException(gcAllocationSupport().getNewArrayStub(), objectHeader, length);
+            return callSlowNewArrayWithException(newArrayDescriptor(), objectHeader, length);
         }
-        return callSlowNewArray(gcAllocationSupport().getNewArrayStub(), objectHeader, length);
+        return callSlowNewArray(newArrayDescriptor(), objectHeader, length);
     }
 
     @Override
     protected final Object callNewMultiArrayStub(Word objectHeader, int rank, Word dims, boolean withException) {
         if (withException) {
-            return callNewMultiArrayWithException(NEW_MULTI_ARRAY, objectHeader, rank, dims);
+            return callNewMultiArrayWithException(newMultiArrayDescriptor(), objectHeader, rank, dims);
         }
-        return callNewMultiArray(NEW_MULTI_ARRAY, objectHeader, rank, dims);
+        return callNewMultiArray(newMultiArrayDescriptor(), objectHeader, rank, dims);
+    }
+
+    @Fold
+    static ForeignCallDescriptor newInstanceDescriptor() {
+        return gcAllocationSupport().getNewInstanceStub();
+    }
+
+    @Fold
+    static ForeignCallDescriptor newArrayDescriptor() {
+        return gcAllocationSupport().getNewArrayStub();
+    }
+
+    @Fold
+    static ForeignCallDescriptor newStoredContinuationDescriptor() {
+        return gcAllocationSupport().getNewStoredContinuationStub();
+    }
+
+    @Fold
+    static ForeignCallDescriptor newPodInstanceDescriptor() {
+        return gcAllocationSupport().getNewPodInstanceStub();
+    }
+
+    @Fold
+    static ForeignCallDescriptor newMultiArrayDescriptor() {
+        return NEW_MULTI_ARRAY;
     }
 
     @NodeIntrinsic(value = ForeignCallNode.class)
@@ -610,7 +590,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
 
     @Override
     public void initializeObjectHeader(Word memory, Word objectHeader, boolean isArrayLike) {
-        Heap.getHeap().getObjectHeader().initializeHeaderOfNewObjectInit(memory, objectHeader, isArrayLike);
+        ObjectHeader.singleton().initializeHeaderOfNewObjectInit(memory, objectHeader, isArrayLike);
     }
 
     @Override
@@ -625,17 +605,27 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
 
     @Override
     public Word readTlabTop(Word threadLocalData) {
-        return threadLocalData.readWord(gcAllocationSupport().tlabTopOffset(), TLAB_TOP_IDENTITY);
+        return threadLocalData.readWord(gcAllocationSupport().tlabTopOffset(), tlabTopIdentity());
     }
 
     @Override
     public Word readTlabEnd(Word threadLocalData) {
-        return threadLocalData.readWord(gcAllocationSupport().tlabEndOffset(), TLAB_END_IDENTITY);
+        return threadLocalData.readWord(gcAllocationSupport().tlabEndOffset(), tlabEndIdentity());
     }
 
     @Override
     public void writeTlabTop(Word threadLocalData, Word newTop) {
-        threadLocalData.writeWord(gcAllocationSupport().tlabTopOffset(), newTop, TLAB_TOP_IDENTITY);
+        threadLocalData.writeWord(gcAllocationSupport().tlabTopOffset(), newTop, tlabTopIdentity());
+    }
+
+    @Fold
+    static LocationIdentity tlabTopIdentity() {
+        return TLAB_TOP_IDENTITY;
+    }
+
+    @Fold
+    static LocationIdentity tlabEndIdentity() {
+        return TLAB_END_IDENTITY;
     }
 
     @Fold
@@ -643,19 +633,12 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
         return ImageSingletons.lookup(GCAllocationSupport.class);
     }
 
-    public static class SubstrateAllocationProfilingData extends AllocationProfilingData {
-        final AllocationCounter allocationSiteCounter;
-
-        public SubstrateAllocationProfilingData(AllocationSnippetCounters snippetCounters, AllocationCounter allocationSiteCounter) {
-            super(snippetCounters);
-            this.allocationSiteCounter = allocationSiteCounter;
-        }
+    /** The hosted compiler needs an image heap constant for a guest-owned allocation counter. */
+    public interface AllocationCounterProvider {
+        JavaConstant createAllocationCounter(String siteName, String className, String counterName);
     }
 
     public static class Templates extends SubstrateTemplates {
-        private final AllocationSnippetCounters snippetCounters;
-        private final AllocationProfilingData profilingData;
-
         private final SnippetInfo allocateInstance;
         private final SnippetInfo allocateInstanceConstantHeader;
         private final SnippetInfo allocateArray;
@@ -674,8 +657,6 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
         public Templates(OptionValues options, Providers providers) {
             super(options, providers);
             SubstrateAllocationSnippets receiver = ImageSingletons.lookup(SubstrateAllocationSnippets.class);
-            snippetCounters = new AllocationSnippetCounters(SnippetCounter.Group.NullFactory);
-            profilingData = new SubstrateAllocationProfilingData(snippetCounters, null);
 
             allocateInstance = snippet(providers,
                             SubstrateAllocationSnippets.class,
@@ -802,20 +783,14 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
             }
         }
 
-        public AllocationSnippetCounters getSnippetCounters() {
-            return snippetCounters;
-        }
-
-        public AllocationProfilingData getProfilingData(ValueNode node, ResolvedJavaType type) {
-            if (AllocationSite.Options.AllocationProfiling.getValue()) {
-                // Create one object per snippet instantiation - this kills the snippet caching as
-                // we need to add the object as a constant to the snippet.
-                return new SubstrateAllocationProfilingData(snippetCounters, createAllocationSiteCounter(node, type));
+        /**
+         * Only the counter itself is read or written by the generated code. Bind a constant null
+         * when profiling is disabled so all sites can reuse the same specialized template.
+         */
+        private JavaConstant getAllocationCounter(ValueNode node, ResolvedJavaType type) {
+            if (!AllocationSite.Options.AllocationProfiling.getValue()) {
+                return JavaConstant.NULL_POINTER;
             }
-            return profilingData;
-        }
-
-        private static AllocationCounter createAllocationSiteCounter(ValueNode node, ResolvedJavaType type) {
             String siteName = "[others]";
             if (node.getNodeSourcePosition() != null) {
                 siteName = node.getNodeSourcePosition().getMethod().asStackTraceElement(node.getNodeSourcePosition().getBCI()).toString();
@@ -825,13 +800,14 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 className = type.toJavaName(true);
             }
 
-            AllocationSite allocationSite = AllocationSite.lookup(siteName, className);
-
             String counterName = node.graph().name;
             if (counterName == null) {
                 counterName = node.graph().method().format("%H.%n(%p)");
             }
-            return allocationSite.createCounter(counterName);
+            if (snippetReflection instanceof AllocationCounterProvider provider) {
+                return provider.createAllocationCounter(siteName, className, counterName);
+            }
+            return snippetReflection.forObject(AllocationSite.createCounter(siteName, className, counterName));
         }
 
         public static boolean shouldUseTLAB(StructuredGraph graph) {
@@ -885,8 +861,9 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     throw VMError.shouldNotReachHereUnexpectedInput(node);
                 }
 
-                DynamicHub hub = ensureMarkedAsInstantiated(DynamicHubUtils.getHub(type));
-                long size = LayoutEncoding.getPureInstanceAllocationSize(hub.getLayoutEncoding()).rawValue();
+                ensureMarkedAsInstantiated(type);
+                JavaConstant hub = tool.getConstantReflection().asJavaClass(type);
+                long size = LayoutEncoding.getPureInstanceAllocationSize(type.getLayoutEncoding()).rawValue();
                 Arguments args;
 
                 ValueNode objectHeaderConstant = snippetReflection.forTLABObjectHeader(hub, graph);
@@ -894,7 +871,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     args = new Arguments(allocateInstanceConstantHeader, graph, tool.getLoweringStage());
                     args.add("objectHeader", objectHeaderConstant);
                 } else {
-                    ConstantNode hubConstant = ConstantNode.forConstant(snippetReflection.forObject(hub), tool.getMetaAccess(), graph);
+                    ConstantNode hubConstant = ConstantNode.forConstant(hub, tool.getMetaAccess(), graph);
                     args = new Arguments(allocateInstance, graph, tool.getLoweringStage());
                     args.add("hub", hubConstant);
                 }
@@ -903,7 +880,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("useTLAB", shouldUseTLAB(graph));
                 args.add("fillContents", FillContent.fromBoolean(fillContents));
                 args.add("emitMemoryBarrier", emitMemoryBarrier);
-                args.add("profilingData", getProfilingData(node, type));
+                args.add("allocationCounter", getAllocationCounter(node, type));
                 args.add("withException", withException);
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, DEFAULT_REPLACER, args);
@@ -920,12 +897,12 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
 
                 SharedType instanceClass = (SharedType) node.instanceClass();
                 ValueNode length = node.length();
-                DynamicHub hub = DynamicHubUtils.getHub(instanceClass);
-                int layoutEncoding = hub.getLayoutEncoding();
+                JavaConstant hub = tool.getConstantReflection().asJavaClass(instanceClass);
+                int layoutEncoding = instanceClass.getLayoutEncoding();
                 int arrayBaseOffset = LayoutEncoding.getArrayBaseOffsetAsInt(layoutEncoding);
                 int log2ElementSize = LayoutEncoding.getArrayIndexShift(layoutEncoding);
 
-                ConstantNode hubConstant = ConstantNode.forConstant(snippetReflection.forObject(hub), tool.getMetaAccess(), graph);
+                ConstantNode hubConstant = ConstantNode.forConstant(hub, tool.getMetaAccess(), graph);
 
                 Arguments args = new Arguments(allocateStoredContinuation, graph, tool.getLoweringStage());
                 args.add("hub", hubConstant);
@@ -935,7 +912,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("log2ElementSize", log2ElementSize);
                 args.add("ipOffset", ContinuationSupport.singleton().getIPOffset());
                 args.add("emitMemoryBarrier", node.emitMemoryBarrier());
-                args.add("profilingData", getProfilingData(node, instanceClass));
+                args.add("allocationCounter", getAllocationCounter(node, instanceClass));
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
@@ -970,8 +947,9 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     throw VMError.shouldNotReachHereUnexpectedInput(node);
                 }
 
-                DynamicHub hub = ensureMarkedAsInstantiated(DynamicHubUtils.getHub(type));
-                int layoutEncoding = hub.getLayoutEncoding();
+                ensureMarkedAsInstantiated(type);
+                JavaConstant hub = tool.getConstantReflection().asJavaClass(type);
+                int layoutEncoding = type.getLayoutEncoding();
                 int arrayBaseOffset = getArrayBaseOffset(layoutEncoding);
                 int log2ElementSize = LayoutEncoding.getArrayIndexShift(layoutEncoding);
                 Arguments args;
@@ -981,7 +959,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                     args = new Arguments(allocateArrayConstantHeader, graph, tool.getLoweringStage());
                     args.add("objectHeader", objectHeaderConstant);
                 } else {
-                    ConstantNode hubConstant = ConstantNode.forConstant(snippetReflection.forObject(hub), tool.getMetaAccess(), graph);
+                    ConstantNode hubConstant = ConstantNode.forConstant(hub, tool.getMetaAccess(), graph);
                     args = new Arguments(allocateArray, graph, tool.getLoweringStage());
                     args.add("hub", hubConstant);
                 }
@@ -995,7 +973,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("maybeUnroll", length.isConstant());
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
                 args.add("supportsOptimizedFilling", canUseOptimizedFilling(graph, tool));
-                args.add("profilingData", getProfilingData(node, type));
+                args.add("allocationCounter", getAllocationCounter(node, type));
                 args.add("withException", withException);
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
@@ -1017,7 +995,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 }
 
                 SharedType type = (SharedType) node.type();
-                ConstantNode hubConstant = ConstantNode.forConstant(snippetReflection.forObject(DynamicHubUtils.getHub(type)), tool.getMetaAccess(), graph);
+                ConstantNode hubConstant = ConstantNode.forConstant(tool.getConstantReflection().asJavaClass(type), tool.getMetaAccess(), graph);
 
                 Arguments args = new Arguments(newmultiarray, graph, tool.getLoweringStage());
                 args.add("hub", hubConstant);
@@ -1044,7 +1022,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 }
 
                 SharedType type = (SharedType) node.type();
-                ConstantNode hubConstant = ConstantNode.forConstant(snippetReflection.forObject(DynamicHubUtils.getHub(type)), tool.getMetaAccess(), graph);
+                ConstantNode hubConstant = ConstantNode.forConstant(tool.getConstantReflection().asJavaClass(type), tool.getMetaAccess(), graph);
 
                 Arguments args = new Arguments(newmultiarray, graph, tool.getLoweringStage());
                 args.add("hub", hubConstant);
@@ -1069,7 +1047,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("useTLAB", shouldUseTLAB(graph));
                 args.add("fillContents", FillContent.fromBoolean(node.fillContents()));
                 args.add("emitMemoryBarrier", node.emitMemoryBarrier());
-                args.add("profilingData", getProfilingData(node, null));
+                args.add("allocationCounter", getAllocationCounter(node, null));
                 args.add("withException", false);
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
@@ -1089,7 +1067,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("useTLAB", shouldUseTLAB(graph));
                 args.add("fillContents", FillContent.fromBoolean(node.fillContents()));
                 args.add("emitMemoryBarrier", true/* barriers */);
-                args.add("profilingData", getProfilingData(node, null));
+                args.add("allocationCounter", getAllocationCounter(node, null));
                 args.add("withException", true);
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
@@ -1113,7 +1091,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
                 args.add("supportsOptimizedFilling", canUseOptimizedFilling(graph, tool));
                 args.add("withException", false);
-                args.add("profilingData", getProfilingData(node, null));
+                args.add("allocationCounter", getAllocationCounter(node, null));
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
@@ -1136,7 +1114,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
                 args.add("supportsOptimizedFilling", canUseOptimizedFilling(graph, tool));
                 args.add("withException", true);
-                args.add("profilingData", getProfilingData(node, null));
+                args.add("allocationCounter", getAllocationCounter(node, null));
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
@@ -1175,7 +1153,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
                 args.add("maybeUnroll", node.getArrayLength().isConstant());
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
                 args.add("supportsOptimizedFilling", canUseOptimizedFilling(graph, tool));
-                args.add("profilingData", getProfilingData(node, node.getKnownInstanceType()));
+                args.add("allocationCounter", getAllocationCounter(node, node.getKnownInstanceType()));
 
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
@@ -1190,10 +1168,9 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
      * constant late during compilation remain a dynamic allocation because
      * {@link MetaAccessExtensionProvider#canConstantFoldDynamicAllocation} returns false.
      */
-    public static DynamicHub ensureMarkedAsInstantiated(DynamicHub hub) {
-        if (!hub.isInstantiated()) {
-            throw VMError.shouldNotReachHere("Cannot allocate type that is not marked as instantiated: " + hub.getName());
+    private static void ensureMarkedAsInstantiated(SharedType type) {
+        if (!type.isInstantiated()) {
+            throw VMError.shouldNotReachHere("Cannot allocate type that is not marked as instantiated: " + type.toJavaName());
         }
-        return hub;
     }
 }

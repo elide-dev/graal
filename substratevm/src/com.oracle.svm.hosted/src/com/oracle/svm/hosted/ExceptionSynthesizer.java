@@ -32,9 +32,10 @@ import java.util.Map;
 
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.StampPair;
@@ -45,6 +46,7 @@ import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public final class ExceptionSynthesizer {
 
@@ -81,7 +83,7 @@ public final class ExceptionSynthesizer {
 
     private static void registerMethod(Class<?> exceptionClass) {
         try {
-            exceptionMethods.put(Key.from(exceptionClass), ImplicitExceptions.class.getDeclaredMethod("throw" + ClassUtil.getUnqualifiedName(exceptionClass)));
+            exceptionMethods.put(Key.from(exceptionClass), ImplicitExceptionRuntimeCalls.class.getDeclaredMethod("throw" + ClassUtil.getUnqualifiedName(exceptionClass)));
         } catch (NoSuchMethodException ex) {
             throw VMError.shouldNotReachHere(ex);
         }
@@ -89,7 +91,8 @@ public final class ExceptionSynthesizer {
 
     private static void registerMethod(Class<?> exceptionClass, Class<?> parameterClass) {
         try {
-            exceptionMethods.put(Key.from(exceptionClass, parameterClass), ImplicitExceptions.class.getDeclaredMethod("throw" + ClassUtil.getUnqualifiedName(exceptionClass), parameterClass));
+            exceptionMethods.put(Key.from(exceptionClass, parameterClass), ImplicitExceptionRuntimeCalls.class.getDeclaredMethod("throw" + ClassUtil.getUnqualifiedName(exceptionClass),
+                            parameterClass));
         } catch (NoSuchMethodException ex) {
             throw VMError.shouldNotReachHere(ex);
         }
@@ -108,6 +111,16 @@ public final class ExceptionSynthesizer {
 
     public static Method throwExceptionMethodOrNull(Class<?>... methodDescriptor) {
         return exceptionMethods.get(Key.from(methodDescriptor));
+    }
+
+    /** Match only exceptions for which the runtime has a message-taking throw helper. */
+    public static Class<? extends Throwable> exceptionClass(ResolvedJavaType type) {
+        for (Key key : exceptionMethods.keySet()) {
+            if (key.elements.length == 2 && key.elements[1] == String.class && GuestAccess.get().lookupType(key.elements[0]).equals(type)) {
+                return key.elements[0].asSubclass(Throwable.class);
+            }
+        }
+        return null;
     }
 
     public static void throwException(GraphBuilderContext b, Class<?> exceptionClass, String message) {

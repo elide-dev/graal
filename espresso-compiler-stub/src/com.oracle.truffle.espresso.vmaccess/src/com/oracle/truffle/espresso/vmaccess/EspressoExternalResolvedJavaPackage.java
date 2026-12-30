@@ -63,7 +63,7 @@ final class EspressoExternalResolvedJavaPackage implements ResolvedJavaPackage {
     @Override
     public EspressoExternalResolvedJavaModule module() {
         Value moduleValue = access.java_lang_NamedPackage_module.readValue(packageValue);
-        return new EspressoExternalResolvedJavaModule(access, moduleValue);
+        return access.asModule(moduleValue);
     }
 
     @Override

@@ -113,7 +113,7 @@ public final class JfrThreadRepository implements JfrRepository {
             if (thread != null) {
                 registerPlatformThread(thread);
 
-                if (SubstrateJVM.shouldRegisterVThreadsEagerly()) {
+                if (HasJfrSupport.shouldRegisterVThreadsEagerly()) {
                     /* Re-register vthreads that are already mounted. */
                     Thread vthread = PlatformThreads.getMountedVirtualThread(thread);
                     if (vthread != null) {
@@ -150,7 +150,7 @@ public final class JfrThreadRepository implements JfrRepository {
     /**
      * Registers a virtual thread for the current epoch.
      * <p>
-     * Virtual threads are usually not registered {@link SubstrateJVM#shouldRegisterVThreadsEagerly() eagerly},
+     * Virtual threads are usually not registered {@link HasJfrSupport#shouldRegisterVThreadsEagerly() eagerly},
      * as this would keep long-lived metadata for virtual threads alive that never emit JFR events. Code
      * that still has the virtual thread object can call this method before writing a JFR thread id.
      */

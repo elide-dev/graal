@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,31 +25,37 @@
 package com.oracle.svm.core.jdk;
 
 import java.lang.module.ModuleDescriptor;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.encoder.SymbolEncoder;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ServiceCatalogTransformers;
+import com.oracle.svm.shared.util.ServiceCatalogTransformers.ProviderPolicy;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestInvoked;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.module.ServicesCatalog;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredImageSingleton
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 @Platforms(Platform.HOSTED_ONLY.class)
-public class ServiceCatalogSupport {
+public class ServiceCatalogSupport implements ProviderPolicy {
     final ConcurrentHashMap<String, Set<String>> omittedServiceProviders = new ConcurrentHashMap<>();
     boolean sealed;
 
@@ -67,48 +73,46 @@ public class ServiceCatalogSupport {
         omittedServiceProviders.put(serviceProvider, services);
     }
 
-    @SuppressWarnings("unchecked")
-    public void enableServiceCatalogMapTransformer(Feature.BeforeAnalysisAccess access) {
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(ServicesCatalog.class, "map"), (_, original) -> {
+    public void enableServiceCatalogMapTransformer(JVMCIFeatureAccess.BeforeAnalysisAccess access) {
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType transformers = guest.lookupType(ServiceCatalogTransformers.class);
+        JavaConstant policy = guest.createHostProxy(this, guest.lookupType(ProviderPolicy.class));
+        var filterCatalog = guest.lookupMethod(transformers, "filterCatalog", ConcurrentHashMap.class, ProviderPolicy.class);
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ServicesCatalog.class), "map"), (_, original) -> {
             VMError.guarantee(sealed);
-            ConcurrentHashMap<String, List<ServicesCatalog.ServiceProvider>> map = (ConcurrentHashMap<String, List<ServicesCatalog.ServiceProvider>>) original;
-            final ConcurrentHashMap<String, List<ServicesCatalog.ServiceProvider>> res = new ConcurrentHashMap<>();
-            map.forEach((key, value) -> {
-                if (omittedServiceProviders.containsKey(key)) {
-                    var omittedServices = omittedServiceProviders.get(key);
-                    List<ServicesCatalog.ServiceProvider> filtered = value.stream().filter(v -> !omittedServices.contains(v.providerName())).collect(Collectors.toList());
-                    res.put(key, filtered);
-                } else {
-                    res.put(key, value);
-                }
-            });
-            return res;
+            return guest.invokeStatic(filterCatalog, original, policy);
         });
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(ModuleDescriptor.Provides.class, "providers"), (receiver, original) -> {
+        var filterProviders = guest.lookupMethod(transformers, "filterProviders", ModuleDescriptor.Provides.class, List.class, ProviderPolicy.class);
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ModuleDescriptor.Provides.class), "providers"), (receiver, original) -> {
             VMError.guarantee(sealed, "Service provider detector must be registered before the analysis starts");
-            List<String> providers = (List<String>) original;
-            String service = ((ModuleDescriptor.Provides) receiver).service();
-            if (omittedServiceProviders.containsKey(service)) {
-                var omittedProviders = omittedServiceProviders.get(service);
-                providers = providers.stream().filter(p -> !omittedProviders.contains(p)).toList();
-            }
-            SymbolEncoder encoder = SymbolEncoder.singleton();
-            return providers.stream().map(encoder::encodeClass).toList();
+            return guest.invokeStatic(filterProviders, receiver, original, policy);
         });
-        registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "requires");
-        registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "exports");
-        registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "opens");
-        registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "provides");
-        registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "packages");
+
+        for (ResolvedJavaType type : guest.asResolvedJavaTypes(guest.invokeStatic(guest.lookupMethod(transformers, "immutableSetTypes")))) {
+            access.registerAsInHeap(type);
+        }
+        var copyOf = guest.lookupMethod(guest.elements.java_util_Set, "copyOf", Collection.class);
+        ResolvedJavaType descriptor = guest.lookupType(ModuleDescriptor.class);
+        for (String fieldName : List.of("requires", "exports", "opens", "provides", "packages")) {
+            access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(descriptor, fieldName), (_, original) -> guest.invokeStatic(copyOf, original));
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    private static void registerModuleDescriptorSetTransformer(Feature.BeforeAnalysisAccess access, Class<?> clazz, String fieldName) {
-        access.registerAsInHeap(Set.of().getClass());
-        access.registerAsInHeap(Set.of("", "x").getClass());
-        access.registerFieldValueTransformer(ReflectionUtil.lookupField(clazz, fieldName), (_, original) -> {
-            Set<Object> set = (Set<Object>) original;
-            return Set.copyOf(set);
-        });
+    @Override
+    @GuestInvoked
+    public boolean hasFilter(String service) {
+        return omittedServiceProviders.containsKey(service);
+    }
+
+    @Override
+    @GuestInvoked
+    public boolean isOmitted(String service, String provider) {
+        return omittedServiceProviders.get(service).contains(provider);
+    }
+
+    @Override
+    @GuestInvoked
+    public String encodeClass(String provider) {
+        return SymbolEncoder.singleton().encodeClass(provider);
     }
 }

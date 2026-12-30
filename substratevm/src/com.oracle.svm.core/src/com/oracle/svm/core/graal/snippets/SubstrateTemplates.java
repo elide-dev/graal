@@ -28,19 +28,20 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 
-import jdk.graal.compiler.options.OptionValues;
-import jdk.graal.compiler.phases.util.Providers;
-import jdk.graal.compiler.replacements.SnippetTemplate.AbstractTemplates;
-import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
-import jdk.graal.compiler.replacements.Snippets;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
 
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
-import com.oracle.svm.core.util.Counter;
+import com.oracle.svm.guest.staging.core.util.Counter;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.phases.util.Providers;
+import jdk.graal.compiler.replacements.SnippetTemplate.AbstractTemplates;
+import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
+import jdk.graal.compiler.replacements.Snippets;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -102,7 +103,11 @@ public class SubstrateTemplates extends AbstractTemplates {
         for (Object object : objects) {
             addLocationIdentity(metaAccess, object, locations);
         }
-        addLocationIdentity(metaAccess, Counter.VALUE_FIELD, locations);
+        // The value lives in the guest. Resolve its field in the same universe as the snippet.
+        var counterValue = new SubstrateFieldLocationIdentity(JVMCIReflectionUtil.getUniqueDeclaredField(metaAccess, Counter.class, "value"), false);
+        if (counterValue.isMutable()) {
+            locations.add(counterValue);
+        }
         return locations.toArray(new LocationIdentity[locations.size()]);
     }
 

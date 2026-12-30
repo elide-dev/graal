@@ -34,10 +34,12 @@ import java.util.Optional;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.core.c.ProjectHeaderResolver;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
-import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
@@ -76,9 +78,19 @@ public final class ProjectHeaderFile {
      * A registry for all the header resolvers. The search order is important, we want first to
      * search the location(s) specified by CLibraryPath, then registered fall back locations if any.
      */
-    @AutomaticallyRegisteredImageSingleton
+    @AutomaticallyRegisteredImageSingleton({HeaderResolversRegistry.class, ProjectHeaderResolver.class})
     @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
-    public static class HeaderResolversRegistry {
+    public static class HeaderResolversRegistry implements ProjectHeaderResolver {
+
+        @Override
+        public String jdkIncludeDirectory(boolean platformSpecific) {
+            Path include = Path.of(System.getProperty("java.home"), "include");
+            if (platformSpecific) {
+                OS os = OS.getCurrent();
+                return include.resolve(os == OS.WINDOWS ? "win32" : os.asPackageName()).toString();
+            }
+            return include.toString();
+        }
 
         /** Register additional resolvers. */
         public static void registerAdditionalResolver(HeaderResolver resolver) {
@@ -98,6 +110,7 @@ public final class ProjectHeaderFile {
             fallbackResolvers.add(resolver);
         }
 
+        @Override
         public String resolve(String projectName, String headerFile) {
 
             /* First search using the main resolver. */

@@ -57,24 +57,22 @@ import jdk.graal.compiler.replacements.Snippets;
 
 public final class WasmLMAllocationSnippets implements Snippets {
     @Snippet
-    public static Object formatObjectSnippet(Word memory, DynamicHub hub, boolean rememberedSet, AllocationSnippets.FillContent fillContents, boolean emitMemoryBarrier,
-                    @ConstantParameter AllocationSnippets.AllocationSnippetCounters snippetCounters) {
+    public static Object formatObjectSnippet(Word memory, DynamicHub hub, boolean rememberedSet, AllocationSnippets.FillContent fillContents, boolean emitMemoryBarrier) {
         DynamicHub hubNonNull = (DynamicHub) PiNode.piCastNonNull(hub, SnippetAnchorNode.anchor());
         int layoutEncoding = hubNonNull.getLayoutEncoding();
         UnsignedWord size = LayoutEncoding.getPureInstanceAllocationSize(layoutEncoding);
         Word objectHeader = encodeAsObjectHeader(hubNonNull, rememberedSet, false);
-        return alloc().formatObject(objectHeader, size, memory, fillContents, emitMemoryBarrier, false, snippetCounters);
+        return alloc().formatObject(objectHeader, size, memory, fillContents, emitMemoryBarrier, false, null);
     }
 
     @Snippet
     public static Object formatArraySnippet(Word memory, DynamicHub hub, int length, boolean rememberedSet, boolean unaligned, AllocationSnippets.FillContent fillContents, boolean emitMemoryBarrier,
-                    @ConstantParameter boolean supportsBulkZeroing, @ConstantParameter boolean supportsOptimizedFilling,
-                    @ConstantParameter AllocationSnippets.AllocationSnippetCounters snippetCounters) {
+                    @ConstantParameter boolean supportsBulkZeroing, @ConstantParameter boolean supportsOptimizedFilling) {
         DynamicHub hubNonNull = (DynamicHub) PiNode.piCastNonNull(hub, SnippetAnchorNode.anchor());
         int layoutEncoding = hubNonNull.getLayoutEncoding();
         UnsignedWord size = LayoutEncoding.getArrayAllocationSize(layoutEncoding, length);
         Word objectHeader = encodeAsObjectHeader(hubNonNull, rememberedSet, unaligned);
-        return alloc().formatArray(objectHeader, size, length, memory, fillContents, emitMemoryBarrier, false, supportsBulkZeroing, supportsOptimizedFilling, snippetCounters);
+        return alloc().formatArray(objectHeader, size, length, memory, fillContents, emitMemoryBarrier, false, supportsBulkZeroing, supportsOptimizedFilling);
     }
 
     private static Word encodeAsObjectHeader(DynamicHub hub, boolean rememberedSet, boolean unaligned) {
@@ -87,14 +85,12 @@ public final class WasmLMAllocationSnippets implements Snippets {
     }
 
     public static class Templates extends SubstrateTemplates {
-        private final SubstrateAllocationSnippets.Templates baseTemplates;
         private final SnippetInfo formatObject;
         private final SnippetInfo formatArray;
 
         @SuppressWarnings("this-escape")
-        public Templates(OptionValues options, Providers providers, SubstrateAllocationSnippets.Templates baseTemplates) {
+        public Templates(OptionValues options, Providers providers) {
             super(options, providers);
-            this.baseTemplates = baseTemplates;
             formatObject = snippet(providers, WasmLMAllocationSnippets.class, "formatObjectSnippet");
             formatArray = snippet(providers, WasmLMAllocationSnippets.class, "formatArraySnippet");
         }
@@ -117,7 +113,6 @@ public final class WasmLMAllocationSnippets implements Snippets {
                 args.add("rememberedSet", node.getRememberedSet());
                 args.add("fillContents", node.getFillContents());
                 args.add("emitMemoryBarrier", node.getEmitMemoryBarrier());
-                args.add("snippetCounters", baseTemplates.getSnippetCounters());
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
         }
@@ -139,7 +134,6 @@ public final class WasmLMAllocationSnippets implements Snippets {
                 args.add("emitMemoryBarrier", node.getEmitMemoryBarrier());
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
                 args.add("supportsOptimizedFilling", tool.getLowerer().supportsOptimizedFilling(graph.getOptions()));
-                args.add("snippetCounters", baseTemplates.getSnippetCounters());
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
         }

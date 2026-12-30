@@ -24,32 +24,31 @@
  */
 package com.oracle.svm.core.jni.access;
 
-import static com.oracle.svm.core.jni.access.JNIReflectionDictionary.WRAPPED_CSTRING_EQUIVALENCE;
 import static com.oracle.svm.core.libjvm.WhiteBoxEntryPoints.WHITEBOX_REGISTER_NATIVES;
 import static com.oracle.svm.core.libjvm.WhiteBoxEntryPoints.WHITEBOX_REGISTER_NATIVES_SYMBOL;
+import static com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleClass.WRAPPED_CSTRING_EQUIVALENCE;
 
-import java.util.Map;
 import java.util.function.Function;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.c.function.CEntryPointLiteral;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.jdk.JNIPlatformNativeLibrarySupport;
 import com.oracle.svm.core.jdk.Target_java_lang_ClassLoader;
 import com.oracle.svm.core.util.HostedStringDeduplication;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.internal.vm.annotation.Stable;
 import jdk.vm.ci.meta.MetaUtil;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -98,6 +97,13 @@ public final class JNINativeLinkage {
         this.declaringClassName = stringTable.deduplicate(MetaUtil.toInternalName(declaringClass.toClassName()), true);
         this.name = stringTable.deduplicate(name.toString(), true);
         this.descriptor = stringTable.deduplicate(descriptor.toString(), true);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private JNINativeLinkage(String declaringClassName, String name, String descriptor) {
+        this.declaringClassName = declaringClassName;
+        this.name = name;
+        this.descriptor = descriptor;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -192,17 +198,11 @@ public final class JNINativeLinkage {
 
     }
 
-    /// Native methods whose implementation is a method in the VM annotated by `CEntryPoint`.
-    /// These methods have no symbols in an external library that would be processed by
-    /// `JNILibraryLoadFeature`. Furthermore, this table only contains entries for
-    /// classes not known at build-time as build-time classes will have
-    /// `JNINativeCallWrapperMethod`s generated for their native methods.
-    ///
-    /// This is similar to the `lookup_special_native_methods` table in
-    /// the HotSpot source file.
-    private static final Map<String, CEntryPointLiteral<?>> VM_IMPLEMENTED_NATIVE_METHODS = SubstrateOptions.IncludeWhiteBoxAPI.getValue()
-                    ? Map.of(WHITEBOX_REGISTER_NATIVES_SYMBOL, WHITEBOX_REGISTER_NATIVES)
-                    : Map.of();
+    /** Keep the hosted option out of the class initializer that creates the guest linkage. */
+    @Fold
+    static boolean includeWhiteBoxAPI() {
+        return SubstrateOptions.IncludeWhiteBoxAPI.getValue();
+    }
 
     /// Gets the native address for the `native` method represented by this object.
     ///
@@ -233,9 +233,8 @@ public final class JNINativeLinkage {
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.4-b23/src/hotspot/share/prims/nativeLookup.cpp#L252-L306")
     private static PointerBase lookup(Class<?> classObject, ClassLoader classLoader, String symbolName, String methodName) {
         if (classLoader == null) {
-            CEntryPointLiteral<?> vmEntryPoint = VM_IMPLEMENTED_NATIVE_METHODS.get(symbolName);
-            if (vmEntryPoint != null) {
-                return vmEntryPoint.getFunctionPointer();
+            if (includeWhiteBoxAPI() && WHITEBOX_REGISTER_NATIVES_SYMBOL.equals(symbolName)) {
+                return WHITEBOX_REGISTER_NATIVES.getFunctionPointer();
             }
 
             /*

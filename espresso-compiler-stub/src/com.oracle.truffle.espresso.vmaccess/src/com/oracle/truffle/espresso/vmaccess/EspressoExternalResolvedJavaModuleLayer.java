@@ -56,7 +56,7 @@ final class EspressoExternalResolvedJavaModuleLayer implements ResolvedJavaModul
             return Optional.empty();
         }
         Value module = optional.invokeMember("get");
-        return Optional.of(new EspressoExternalResolvedJavaModule(access, module));
+        return Optional.of(access.asModule(module));
     }
 
     @Override

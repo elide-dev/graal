@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -45,15 +45,15 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
-import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.RuntimeClassLoading.NoRuntimeClassLoading;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.invoke.MethodHandleUtils;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
-import com.oracle.svm.core.reflect.SubstrateAccessor;
-import com.oracle.svm.core.reflect.SubstrateConstructorAccessor;
-import com.oracle.svm.core.reflect.SubstrateMethodAccessor;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.reflect.SubstrateAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateMethodAccessor;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Constructor;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Field;
 import com.oracle.svm.guest.staging.reflect.target.Target_java_lang_reflect_Method;
@@ -374,7 +374,7 @@ final class Target_java_lang_invoke_DirectMethodHandle {
     @Substitute
     void ensureInitialized() {
         // This method is also intrinsified to avoid initialization altogether whenever possible.
-        EnsureClassInitializedNode.ensureClassInitialized(member.getDeclaringClass());
+        KnownIntrinsics.ensureClassInitialized(member.getDeclaringClass());
     }
 }
 

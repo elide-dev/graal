@@ -78,12 +78,13 @@ import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
 import com.oracle.svm.core.code.FrameInfoDecoder.ConstantAccess;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
-import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.core.util.NonmovableByteArrayReader;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.util.Counter;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -573,7 +574,7 @@ public final class CodeInfoDecoder {
         int flagsOffset = signatureOffset + signatureBytes;
 
         int entryBytes = classBytes + nameBytes;
-        if (CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers()) {
+        if (CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers()) {
             entryBytes += signatureBytes + flagsBytes;
         }
 
@@ -589,14 +590,14 @@ public final class CodeInfoDecoder {
 
         String sourceMethodSignature;
         int sourceSignatureFlags;
-        if (CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers()) {
+        if (CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers()) {
             int sourceSignatureIndex = readIndex(p, shortSignature, signatureOffset);
             sourceMethodSignature = NonmovableArrays.getObject(CodeInfoAccess.getOtherStrings(info), sourceSignatureIndex);
             sourceSignatureFlags = readIndex(p, true, flagsOffset);
         } else {
-            sourceMethodSignature = CodeInfoEncoder.Encoders.INVALID_METHOD_SIGNATURE;
+            sourceMethodSignature = FrameSourceInfo.INVALID_METHOD_SIGNATURE;
             int methodFlagsOffset = CodeInfoAccess.getMethodCount(info) * entryBytes;
-            sourceSignatureFlags = CodeInfoEncoder.Encoders.INVALID_METHOD_MODIFIERS | getMethodFlags(methodEncodings, methodFlagsOffset, methodIndex);
+            sourceSignatureFlags = FrameSourceInfo.INVALID_METHOD_MODIFIERS | getMethodFlags(methodEncodings, methodFlagsOffset, methodIndex);
         }
         result.setSourceFields(sourceClass, sourceMethodName, sourceMethodSignature, sourceSignatureFlags);
     }
@@ -607,7 +608,7 @@ public final class CodeInfoDecoder {
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static int getMethodFlags(NonmovableArray<Byte> methodEncodings, int methodFlagsOffset, int methodIndex) {
-        assert !CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers();
+        assert !CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers();
         int slotsPerByte = Byte.SIZE / FrameSourceInfo.MethodFlags.EXTRA_FLAGS_BITS;
         assert isPowerOf2(slotsPerByte);
         int shiftAmount = UninterruptibleUtils.CodeUtil.log2(slotsPerByte);
@@ -651,7 +652,7 @@ public final class CodeInfoDecoder {
         return entryOffset + CodeInfoFormat.entrySize(entryFlags, encodeDeoptReturnValue);
     }
 
-    @Fold
+    @GuestFold
     static CodeInfoDecoderCounters counters() {
         return ImageSingletons.lookup(CodeInfoDecoderCounters.class);
     }

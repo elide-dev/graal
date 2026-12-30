@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,20 +27,28 @@ package com.oracle.svm.core.thread;
 import static com.oracle.svm.core.thread.SafepointSlowpath.ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV;
 import static com.oracle.svm.core.thread.SafepointSlowpath.ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS;
 import static com.oracle.svm.core.thread.SafepointSlowpath.SLOW_PATH_RUN_PENDING_ACTIONS;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.VERY_FAST_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.VERY_SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
+import com.oracle.svm.core.thread.VMThreads.ActionOnTransitionToJavaSupport;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.guest.staging.core.graal.MemoryBarriers;
 import com.oracle.svm.guest.staging.core.graal.MemoryBarriers.BarrierKind;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalInt;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
 import com.oracle.svm.shared.Uninterruptible;
 
+import jdk.graal.compiler.api.directives.GraalDirectives;
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.extended.ForeignCallNode;
+import jdk.graal.compiler.replacements.ReplacementsUtil;
+import jdk.graal.compiler.replacements.nodes.AssertionNode;
 
 /**
  * This class contains the logic for all relevant thread status transitions.
@@ -60,8 +68,10 @@ public class ThreadStatusTransition {
      * only be called from snippets.
      */
     public static void fromJavaToNative() {
-        StatusSupport.assertStatusJava();
-        VMThreads.StatusSupport.setStatusNative();
+        if (replacementAssertionsEnabled()) {
+            AssertionNode.dynamicAssert(statusThreadLocal().getVolatile() == StatusSupport.STATUS_IN_JAVA, "Thread status must be 'Java'.");
+        }
+        statusThreadLocal().setVolatile(StatusSupport.STATUS_IN_NATIVE);
     }
 
     /**
@@ -69,10 +79,12 @@ public class ThreadStatusTransition {
      * currently in effect. Can only be called from snippets.
      */
     public static void fromNativeToJava(boolean popFrameAnchor) {
-        StatusSupport.assertStatusNativeOrSafepoint();
+        if (replacementAssertionsEnabled()) {
+            AssertionNode.dynamicAssert(isStatusNativeOrSafepoint(), "Thread status must be 'native' or 'safepoint'.");
+        }
         int newStatus = StatusSupport.STATUS_IN_JAVA;
 
-        if (probability(VERY_FAST_PATH_PROBABILITY, StatusSupport.compareAndSetNativeToNewStatus(newStatus))) {
+        if (probability(VERY_FAST_PATH_PROBABILITY, statusThreadLocal().compareAndSet(StatusSupport.STATUS_IN_NATIVE, newStatus))) {
             /* Prevent reads from floating before the status transition. */
             MemoryBarriers.memoryBarrier(BarrierKind.NONE);
 
@@ -86,12 +98,12 @@ public class ThreadStatusTransition {
              * values for its thread-locals because the atomic status transition above emits the
              * necessary memory barriers.
              */
-            if (probability(VERY_SLOW_PATH_PROBABILITY, VMThreads.ActionOnTransitionToJavaSupport.isActionPending()) ||
-                            probability(VERY_SLOW_PATH_PROBABILITY, RecurringCallbackSupport.needsNativeToJavaSlowpath())) {
-                call(ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV);
+            if (probability(VERY_SLOW_PATH_PROBABILITY, isActionPending()) ||
+                            probability(VERY_SLOW_PATH_PROBABILITY, needsNativeToJavaSlowpath())) {
+                call(safepointCheckDescriptor());
             }
         } else {
-            call(ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS, newStatus, popFrameAnchor);
+            call(transitionFromNativeDescriptor(), newStatus, popFrameAnchor);
 
             /* Prevent reads from floating before the status transition. */
             MemoryBarriers.memoryBarrier(BarrierKind.NONE);
@@ -129,16 +141,22 @@ public class ThreadStatusTransition {
          * Change the thread status directly. Other threads won't touch the status field if it is
          * STATUS_IN_VM.
          */
-        StatusSupport.assertStatusVM();
-        StatusSupport.setStatusJavaUnguarded();
+        if (GraalDirectives.inIntrinsic()) {
+            if (replacementAssertionsEnabled()) {
+                AssertionNode.dynamicAssert(statusThreadLocal().getVolatile() == StatusSupport.STATUS_IN_VM, "Thread status must be 'VM'.");
+            }
+        } else {
+            StatusSupport.assertStatusVM();
+        }
+        statusThreadLocal().setVolatile(StatusSupport.STATUS_IN_JAVA);
         if (popFrameAnchor) {
             JavaFrameAnchors.popFrameAnchor();
         }
 
         /* Only execute pending actions but don't do a safepoint slowpath call. */
-        boolean needSlowPath = VMThreads.ActionOnTransitionToJavaSupport.isActionPending();
+        boolean needSlowPath = isActionPending();
         if (probability(VERY_SLOW_PATH_PROBABILITY, needSlowPath)) {
-            call(SLOW_PATH_RUN_PENDING_ACTIONS);
+            call(runPendingActionsDescriptor());
         }
     }
 
@@ -162,6 +180,67 @@ public class ThreadStatusTransition {
          */
         StatusSupport.assertStatusVM();
         StatusSupport.setStatusNative();
+    }
+
+    /** Read the status once because another thread can request or release a safepoint. */
+    public static boolean isStatusNativeOrSafepoint() {
+        int status = statusThreadLocal().getVolatile();
+        return status == StatusSupport.STATUS_IN_NATIVE || status == StatusSupport.STATUS_IN_SAFEPOINT;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean isActionPending() {
+        FastThreadLocalInt action = transitionActionThreadLocal();
+        return action != null && action.get() != ActionOnTransitionToJavaSupport.NO_ACTION;
+    }
+
+    private static boolean needsNativeToJavaSlowpath() {
+        FastThreadLocalObject<?> timer = transitionTimerThreadLocal();
+        return timer != null && timer.get() != null && suspendedThreadLocal().get() == 0;
+    }
+
+    /*
+     * Fold the builder's thread-local keys and configuration, leaving the actual thread state
+     * reads and writes in the snippets. A null key eliminates a disabled check at build time.
+     */
+    @Fold
+    static FastThreadLocalInt statusThreadLocal() {
+        return StatusSupport.statusTL;
+    }
+
+    @Fold
+    static FastThreadLocalInt transitionActionThreadLocal() {
+        return ActionOnTransitionToJavaSupport.transitionActionThreadLocal();
+    }
+
+    @Fold
+    static FastThreadLocalObject<?> transitionTimerThreadLocal() {
+        return RecurringCallbackSupport.transitionTimerThreadLocal();
+    }
+
+    @Fold
+    static FastThreadLocalInt suspendedThreadLocal() {
+        return RecurringCallbackSupport.suspendedThreadLocal();
+    }
+
+    @Fold
+    static boolean replacementAssertionsEnabled() {
+        return ReplacementsUtil.REPLACEMENTS_ASSERTIONS_ENABLED;
+    }
+
+    @Fold
+    static ForeignCallDescriptor safepointCheckDescriptor() {
+        return ENTER_SLOW_PATH_SAFEPOINT_CHECK_REGULAR_CCONV;
+    }
+
+    @Fold
+    static ForeignCallDescriptor transitionFromNativeDescriptor() {
+        return ENTER_SLOW_PATH_TRANSITION_FROM_NATIVE_TO_NEW_STATUS;
+    }
+
+    @Fold
+    static ForeignCallDescriptor runPendingActionsDescriptor() {
+        return SLOW_PATH_RUN_PENDING_ACTIONS;
     }
 
     @Node.NodeIntrinsic(value = ForeignCallNode.class)

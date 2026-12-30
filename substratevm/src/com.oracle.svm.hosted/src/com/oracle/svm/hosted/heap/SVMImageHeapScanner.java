@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -38,7 +38,6 @@ import com.oracle.graal.pointsto.heap.ImageHeapScanner;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.util.CompletionExecutor;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
@@ -123,9 +122,11 @@ public class SVMImageHeapScanner extends ImageHeapScanner {
             reflectionSupport.registerHeapReflectionField(hostedObject, reason);
         } else if (elements.java_lang_reflect_Executable.isAssignableFrom(type)) {
             reflectionSupport.registerHeapReflectionExecutable(hostedObject, reason);
-        } else if (snippetReflection.asObject(Object.class, imageHeapConstant) instanceof DynamicHub hub) {
-            // GR-78110: avoid unwrapping the constant once DynamicHub is guest-visible.
-            reflectionSupport.registerHeapDynamicHub(hub, reason);
+        } else {
+            ResolvedJavaType representedType = constantReflection.asJavaType(imageHeapConstant);
+            if (representedType != null) {
+                reflectionSupport.registerHeapDynamicHub(OriginalClassProvider.getOriginalType(representedType), reason);
+            }
         }
     }
 

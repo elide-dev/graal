@@ -24,15 +24,11 @@
  */
 package com.oracle.svm.core.foreign;
 
-import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.HAS_SIDE_EFFECT;
-
 import java.io.IOException;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DirectMethodHandleDesc.Kind;
 import java.lang.constant.MethodHandleDesc;
 import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.MemorySegment.Scope;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
@@ -53,14 +49,11 @@ import org.graalvm.nativeimage.MissingForeignRegistrationError;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.nativeimage.c.type.CIntPointer;
 import org.graalvm.nativeimage.impl.InternalPlatform.NATIVE_ONLY;
 import org.graalvm.nativeimage.impl.InternalPlatform.PLATFORM_JNI;
-import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.GuestLibCSupport;
 import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
@@ -68,34 +61,24 @@ import com.oracle.svm.core.MissingRegistrationUtils;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.guest.staging.c.function.InvokeJavaFunctionPointer;
-import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.foreign.AbiUtils.TrampolineTemplate;
-import com.oracle.svm.core.foreign.phases.SubstrateOptimizeSharedArenaAccessPhase.OptimizeSharedArenaConfig;
 import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.graal.code.PreparedSignature.ArgumentAdaptation;
-import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
-import com.oracle.svm.guest.staging.core.headers.WindowsAPIs;
 import com.oracle.svm.guest.staging.core.headers.WindowsAPIsSupport;
-import com.oracle.svm.core.image.DisallowedImageHeapObjects.DisallowedObjectReporter;
 import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallData;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallPlan;
 import com.oracle.svm.core.methodhandles.Target_java_lang_invoke_BoundMethodHandle;
-import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
-import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.BuildPhaseProvider;
-import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
@@ -103,8 +86,6 @@ import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.util.json.JsonPrintable;
 import jdk.graal.compiler.util.json.JsonWriter;
-import jdk.internal.foreign.MemorySessionImpl;
-import jdk.internal.foreign.abi.CapturableState;
 import jdk.internal.foreign.abi.LinkerOptions;
 import jdk.internal.foreign.abi.VMStorage;
 import jdk.vm.ci.meta.JavaKind;
@@ -112,8 +93,8 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
-public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedArenaConfig {
-    @Fold
+public class ForeignFunctionsRuntime {
+    @GuestFold
     public static ForeignFunctionsRuntime singleton() {
         return ImageSingletons.lookup(ForeignFunctionsRuntime.class);
     }
@@ -159,8 +140,8 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void generateTrampolineTemplate(SubstrateBackendWithAssembler<?> backend) {
-        abiUtils.generateTrampolineTemplate(backend, this.trampolineTemplate);
+    public void setTrampolineTemplate(byte[] code, int isolateOffset, int methodHandleOffset, int stubOffset) {
+        trampolineTemplate.setTemplate(code, isolateOffset, methodHandleOffset, stubOffset);
     }
 
     @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
@@ -517,39 +498,9 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         @Override
         public void printJson(JsonWriter writer) throws IOException {
             writer.printValue(upcall ? "upcalls" : "downcalls").appendFieldSeparator().appendArrayStart();
-            SubstrateForeignUtil.linkRequestToJsonPrintable(this).printJson(writer);
+            SubstrateForeignUtil.printLinkRequest(writer, this);
             writer.appendArrayEnd();
         }
-    }
-
-    /**
-     * Arguments follow the same structure as described in {@link NativeEntryPointInfo}, with an
-     * additional {@link Target_jdk_internal_foreign_abi_NativeEntryPoint} (NEP) as the last
-     * argument, i.e.
-     *
-     * <pre>
-     * {@code
-     *      [return buffer address] <call address> [capture state address] <actual arg 1> <actual arg 2> ... <NEP>
-     * }
-     * </pre>
-     *
-     * where <actual arg i>s are the arguments which end up being passed to the C native function
-     */
-    @Override
-    public Object linkToNative(Object... args) throws Throwable {
-        Target_jdk_internal_foreign_abi_NativeEntryPoint nep = (Target_jdk_internal_foreign_abi_NativeEntryPoint) args[args.length - 1];
-        if (InterpreterForeignFunctionsSupport.isAvailable()) {
-            ForeignDowncallPlan plan = nep.interpreterDowncallPlan;
-            if (plan != null) {
-                VMError.guarantee(args.length == nep.type().parameterCount() + 1,
-                                "The trailing NativeEntryPoint argument is not part of the downcall method type");
-                return InterpreterForeignFunctionsSupport.singleton().linkToNative(plan, args, nep.captureMask);
-            }
-        }
-        StubInvokerPointer invoker = (StubInvokerPointer) nep.downcallInvokerPointer;
-        CFunctionPointer stub = nep.downcallStubPointer;
-        /* The nep argument will be dropped in the invoked downcall stub */
-        return invoker.invoke(stub, args);
     }
 
     static ForeignUpcallPlan createInterpreterUpcallPlan(AbiUtils abi, JavaEntryPointInfo jep) {
@@ -665,105 +616,6 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         return preparedReturns;
     }
 
-    @Override
-    public void onMemorySegmentReachable(Object memorySegmentObj, DisallowedObjectReporter reporter) {
-        VMError.guarantee(memorySegmentObj instanceof MemorySegment);
-
-        MemorySegment memorySegment = (MemorySegment) memorySegmentObj;
-        if (memorySegment.isNative() && !MemorySegment.NULL.equals(memorySegment)) {
-            throw reporter.raise("Detected a native MemorySegment in the image heap. " +
-                            "A native MemorySegment has a pointer to unmanaged C memory, and C memory from the image generator is not available at image runtime.", memorySegment,
-                            "Try avoiding to initialize the class that called 'MemorySegment.ofAddress'.");
-        }
-    }
-
-    @Override
-    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/java.base/share/classes/java/lang/foreign/MemorySegment.java#L2708")
-    public void onScopeReachable(Object scopeObj, DisallowedObjectReporter reporter) {
-        VMError.guarantee(scopeObj instanceof Scope);
-
-        /*
-         * We never allow memory sessions with state 'OPEN' to be included in the image heap because
-         * native memory may be associated with them which will be attempted to be free'd if the
-         * session is closed. Non-closable or closed sessions are allowed.
-         *
-         * Note: This assumes that there is only one implementor of interface Scope which is
-         * MemorySessionImpl. If JDK's class hierarchy changes, we need to adapt this as well.
-         */
-        if (scopeObj instanceof MemorySessionImpl memorySessionImpl && memorySessionImpl.isAlive() && memorySessionImpl.isCloseable()) {
-            throw reporter.raise("Detected an open but closable MemorySegment.Scope in the image heap. " +
-                            "A MemorySegment.Scope may have associated unmanaged C memory that will be attempted to be free'd if the scope is closed. " +
-                            "However, C memory from the image generator is no longer available at image runtime.", memorySessionImpl,
-                            "Try avoiding to initialize the class that called 'Arena.ofConfined/ofShared'.");
-        }
-    }
-
-    @AlwaysInline("method handle interpreter performance")
-    @Override
-    public MethodType getMethodTypeFromNativeEntryPoint(Object nativeEntryPoint) {
-        return ((Target_jdk_internal_foreign_abi_NativeEntryPoint) nativeEntryPoint).type();
-    }
-
-    /**
-     * Workaround for CapturableState.maskFromName(String) being interruptible.
-     */
-    @Fold
-    static int getMask(String state) {
-        return CapturableState.maskFromName(state);
-    }
-
-    @Fold
-    static boolean isWindows() {
-        return OS.WINDOWS.isCurrent();
-    }
-
-    @Override
-    @Uninterruptible(reason = ForeignSupport.CAPTURE_CALL_STATE_REASON)
-    public void captureCallStateFromInterpreter(int statesToCapture, CIntPointer captureBuffer) {
-        captureCallState(statesToCapture, captureBuffer);
-    }
-
-    /**
-     * Note that the states must be captured in the same order as in the JDK: GET_LAST_ERROR,
-     * WSA_GET_LAST_ERROR, ERRNO.
-     *
-     * Violation of the assertions should have already been caught in
-     * {@link AbiUtils#checkLibrarySupport()}, which is called in
-     * {@link Target_jdk_internal_foreign_abi_NativeEntryPoint#make}.
-     */
-    @Uninterruptible(reason = ForeignSupport.CAPTURE_CALL_STATE_REASON)
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+22/src/hotspot/share/prims/downcallLinker.cpp")
-    public static void captureCallState(int statesToCapture, CIntPointer captureBuffer) {
-        assert statesToCapture != 0;
-        assert captureBuffer.isNonNull();
-
-        int i = 0;
-        if (isWindows()) {
-            VMError.guarantee(ForeignFunctionsRuntime.isWindowsApiSupported(), "Cannot capture call state without Windows API support");
-
-            if ((statesToCapture & getMask("GetLastError")) != 0) {
-                captureBuffer.write(i, WindowsAPIs.getLastError());
-            }
-            ++i;
-            if ((statesToCapture & getMask("WSAGetLastError")) != 0) {
-                captureBuffer.write(i, WindowsAPIs.wsaGetLastError());
-            }
-            ++i;
-        }
-
-        VMError.guarantee(ForeignFunctionsRuntime.isLibcSupported(), "Cannot capture call state without libc support");
-        if ((statesToCapture & getMask("errno")) != 0) {
-            captureBuffer.write(i, LibC.errno());
-        }
-        ++i;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)//
-    public static final SnippetRuntime.SubstrateForeignCallDescriptor CAPTURE_CALL_STATE = SnippetRuntime.findForeignCall(ForeignFunctionsRuntime.class,
-                    "captureCallState", HAS_SIDE_EFFECT, LocationIdentity.any());
-
-    @Override
     public boolean isSafeCallee(ResolvedJavaMethod method) {
         if (neverAccessesSharedArenaMethods.contains(method)) {
             return true;
@@ -773,10 +625,4 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         }
         return false;
     }
-}
-
-/** Invoke interface for {@code com.oracle.svm.hosted.foreign.DowncallStubInvoker}. */
-interface StubInvokerPointer extends CFunctionPointer {
-    @InvokeJavaFunctionPointer
-    Object invoke(CFunctionPointer downcallStub, Object... args);
 }

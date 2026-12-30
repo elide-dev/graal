@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,6 +28,7 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.util.TypeResult;
 
 import jdk.vm.ci.meta.MetaUtil;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public final class ConfigurationTypeResolver {
     private final String configurationType;
@@ -38,17 +39,17 @@ public final class ConfigurationTypeResolver {
         this.classLoader = classLoader;
     }
 
-    public Class<?> resolveType(String typeName) {
+    public ResolvedJavaType resolveType(String typeName) {
         return resolveType(typeName, true);
     }
 
-    private Class<?> resolveType(String typeName, boolean warn) {
+    private ResolvedJavaType resolveType(String typeName, boolean warn) {
         String name = typeName;
         if (name.indexOf('[') != -1) {
             /* accept "int[][]", "java.lang.String[]" */
             name = MetaUtil.internalNameToJava(MetaUtil.toInternalName(name), true, true);
         }
-        TypeResult<Class<?>> typeResult = classLoader.findClass(name);
+        TypeResult<ResolvedJavaType> typeResult = classLoader.guestTypes.findType(name);
         if (warn && !typeResult.isPresent()) {
             LogUtils.warning("Could not resolve %s for %s.", name, configurationType);
         }

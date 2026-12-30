@@ -32,7 +32,6 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.GCRelatedMXBeans;
-import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.genscavenge.CompleteGarbageCollectorMXBean;
 import com.oracle.svm.core.genscavenge.EpsilonGarbageCollectorMXBean;
 import com.oracle.svm.core.genscavenge.GenScavengeMemoryPoolMXBeans;
@@ -47,9 +46,9 @@ import com.sun.management.GarbageCollectorMXBean;
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class GenScavengeRelatedMXBeans extends GCRelatedMXBeans {
     @Platforms(Platform.HOSTED_ONLY.class)
-    public GenScavengeRelatedMXBeans(GenScavengeMemoryPoolMXBeans memoryPoolMXBeans) {
+    public GenScavengeRelatedMXBeans(GenScavengeMemoryPoolMXBeans memoryPoolMXBeans, boolean serialGC) {
         List<GarbageCollectorMXBean> garbageCollectors;
-        if (SubstrateOptions.useEpsilonGC()) {
+        if (!serialGC) {
             garbageCollectors = List.of(new EpsilonGarbageCollectorMXBean());
         } else {
             garbageCollectors = Arrays.asList(new IncrementalGarbageCollectorMXBean(), new CompleteGarbageCollectorMXBean());

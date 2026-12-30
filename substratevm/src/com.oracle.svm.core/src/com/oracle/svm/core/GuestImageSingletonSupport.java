@@ -27,8 +27,10 @@ package com.oracle.svm.core;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -55,6 +57,22 @@ public class GuestImageSingletonSupport {
         access.invoke(access.elements.HostedManagement_clear, null);
     }
 
+    /**
+     * Install the selected runtime implementation once in the isolated VM. All keys must refer
+     * to that same instance. In a shared VM the original registration already provides it.
+     */
+    public static void installRuntimeInstance(Class<?> implementation, Class<?>... keys) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            ResolvedJavaType type = guest.lookupType(implementation);
+            JavaConstant value = JVMCIReflectionUtil.newInstance(type);
+            for (Class<?> key : keys) {
+                VMError.guarantee(guest.lookupType(key).isAssignableFrom(type), "Incompatible singleton %s for key %s", implementation, key);
+                add(key, value);
+            }
+        }
+    }
+
     public static void add(Class<?> key, JavaConstant value) {
         GuestAccess access = GuestAccess.get();
         add(access.getProviders().getMetaAccess().lookupJavaType(key), value);
@@ -75,6 +93,13 @@ public class GuestImageSingletonSupport {
         GuestAccess access = GuestAccess.get();
         JavaConstant keyConstant = asGuestClass(key, access);
         return access.invoke(access.elements.ImageSingletons_lookup, null, keyConstant);
+    }
+
+    /** Apply runtime access traits when replacing a lookup in an image method. */
+    public static JavaConstant lookupForRuntime(ResolvedJavaType key) {
+        GuestAccess guest = GuestAccess.get();
+        var lookup = guest.lookupMethod(guest.lookupType(LayeredImageSingletonSupport.class), "lookupForRuntime", Class.class);
+        return guest.invoke(lookup, null, asGuestClass(key, guest));
     }
 
     public static boolean contains(Class<?> key) {

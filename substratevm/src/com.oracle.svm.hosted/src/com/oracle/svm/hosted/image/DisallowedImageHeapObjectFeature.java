@@ -59,6 +59,9 @@ import com.oracle.svm.hosted.classinitialization.ClassInitializationOptions;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.util.GuestAccess;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Complain if there are types that can not move from the image generator heap to the image heap.
@@ -76,29 +79,31 @@ public class DisallowedImageHeapObjectFeature implements InternalFeature {
         FeatureImpl.DuringSetupAccessImpl access = (FeatureImpl.DuringSetupAccessImpl) a;
         classInitialization = access.getHostVM().getClassInitializationSupport();
         boolean extensionLayer = ImageLayerBuildingSupport.buildingExtensionLayer();
-        access.registerObjectReachabilityHandler(obj -> onMBeanServerConnectionReachable(obj, this::error), MBeanServerConnection.class);
-        access.registerObjectReachabilityHandler(obj -> onPlatformManagedObjectReachable(obj, this::error, extensionLayer), PlatformManagedObject.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onRandomReachable(obj, this::error), Random.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onSplittableRandomReachable(obj, this::error), SplittableRandom.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onThreadReachable(obj, this::error), Thread.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onContinuationReachable(obj, this::error), DisallowedImageHeapObjects.CONTINUATION_CLASS);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onFileDescriptorReachable(obj, this::error), FileDescriptor.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onBufferReachable(obj, this::error), Buffer.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onCleanableReachable(obj, this::error), Cleaner.Cleanable.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onCleanableReachable(obj, this::error), LEGACY_CLEANER_CLASS);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onCleanerReachable(obj, this::error), Cleaner.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onZipFileReachable(obj, this::error), ZipFile.class);
-        access.registerObjectReachabilityHandler(obj -> DisallowedImageHeapObjects.onCancellableReachable(obj, this::error), CANCELLABLE_CLASS);
-
-        if (ForeignSupport.isAvailable()) {
-            ForeignSupport foreignSupport = ForeignSupport.singleton();
-            access.registerObjectReachabilityHandler(obj -> foreignSupport.onMemorySegmentReachable(obj, this::error), MEMORY_SEGMENT_CLASS);
-            access.registerObjectReachabilityHandler(obj -> foreignSupport.onScopeReachable(obj, this::error), SCOPE_CLASS);
+        GuestAccess guest = GuestAccess.get();
+        access.registerObjectReachabilityHandler(this::onMBeanServerConnectionReachable, guest.lookupType(MBeanServerConnection.class));
+        access.registerObjectReachabilityHandler(obj -> onPlatformManagedObjectReachable(obj, extensionLayer), guest.lookupType(PlatformManagedObject.class));
+        boolean foreignSupport = ForeignSupport.isAvailable();
+        var check = guest.lookupMethod(guest.lookupType(DisallowedImageHeapObjects.class), "checkForImage", Object.class, boolean.class);
+        var types = List.of(Random.class, SplittableRandom.class, Thread.class, DisallowedImageHeapObjects.CONTINUATION_CLASS, FileDescriptor.class, Buffer.class,
+                        Cleaner.Cleanable.class, LEGACY_CLEANER_CLASS, Cleaner.class, ZipFile.class, CANCELLABLE_CLASS, MEMORY_SEGMENT_CLASS, SCOPE_CLASS);
+        for (Class<?> type : types) {
+            if (!foreignSupport && (type == MEMORY_SEGMENT_CLASS || type == SCOPE_CLASS)) {
+                continue;
+            }
+            access.registerObjectReachabilityHandler(obj -> {
+                JavaConstant violation = guest.invokeStatic(check, obj, JavaConstant.forBoolean(foreignSupport));
+                if (violation.isNonNull()) {
+                    var reflection = guest.getProviders().getConstantReflection();
+                    String message = guest.asHostString(reflection.readArrayElement(violation, 0));
+                    String action = guest.asHostString(reflection.readArrayElement(violation, 1));
+                    throw error(message, classInitialization.objectInstantiationTraceMessage(obj, "", _ -> action));
+                }
+            }, guest.lookupType(type));
         }
 
         if (SubstrateOptions.DetectUserDirectoriesInImageHeap.getValue()) {
-            access.registerObjectReachabilityHandler(this::onStringReachable, String.class);
-            access.registerObjectReachabilityHandler(this::onByteArrayReachable, byte[].class);
+            access.registerObjectReachabilityHandler(obj -> onStringReachable(guest.asHostString(obj)), guest.lookupType(String.class));
+            access.registerObjectReachabilityHandler(obj -> onByteArrayReachable(guest.asHostObject(byte[].class, obj)), guest.lookupType(byte[].class));
 
             /*
              * We do not check for the temp directory name and the user name because they have a too
@@ -169,39 +174,52 @@ public class DisallowedImageHeapObjectFeature implements InternalFeature {
     /**
      * See {@link ManagementSupport} for details why these objects are not allowed.
      */
-    private static void onMBeanServerConnectionReachable(MBeanServerConnection serverConnection, DisallowedImageHeapObjects.DisallowedObjectReporter reporter) {
-        throw reporter.raise("Detected a MBean server in the image heap. This is currently not supported, but could be changed in the future. " +
+    private void onMBeanServerConnectionReachable(JavaConstant serverConnection) {
+        throw error("Detected a MBean server in the image heap. This is currently not supported, but could be changed in the future. " +
                         "Management beans are registered in many global caches that would need to be cleared and properly re-built at image build time. " +
-                        "Class of disallowed object: " + serverConnection.getClass().getTypeName(),
+                        "Class of disallowed object: " + GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(serverConnection).toClassName(),
                         serverConnection, "Try to avoid initializing the class that stores a MBean server or a MBean in a static field");
     }
 
     /**
      * See {@link ManagementSupport} for details why these objects are not allowed.
      */
-    private static void onPlatformManagedObjectReachable(PlatformManagedObject platformManagedObject, DisallowedImageHeapObjects.DisallowedObjectReporter reporter, boolean extensionLayer) {
+    private void onPlatformManagedObjectReachable(JavaConstant platformManagedObject, boolean extensionLayer) {
+        GuestAccess guest = GuestAccess.get();
+        boolean vmOwned = guest.lookupType(VMManagementBean.class).isInstance(platformManagedObject);
         /*
          * Registry insertion requires the marker, including for VM-owned proxies and suppliers.
          * Reject fresh VM objects in every extension layer; constants imported from earlier layers
          * have already been validated. Independent application beans may be added in any layer.
          */
-        if (extensionLayer && platformManagedObject instanceof VMManagementBean) {
-            throw reporter.raise("Detected a new VM management bean in an extension-layer image heap. " +
+        if (extensionLayer && vmOwned) {
+            throw error("Detected a new VM management bean in an extension-layer image heap. " +
                             "VM management beans must be reused from the initial layer. " +
-                            "Class of disallowed object: " + platformManagedObject.getClass().getTypeName(),
+                            "Class of disallowed object: " + guest.getProviders().getMetaAccess().lookupJavaType(platformManagedObject).toClassName(),
                             platformManagedObject, "Try to avoid initializing the class that stores the object in a static field");
         }
-        boolean disallowed = ManagementSupport.isHostedPlatformManagedObject(platformManagedObject, extensionLayer);
+        boolean disallowed;
+        if (guest.isFullyIsolated()) {
+            /* Runtime beans are created in the guest and do not belong to the builder registry. */
+            var check = guest.lookupMethod(guest.lookupType(DisallowedImageHeapObjects.class), "isManagementFactoryBean", PlatformManagedObject.class);
+            disallowed = !vmOwned && guest.invokeStatic(check, platformManagedObject).asBoolean();
+        } else {
+            disallowed = ManagementSupport.isHostedPlatformManagedObject(guest.asHostObject(PlatformManagedObject.class, platformManagedObject), extensionLayer);
+        }
         if (disallowed) {
-            throw reporter.raise("Detected a PlatformManagedObject (a MXBean defined by the virtual machine) in the image heap. " +
+            throw error("Detected a PlatformManagedObject (a MXBean defined by the virtual machine) in the image heap. " +
                             "This bean is introspecting the VM that runs the image builder, i.e., a VM instance that is no longer available at image runtime. " +
-                            "Class of disallowed object: " + platformManagedObject.getClass().getTypeName(),
+                            "Class of disallowed object: " + guest.getProviders().getMetaAccess().lookupJavaType(platformManagedObject).toClassName(),
                             platformManagedObject, "Try to avoid initializing the class that stores the object in a static field");
         }
     }
 
-    private RuntimeException error(String msg, Object obj, String initializerAction) {
-        throw new UnsupportedFeatureException(msg + " " + classInitialization.objectInstantiationTraceMessage(obj, "", _ -> initializerAction) +
+    private RuntimeException error(String msg, JavaConstant obj, String initializerAction) {
+        return error(msg, classInitialization.objectInstantiationTraceMessage(obj, "", _ -> initializerAction));
+    }
+
+    private static RuntimeException error(String msg, String trace) {
+        return new UnsupportedFeatureException(msg + " " + trace +
                         "The object was probably created by a class initializer and is reachable from a static field. " +
                         "You can request class initialization at image runtime by using the option " +
                         SubstrateOptionsParser.commandArgument(ClassInitializationOptions.ClassInitialization, "<class-name>", "initialize-at-run-time") + ". " +

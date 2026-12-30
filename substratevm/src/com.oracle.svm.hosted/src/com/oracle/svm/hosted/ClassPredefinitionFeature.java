@@ -54,9 +54,10 @@ import java.util.stream.Collectors;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
+
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
-
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.configure.ConfigurationFile;
 import com.oracle.svm.configure.PredefinedClassesConfigurationParser;
@@ -96,6 +97,7 @@ public class ClassPredefinitionFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess arg) {
         ImageSingletons.add(PredefinedClassesSupport.class, new PredefinedClassesSupport());
+        GuestImageSingletonSupport.installRuntimeInstance(PredefinedClassesSupport.class, PredefinedClassesSupport.class);
 
         /*
          * NOTE: loading the class predefinition configuration should be done as early as possible
@@ -168,7 +170,7 @@ public class ClassPredefinitionFeature implements InternalFeature {
         public void add(String nameInfo, String providedHash, URI baseUri) {
             if (!PredefinedClassesSupport.supportsBytecodes()) {
                 throw UserError.abort("Cannot predefine class with hash %s from %s because class predefinition is disabled. Enable this feature using option %s.",
-                                providedHash, baseUri, PredefinedClassesSupport.ENABLE_BYTECODES_OPTION);
+                                providedHash, baseUri, PredefinedClassesSupport.enableBytecodesOption());
             }
             UserError.guarantee(!sealed, "Too late to add predefined classes. Registration must happen in a Feature before the analysis has started.");
 

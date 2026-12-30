@@ -45,10 +45,14 @@ import org.graalvm.nativeimage.dynamicaccess.JNIAccess;
 import org.graalvm.nativeimage.dynamicaccess.ReflectiveAccess;
 import org.graalvm.nativeimage.dynamicaccess.ResourceAccess;
 import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
 
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations;
+import com.oracle.svm.hosted.dynamicaccess.JVMCIForeignAccessImpl;
+import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -288,8 +292,14 @@ final class GuestFeatureDispatchFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         JVMCIFeatureAccess.AfterRegistrationAccess jvmciAccess = (JVMCIFeatureAccess.AfterRegistrationAccess) access;
         JavaConstant guestReflectiveAccess = guestAccess.createHostProxy(jvmciAccess.getJVMCIReflectiveAccess(), reflectiveAccessType, reflectiveAccessMappings);
-        JavaConstant guestResourceAccess = guestAccess.createHostProxy(ResourceAccessImpl.singleton(), resourceAccessType, resourceAccessMappings);
+        JavaConstant guestResourceAccess = guestAccess.createHostProxy(jvmciAccess.getJVMCIResourceAccess(), resourceAccessType, resourceAccessMappings);
         JavaConstant guestJNIAccess = guestAccess.createHostProxy(jvmciAccess.getJVMCIJNIAccess(), jniAccessType, jniAccessMappings);
+        GuestRuntimeRegistrations.install();
+        GuestResourceAccess.install();
+        SerializationFeature.installGuestRuntimeSupport();
+        if (ImageSingletons.contains(RuntimeForeignAccessSupport.class)) {
+            JVMCIForeignAccessImpl.installGuestRuntimeSupport(ImageSingletons.lookup(RuntimeForeignAccessSupport.class));
+        }
         JavaConstant guestForeignAccess = guestAccess.createHostProxy(jvmciAccess.getJVMCIForeignAccess(), foreignAccessType);
         try {
             guestAccess.invoke(afterRegistrationForEachFeature, guestFeatureHandler, guestReflectiveAccess, guestResourceAccess, guestJNIAccess, guestForeignAccess);

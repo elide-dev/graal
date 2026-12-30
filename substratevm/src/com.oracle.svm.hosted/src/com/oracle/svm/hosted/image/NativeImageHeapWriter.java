@@ -42,13 +42,12 @@ import com.oracle.graal.pointsto.heap.ImageHeapPrimitiveArray;
 import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.objectfile.ObjectFile;
-import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
@@ -116,10 +115,10 @@ public final class NativeImageHeapWriter {
      * image.
      */
     public long writeHeap(DebugContext debug, RelocatableBuffer buffer) {
-        try (Indent _ = debug.logAndIndent("NativeImageHeap.writeHeap:")) {
+        try (var _ = GuestAccess.get().enterGuestScope(); Indent _ = debug.logAndIndent("NativeImageHeap.writeHeap:")) {
             DeadlockWatchdog watchdog = DeadlockWatchdog.singleton();
             for (ObjectInfo info : heap.getObjects()) {
-                assert !heap.isBlacklisted(info.getObject()) : "Backlisted object: " + info.getObject();
+                assert !heap.isBlacklisted(info.getConstant()) : "Blacklisted object: " + info.getConstant();
                 if (info.getConstant().isWrittenInPreviousLayer()) {
                     /*
                      * Base layer constants already written in the base layer heap are only added to
@@ -151,8 +150,8 @@ public final class NativeImageHeapWriter {
          * Features registered that change the value of static fields late in the native image
          * generation process.
          */
-        ObjectInfo primitiveFields = heap.getObjectInfo(StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields());
-        ObjectInfo objectFields = heap.getObjectInfo(StaticFieldsSupport.getCurrentLayerStaticObjectFields());
+        ObjectInfo primitiveFields = heap.getConstantInfo(heap.hUniverse.getStaticFieldsBase(true));
+        ObjectInfo objectFields = heap.getConstantInfo(heap.hUniverse.getStaticFieldsBase(false));
         for (HostedField field : heap.hUniverse.getFields()) {
             if (field.getWrapped().installableInLayer() && Modifier.isStatic(field.getModifiers()) && field.hasLocation() && field.isRead()) {
                 assert field.isWritten() || !field.isValueAvailable(null) || MaterializedConstantFields.singleton().contains(field.wrapped);
@@ -295,9 +294,9 @@ public final class NativeImageHeapWriter {
     private void writeHubPointer(RelocatableBuffer buffer, int index, ObjectInfo obj) {
         mustBeReferenceAligned(index);
 
-        DynamicHub hub = obj.getClazz().getHub();
-        assert hub != null : "Null DynamicHub found during native image generation.";
-        ObjectInfo hubInfo = heap.getObjectInfo(hub);
+        JavaConstant hub = heap.aUniverse.getHeapScanner().getImageHeapConstant(obj.getClazz().getHubConstant());
+        assert hub != null && hub.isNonNull() : "Null DynamicHub found during native image generation.";
+        ObjectInfo hubInfo = heap.getConstantInfo(hub);
         assert hubInfo != null : "Unknown object " + hub + " found. Static field or an object referenced from a static field changed during native image generation?";
 
         ObjectHeader objectHeader = Heap.getHeap().getObjectHeader();
@@ -322,9 +321,9 @@ public final class NativeImageHeapWriter {
         }
     }
 
-    private void addDirectRelocationWithAddend(RelocatableBuffer buffer, int index, DynamicHub target, long objectHeaderBits) {
+    private void addDirectRelocationWithAddend(RelocatableBuffer buffer, int index, JavaConstant target, long objectHeaderBits) {
         assert !usesHeapBase || isReadOnlyRelocatable(index);
-        buffer.addRelocationWithAddend(index, referenceSize() == 8 ? ObjectFile.RelocationKind.DIRECT_8 : ObjectFile.RelocationKind.DIRECT_4, objectHeaderBits, snippetReflection().forObject(target));
+        buffer.addRelocationWithAddend(index, referenceSize() == 8 ? ObjectFile.RelocationKind.DIRECT_8 : ObjectFile.RelocationKind.DIRECT_4, objectHeaderBits, target);
         if (sectionOffsetOfARelocatablePointer == -1) {
             sectionOffsetOfARelocatablePointer = index;
         }
@@ -427,11 +426,11 @@ public final class NativeImageHeapWriter {
                  * is stored in a separate array since it has a variable length.
                  */
                 if (SubstrateOptions.useClosedTypeWorldHubLayout()) {
-                    short[] typeIDSlots = (short[]) heap.readInlinedField(dynamicHubLayout.closedTypeWorldTypeCheckSlotsField, con);
-                    int typeIDSlotsLength = typeIDSlots.length;
+                    JavaConstant typeIDSlots = heap.readInlinedFieldAsConstant(dynamicHubLayout.closedTypeWorldTypeCheckSlotsField, con);
+                    int typeIDSlotsLength = hostedValuesProvider.readArrayLength(typeIDSlots);
                     for (int i = 0; i < typeIDSlotsLength; i++) {
                         int index = getIndexInBuffer(info, dynamicHubLayout.getClosedTypeWorldTypeCheckSlotsOffset(i));
-                        short value = typeIDSlots[i];
+                        short value = (short) hostedValuesProvider.readArrayElement(typeIDSlots, i).asInt();
                         bufferBytes.putShort(index, value);
                     }
                 }

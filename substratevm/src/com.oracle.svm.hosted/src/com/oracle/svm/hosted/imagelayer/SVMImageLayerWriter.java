@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.imagelayer;
 
-import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.CONSTRUCTOR_NAME;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.GENERATED_SERIALIZATION;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.PERSISTED_CONSTANT;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initInts;
@@ -33,9 +32,7 @@ import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initStringList;
 
 import java.io.IOException;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
-import java.lang.reflect.Parameter;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -67,8 +64,8 @@ import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 import com.oracle.svm.hosted.c.InitialLayerCGlobalTracking;
@@ -113,6 +110,7 @@ import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl.SingletonInfo
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.debug.GraalError;
@@ -120,6 +118,8 @@ import jdk.graal.compiler.java.LambdaUtils;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MethodHandleAccessProvider.IntrinsicMethod;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class SVMImageLayerWriter extends ImageLayerWriter {
     private final SVMImageLayerSnapshotUtil imageLayerSnapshotUtil;
@@ -387,7 +387,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
             builder.getWrappedType().setBoundMethodHandleSpecies(species);
         } else if (type.toJavaName(true).contains(GENERATED_SERIALIZATION)) {
             WrappedType.SerializationGenerated.Writer b = builder.getWrappedType().initSerializationGenerated();
-            var key = SerializationSupport.currentLayer().getKeyFromConstructorAccessorClass(OriginalClassProvider.getJavaClass(type));
+            var key = SerializationRegistry.currentLayer().getKeyFromConstructorAccessorClass(OriginalClassProvider.getJavaClass(type));
             b.setRawDeclaringClassId(key.declaringClassId());
             b.setRawTargetConstructorId(key.targetConstructorClassId());
         } else if (LambdaUtils.isLambdaType(type)) {
@@ -530,13 +530,11 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         } else if (method.wrapped instanceof ReflectionExpandSignatureMethod reflectionExpandSignatureMethod) {
             WrappedMethod.WrappedMember.Writer b = builder.getWrappedMethod().initWrappedMember();
             b.setReflectionExpandSignature();
-            Executable member = reflectionExpandSignatureMethod.getMember();
-            persistMethodWrappedMember(b, member);
+            persistMethodWrappedMember(b, reflectionExpandSignatureMethod.getMember());
         } else if (method.wrapped instanceof JNIJavaCallVariantWrapperMethod jniJavaCallVariantWrapperMethod) {
             WrappedMethod.WrappedMember.Writer b = builder.getWrappedMethod().initWrappedMember();
             b.setJavaCallVariantWrapper();
-            Executable executable = jniJavaCallVariantWrapperMethod.getMember();
-            persistMethodWrappedMember(b, executable);
+            persistMethodWrappedMember(b, jniJavaCallVariantWrapperMethod.getMember());
         } else if (method.wrapped instanceof SubstitutionMethod substitutionMethod && substitutionMethod.getAnnotated() instanceof PolymorphicSignatureWrapperMethod) {
             WrappedMethod.PolymorphicSignature.Writer b = builder.getWrappedMethod().initPolymorphicSignature();
             Set<AnalysisMethod> callers = polymorphicSignatureCallers.get(method);
@@ -549,13 +547,13 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         }
     }
 
-    private static void persistMethodWrappedMember(PersistedAnalysisMethodData.WrappedMethod.WrappedMember.Writer b, Executable member) {
-        b.setName(member instanceof Constructor<?> ? CONSTRUCTOR_NAME : member.getName());
-        b.setDeclaringClassName(member.getDeclaringClass().getName());
-        Parameter[] params = member.getParameters();
+    private static void persistMethodWrappedMember(PersistedAnalysisMethodData.WrappedMethod.WrappedMember.Writer b, ResolvedJavaMethod member) {
+        b.setName(member.getName());
+        b.setDeclaringClassName(member.getDeclaringClass().toClassName());
+        ResolvedJavaType[] params = JVMCIReflectionUtil.getResolvedParameterTypes(member);
         SnapshotStringList.Writer atb = b.initArgumentTypeNames(params.length);
         for (int i = 0; i < params.length; i++) {
-            atb.set(i, params[i].getType().getName());
+            atb.set(i, params[i].toClassName());
         }
     }
 

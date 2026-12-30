@@ -76,9 +76,15 @@ public abstract class AbstractEspressoConstantPool implements ConstantPool {
         if (!loadReferencedType0(cpi, opcode)) {
             return;
         }
+        EspressoResolvedJavaType type = (EspressoResolvedJavaType) lookupReferencedType(cpi, opcode);
         if (initialize) {
-            EspressoResolvedJavaType type = (EspressoResolvedJavaType) lookupReferencedType(cpi, opcode);
             type.initialize();
+        } else {
+            /*
+             * The bytecode parser requires a linked holder for resolved call targets. Native Image
+             * must be able to resolve calls without running the holder's class initializer.
+             */
+            type.link();
         }
     }
 

@@ -91,6 +91,7 @@ import com.oracle.svm.hosted.reflect.ReflectionHostedSupport;
 import com.oracle.svm.hosted.util.CPUType;
 import com.oracle.svm.hosted.util.DiagnosticUtils;
 import com.oracle.svm.hosted.util.VMErrorReporter;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.CommonOptionParser;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -503,6 +504,10 @@ public class ProgressReporter {
     }
 
     private void printAnalysisStatistics(AnalysisUniverse universe, Collection<String> libraries) {
+        // The reporter also closes on analysis failure, before reflection metadata is available.
+        if (!BuildPhaseProvider.isAnalysisFinished()) {
+            return;
+        }
         String typesFieldsMethodFormat = "%,9d types, %,7d fields, and %,7d methods ";
         long reachableTypes = reportedReachableTypes(universe).size();
         long totalTypes = universe.getTypes().size();

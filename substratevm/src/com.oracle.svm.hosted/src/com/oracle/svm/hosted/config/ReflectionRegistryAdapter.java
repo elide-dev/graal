@@ -26,254 +26,61 @@ package com.oracle.svm.hosted.config;
 
 import static com.oracle.svm.core.MissingRegistrationUtils.throwMissingRegistrationErrors;
 
-import java.io.ObjectStreamClass;
-import java.io.ObjectStreamField;
-import java.io.Serializable;
-import java.lang.invoke.SerializedLambda;
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.lang.reflect.Proxy;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.RuntimeJNIAccessSupport;
-import org.graalvm.nativeimage.impl.RuntimeProxyRegistrySupport;
-import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
-import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 
 import com.oracle.svm.configure.ClassNameSupport;
 import com.oracle.svm.configure.ConfigurationTypeDescriptor;
 import com.oracle.svm.configure.NamedConfigurationTypeDescriptor;
 import com.oracle.svm.hosted.ImageClassLoader;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.hosted.reflect.proxy.ProxyRegistry;
+import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.TypeResult;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
-import jdk.graal.compiler.java.LambdaUtils;
-import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
-public class ReflectionRegistryAdapter extends RegistryAdapter {
-    private final RuntimeReflectionSupport reflectionSupport;
-    private final RuntimeProxyRegistrySupport proxyRegistry;
-    private final RuntimeSerializationSupport<AccessCondition> serializationSupport;
-    private final RuntimeJNIAccessSupport jniSupport;
+public final class ReflectionRegistryAdapter extends RegistryAdapter {
+    private final JVMCIRegistrationSupport.Reflection reflectionSupport;
 
-    ReflectionRegistryAdapter(RuntimeReflectionSupport reflectionSupport, RuntimeProxyRegistrySupport proxyRegistry, RuntimeSerializationSupport<AccessCondition> serializationSupport,
-                    RuntimeJNIAccessSupport jniSupport, ImageClassLoader classLoader) {
-        super(reflectionSupport, classLoader);
-        this.reflectionSupport = reflectionSupport;
-        this.proxyRegistry = proxyRegistry;
-        this.serializationSupport = serializationSupport;
-        this.jniSupport = jniSupport;
+    ReflectionRegistryAdapter(JVMCIRegistrationSupport.Reflection registry, ImageClassLoader classLoader) {
+        super(registry, classLoader);
+        this.reflectionSupport = registry;
     }
 
     @Override
-    public void registerType(AccessCondition condition, Class<?> type) {
+    public void registerType(AccessCondition condition, ResolvedJavaType type) {
         super.registerType(condition, type);
-        if (Proxy.isProxyClass(type)) {
-            proxyRegistry.registerProxy(condition, false, type.getInterfaces());
+        if (JVMCIReflectionUtil.isProxyClass(type)) {
+            ImageSingletons.lookup(ProxyRegistry.class).registerResolvedProxy(condition, false, type.getInterfaces());
         }
     }
 
     @Override
-    public TypeResult<Class<?>> resolveType(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
-        TypeResult<Class<?>> result = super.resolveType(condition, typeDescriptor, allowPrimitives, jniAccessible);
-        registerTypeResolutionErrors(result, condition, typeDescriptor, jniAccessible);
-        return result;
-    }
-
-    @Override
-    public TypeResult<List<Class<?>>> resolveTypes(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
-        TypeResult<List<Class<?>>> result = super.resolveTypes(condition, typeDescriptor, allowPrimitives, jniAccessible);
-        registerTypeResolutionErrors(result, condition, typeDescriptor, jniAccessible);
-        return result;
-    }
-
-    private void registerTypeResolutionErrors(TypeResult<?> result, AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean jniAccessible) {
+    public TypeResult<List<ResolvedJavaType>> resolveTypes(AccessCondition condition, ConfigurationTypeDescriptor typeDescriptor, boolean allowPrimitives, boolean jniAccessible) {
+        TypeResult<List<ResolvedJavaType>> result = super.resolveTypes(condition, typeDescriptor, allowPrimitives, jniAccessible);
         if (!result.isPresent() && typeDescriptor instanceof NamedConfigurationTypeDescriptor namedDescriptor) {
+            String reflectionName = ClassNameSupport.typeNameToReflectionName(namedDescriptor.name());
             Throwable classLookupException = result.getException();
             if (classLookupException instanceof LinkageError) {
-                String reflectionName = ClassNameSupport.typeNameToReflectionName(namedDescriptor.name());
                 reflectionSupport.registerClassLookupException(condition, reflectionName, classLookupException);
-            } else if (throwMissingRegistrationErrors() && jniAccessible & classLookupException instanceof ClassNotFoundException) {
-                String jniName = ClassNameSupport.typeNameToJNIName(namedDescriptor.name());
-                jniSupport.registerClassLookup(condition, false, jniName);
+            } else if (throwMissingRegistrationErrors() && jniAccessible && classLookupException instanceof ClassNotFoundException) {
+                JVMCIRegistrationSupport.forJNI().registerClassLookup(condition, false, reflectionName);
             }
         }
+        return result;
     }
 
     @Override
-    public void registerPublicClasses(AccessCondition condition, Class<?> type) {
-        /* Inner classes are registered with the declaring type */
+    public void registerAsSerializable(AccessCondition condition, ResolvedJavaType type) {
+        SerializationFeature.registerConfiguredType(condition, type);
     }
 
     @Override
-    public void registerDeclaredClasses(AccessCondition condition, Class<?> type) {
-        /* Inner classes are registered with the declaring type */
-    }
-
-    @Override
-    public void registerRecordComponents(AccessCondition condition, Class<?> type) {
-        /* Record components are registered with the declaring type */
-    }
-
-    @Override
-    public void registerPermittedSubclasses(AccessCondition condition, Class<?> type) {
-        /* Permitted subclasses are registered with the declaring type */
-    }
-
-    @Override
-    public void registerNestMembers(AccessCondition condition, Class<?> type) {
-        /* Nest members are registered with the declaring type */
-    }
-
-    @Override
-    public void registerSigners(AccessCondition condition, Class<?> type) {
-        /* Signers are registered with the declaring type */
-    }
-
-    @Override
-    public void registerPublicFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            reflectionSupport.register(condition, false, false, type.getFields());
-            if (jniAccessible) {
-                jniSupport.register(condition, false, false, type.getFields());
-            }
-        }
-    }
-
-    @Override
-    public void registerDeclaredFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            reflectionSupport.register(condition, false, false, type.getDeclaredFields());
-            if (jniAccessible) {
-                jniSupport.register(condition, false, false, type.getDeclaredFields());
-            }
-        }
-    }
-
-    @Override
-    public void registerPublicMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            reflectionSupport.register(condition, false, type.getMethods());
-            if (jniAccessible) {
-                jniSupport.register(condition, false, type.getMethods());
-            }
-        }
-    }
-
-    @Override
-    public void registerDeclaredMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            reflectionSupport.register(condition, false, type.getDeclaredMethods());
-            if (jniAccessible) {
-                jniSupport.register(condition, false, type.getDeclaredMethods());
-            }
-        }
-    }
-
-    @Override
-    public void registerPublicConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            reflectionSupport.register(condition, false, type.getConstructors());
-            if (jniAccessible) {
-                jniSupport.register(condition, false, type.getConstructors());
-            }
-        }
-    }
-
-    @Override
-    public void registerDeclaredConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (!queriedOnly) {
-            reflectionSupport.register(condition, false, type.getDeclaredConstructors());
-            if (jniAccessible) {
-                jniSupport.register(condition, false, type.getDeclaredConstructors());
-            }
-        }
-    }
-
-    @Override
-    public void registerAsSerializable(AccessCondition condition, Class<?> clazz) {
-        if (LambdaUtils.isLambdaClass(clazz) && Serializable.class.isAssignableFrom(clazz)) {
-            registerLambdaCapturingClassForDeserialization(condition, clazz);
-            reflectionSupport.register(condition, false, ReflectionUtil.lookupMethod(clazz, "writeReplace"));
-            serializationSupport.register(condition, false, SerializedLambda.class);
-            registerSerializedLambdaFieldTypes(condition);
-            for (Field field : clazz.getDeclaredFields()) {
-                if (!Modifier.isStatic(field.getModifiers())) {
-                    registerSerializationFieldType(condition, field.getType());
-                }
-            }
-        }
-        serializationSupport.register(condition, false, clazz);
-    }
-
-    private void registerLambdaCapturingClassForDeserialization(AccessCondition condition, Class<?> lambdaClass) {
-        Class<?> lambdaCapturingClass = ReflectionUtil.lookupClass(false, LambdaUtils.capturingClass(lambdaClass.getName()),
-                        lambdaClass.getClassLoader());
-        Method deserializeLambdaMethod = ReflectionUtil.lookupMethod(lambdaCapturingClass, "$deserializeLambda$",
-                        SerializedLambda.class);
-        reflectionSupport.register(condition, false, lambdaCapturingClass);
-        reflectionSupport.register(condition, false, deserializeLambdaMethod);
-    }
-
-    private void registerSerializedLambdaFieldTypes(AccessCondition condition) {
-        ObjectStreamClass serializedLambdaDescriptor = ObjectStreamClass.lookup(SerializedLambda.class);
-        for (ObjectStreamField field : serializedLambdaDescriptor.getFields()) {
-            registerSerializationFieldType(condition, field.getType());
-        }
-    }
-
-    private void registerSerializationFieldType(AccessCondition condition, Class<?> fieldType) {
-        Class<?> serializationFieldType = fieldType.isPrimitive()
-                        ? JavaKind.fromJavaClass(fieldType).toBoxedJavaClass()
-                        : fieldType;
-        serializationSupport.register(condition, false, serializationFieldType);
-    }
-
-    @Override
-    public void registerAsJniAccessed(AccessCondition condition, Class<?> clazz) {
-        jniSupport.register(condition, clazz);
-    }
-
-    @Override
-    protected void registerField(AccessCondition condition, boolean allowWrite, boolean jniAccessible, Field field) {
-        super.registerField(condition, allowWrite, jniAccessible, field);
-        if (jniAccessible) {
-            jniSupport.register(condition, allowWrite, false, field);
-        }
-    }
-
-    @Override
-    protected void registerFieldNegativeQuery(AccessCondition condition, boolean jniAccessible, Class<?> type, String fieldName) {
-        super.registerFieldNegativeQuery(condition, jniAccessible, type, fieldName);
-        if (jniAccessible) {
-            jniSupport.registerFieldLookup(condition, false, type, fieldName);
-        }
-    }
-
-    @Override
-    protected void registerExecutable(AccessCondition condition, boolean jniAccessible, Executable... executable) {
-        super.registerExecutable(condition, jniAccessible, executable);
-        if (jniAccessible) {
-            jniSupport.register(condition, false, executable);
-        }
-    }
-
-    @Override
-    protected void registerMethodNegativeQuery(AccessCondition condition, boolean jniAccessible, Class<?> type, String methodName, List<Class<?>> methodParameterTypes) {
-        super.registerMethodNegativeQuery(condition, jniAccessible, type, methodName, methodParameterTypes);
-        if (jniAccessible) {
-            jniSupport.registerMethodLookup(condition, false, type, methodName, getParameterTypes(methodParameterTypes));
-        }
-    }
-
-    @Override
-    protected void registerConstructorNegativeQuery(AccessCondition condition, boolean jniAccessible, Class<?> type, List<Class<?>> constructorParameterTypes) {
-        super.registerConstructorNegativeQuery(condition, jniAccessible, type, constructorParameterTypes);
-        if (jniAccessible) {
-            jniSupport.registerConstructorLookup(condition, false, type, getParameterTypes(constructorParameterTypes));
-        }
+    public void registerAsJniAccessed(AccessCondition condition, ResolvedJavaType type) {
+        JVMCIRegistrationSupport.forJNI().register(condition, false, type);
     }
 }

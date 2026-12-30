@@ -28,6 +28,7 @@ import java.util.Arrays;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
@@ -35,6 +36,7 @@ import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
@@ -59,6 +61,7 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(DynamicHubOffsets.class, new DynamicHubOffsets());
+        GuestImageSingletonSupport.installRuntimeInstance(DynamicHubOffsets.class, DynamicHubOffsets.class);
     }
 
     @Override
@@ -68,7 +71,8 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
 
     private static void initializeOffsets(DynamicHubOffsets dynamicHubOffsets, MetaAccessProvider metaAccess) {
         GuestAccess guest = GuestAccess.get();
-        JavaConstant offsets = guest.getSnippetReflection().forObject(dynamicHubOffsets);
+        // Guest folds and the compiler's lowering provider must use the same target layout.
+        JavaConstant offsets = GuestImageSingletonSupport.lookup(DynamicHubOffsets.class);
         ResolvedJavaType offsetsType = guest.lookupType(DynamicHubOffsets.class);
 
         for (ResolvedJavaField field : metaAccess.lookupJavaType(DynamicHub.class).getInstanceFields(true)) {
@@ -79,7 +83,12 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
                 continue;
             }
 
-            JVMCIReflectionUtil.writeField(offsetsType, field.getName() + "Offset", offsets, JavaConstant.forInt(field.getOffset()));
+            String offsetField = field.getName() + "Offset";
+            int offset = field.getOffset();
+            JVMCIReflectionUtil.writeField(offsetsType, offsetField, offsets, JavaConstant.forInt(offset));
+            if (guest.isFullyIsolated()) {
+                ReflectionUtil.writeField(DynamicHubOffsets.class, offsetField, dynamicHubOffsets, offset);
+            }
         }
 
         // Ensure the expected fields exist
@@ -93,13 +102,18 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
             VMError.guarantee(!hubField.isInternal(), "Expected a declared DynamicHub field for offset field %s", name);
         }
 
-        initializeCompanionOffsets(offsets, offsetsType, metaAccess);
+        initializeCompanionOffsets(dynamicHubOffsets, offsets, offsetsType, metaAccess);
     }
 
-    private static void initializeCompanionOffsets(JavaConstant offsets, ResolvedJavaType offsetsType, MetaAccessProvider metaAccess) {
+    private static void initializeCompanionOffsets(DynamicHubOffsets dynamicHubOffsets, JavaConstant offsets, ResolvedJavaType offsetsType, MetaAccessProvider metaAccess) {
         ResolvedJavaField additionalFlagsField = JVMCIReflectionUtil.getUniqueDeclaredField(metaAccess.lookupJavaType(DynamicHubCompanion.class), "additionalFlags");
         JavaConstant companionOffsets = JVMCIReflectionUtil.readInstanceField(offsets, offsetsType, "companionOffsets");
         ResolvedJavaType companionOffsetsType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(companionOffsets);
-        JVMCIReflectionUtil.writeField(companionOffsetsType, "additionalFlagsOffset", companionOffsets, JavaConstant.forInt(additionalFlagsField.getOffset()));
+        int offset = additionalFlagsField.getOffset();
+        JVMCIReflectionUtil.writeField(companionOffsetsType, "additionalFlagsOffset", companionOffsets, JavaConstant.forInt(offset));
+        if (GuestAccess.get().isFullyIsolated()) {
+            Object hostedCompanion = ReflectionUtil.readField(DynamicHubOffsets.class, "companionOffsets", dynamicHubOffsets);
+            ReflectionUtil.writeField(hostedCompanion.getClass(), "additionalFlagsOffset", hostedCompanion, offset);
+        }
     }
 }

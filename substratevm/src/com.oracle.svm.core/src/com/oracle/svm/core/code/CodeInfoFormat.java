@@ -27,9 +27,11 @@ package com.oracle.svm.core.code;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
 
+import com.oracle.svm.core.jfr.HasJfrSupport;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.util.TypeConversion;
 
 /**
@@ -81,6 +83,15 @@ import jdk.graal.compiler.core.common.util.TypeConversion;
  */
 final class CodeInfoFormat {
     private CodeInfoFormat() {
+    }
+
+    @Fold
+    static boolean shouldEncodeMethodSignatureAndModifiers() {
+        /*
+         * JFR stack traces need the method signature and modifiers. By default, we don't include
+         * this extra metadata as it increases the binary size.
+         */
+        return HasJfrSupport.get();
     }
 
     static final int CODE_INFO_INDEX_RUNTIME_ENTRY_BYTES = Integer.BYTES;

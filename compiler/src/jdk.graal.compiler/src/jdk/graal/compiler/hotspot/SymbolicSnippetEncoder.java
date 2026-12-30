@@ -110,6 +110,7 @@ import jdk.graal.compiler.replacements.PartialIntrinsicCallTargetNode;
 import jdk.graal.compiler.replacements.ReplacementsImpl;
 import jdk.graal.compiler.replacements.SnippetCounter;
 import jdk.graal.compiler.replacements.SnippetIntegerHistogram;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.graal.compiler.replacements.SnippetTemplate;
 import jdk.graal.compiler.replacements.classfile.ClassfileBytecode;
 import jdk.graal.compiler.util.EconomicHashSet;

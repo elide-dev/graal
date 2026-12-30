@@ -85,7 +85,8 @@ public class VectorAPIFeature implements InternalFeature {
     }
 
     @Override
-    public void duringSetup(DuringSetupAccess access) {
+    public void duringSetup(DuringSetupAccess a) {
+        var access = (FeatureImpl.DuringSetupAccessImpl) a;
         /*
          * Initialize fields of the VarHandle corresponding to the ValueLayout instances eagerly, so
          * that during method handle intrinsification their loads can be constant-folded.
@@ -97,7 +98,7 @@ public class VectorAPIFeature implements InternalFeature {
          * actually avoid making the VarHandle object itself reachable. See also VarHandleFeature
          * where we use the same approach.
          */
-        access.registerObjectReplacer(VectorAPIFeature::eagerlyInitializeValueLayout);
+        access.registerTypedObjectReplacer(VectorAPIFeature::eagerlyInitializeValueLayout, valueLayoutClass);
     }
 
     @Override

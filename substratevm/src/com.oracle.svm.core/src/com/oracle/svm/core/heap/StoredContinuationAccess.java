@@ -36,7 +36,6 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
@@ -50,7 +49,6 @@ import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
-import com.oracle.svm.core.graal.nodes.NewStoredContinuationNode;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
@@ -61,46 +59,23 @@ import com.oracle.svm.core.thread.ContinuationInternals;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.thread.Safepoint;
 import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuationAllocation;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
-import jdk.graal.compiler.graph.Node.NodeIntrinsic;
 import jdk.graal.compiler.nodes.extended.MembarNode;
-import jdk.graal.compiler.nodes.java.ArrayLengthNode;
 
 /** Helper for allocating and accessing {@link StoredContinuation} instances. */
 public final class StoredContinuationAccess {
     private StoredContinuationAccess() {
     }
 
-    private static StoredContinuation allocate(int framesSize) {
-        // Using Word[] to ensure that words are properly aligned.
-        int wordSize = SubstrateTarget.getWordSize();
-        int nwords = Integer.divideUnsigned(framesSize, wordSize);
-        assert nwords * wordSize == framesSize;
-        /*
-         * There is no need to zero the array part (i.e., the stack data) of the StoredContinuation,
-         * because the GC won't visit it if StoredContinuation.ip is null.
-         */
-        StoredContinuation s = (StoredContinuation) NewStoredContinuationNode.allocate(StoredContinuation.class, Word.class, nwords);
-        assert getFramesSizeInBytes(s) == framesSize;
-        return s;
-    }
-
-    @NodeIntrinsic(ArrayLengthNode.class)
-    private static native int arrayLength(StoredContinuation s);
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private static int getSizeInBytes(StoredContinuation s) {
-        return arrayLength(s) * SubstrateTarget.getWordSize();
-    }
-
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static int getFramesSizeInBytes(StoredContinuation s) {
-        return getSizeInBytes(s);
+        return StoredContinuationAllocation.getFramesSizeInBytes(s);
     }
 
     @Uninterruptible(reason = "Prevent GC during accesses via object address.", callerMustBe = true)
@@ -145,7 +120,7 @@ public final class StoredContinuationAccess {
             throw new OutOfMemoryError("Continuation stack size exceeds implementation limit");
         }
         int size = (int) stackSize.rawValue();
-        StoredContinuation instance = allocate(size);
+        StoredContinuation instance = StoredContinuationAllocation.allocate(size);
         fillUninterruptibly(instance, ip, sp, size);
         ContinuationInternals.setStoredContinuation(c, instance);
         return ContinuationSupport.FREEZE_OK;
@@ -172,7 +147,7 @@ public final class StoredContinuationAccess {
     }
 
     public static StoredContinuation clone(StoredContinuation cont) {
-        StoredContinuation clone = allocate(getFramesSizeInBytes(cont));
+        StoredContinuation clone = StoredContinuationAllocation.allocate(getFramesSizeInBytes(cont));
         Object preparedData = ImageSingletons.lookup(ContinuationSupport.class).prepareCopy(cont);
         return fillCloneUninterruptibly(cont, clone, preparedData);
     }

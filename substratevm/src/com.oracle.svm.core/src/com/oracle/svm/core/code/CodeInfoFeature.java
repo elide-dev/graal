@@ -30,9 +30,12 @@ import java.util.List;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.util.CounterFeature;
+import com.oracle.svm.util.GuestAccess;
 
 @AutomaticallyRegisteredFeature
 public class CodeInfoFeature implements InternalFeature {
@@ -44,19 +47,27 @@ public class CodeInfoFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess access) {
         ImageSingletons.add(CodeInfoTableCounters.class, new CodeInfoTableCounters());
+        GuestImageSingletonSupport.installRuntimeInstance(CodeInfoTableCounters.class, CodeInfoTableCounters.class);
         ImageSingletons.add(CodeInfoDecoderCounters.class, new CodeInfoDecoderCounters());
+        GuestImageSingletonSupport.installRuntimeInstance(CodeInfoDecoderCounters.class, CodeInfoDecoderCounters.class);
         ImageSingletons.add(CodeInfoEncoder.Counters.class, new CodeInfoEncoder.Counters());
 
         ImageSingletons.add(ImageCodeInfo.class, new ImageCodeInfo());
+        GuestImageSingletonSupport.installRuntimeInstance(ImageCodeInfo.class, ImageCodeInfo.class);
         ImageSingletons.add(RuntimeCodeInfoHistory.class, new RuntimeCodeInfoHistory());
         ImageSingletons.add(RuntimeCodeCache.class, new RuntimeCodeCache());
+        GuestImageSingletonSupport.installRuntimeInstance(RuntimeCodeCache.class, RuntimeCodeCache.class);
         ImageSingletons.add(RuntimeCodeInfoMemory.class, new RuntimeCodeInfoMemory());
+        GuestImageSingletonSupport.installRuntimeInstance(RuntimeCodeInfoMemory.class, RuntimeCodeInfoMemory.class);
     }
 
     @Override
     public void afterCompilation(AfterCompilationAccess config) {
-        ImageCodeInfo imageInfo = CodeInfoTable.getCurrentLayerImageCodeCache();
-        imageInfo.registerAsImmutable(config);
+        if (GuestAccess.get().isFullyIsolated()) {
+            GuestImageCodeInfo.registerAsImmutable((JVMCIFeatureAccess.AfterCompilationAccess) config);
+        } else {
+            CodeInfoTable.getCurrentLayerImageCodeCache().registerAsImmutable(config);
+        }
     }
 
 }

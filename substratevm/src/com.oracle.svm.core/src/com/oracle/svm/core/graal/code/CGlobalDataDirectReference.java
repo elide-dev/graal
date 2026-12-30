@@ -27,6 +27,8 @@ package com.oracle.svm.core.graal.code;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
+
 /**
  * Reference to CGlobalData accessed directly through relative addressing. Emits a dynamic linker
  * relocation.

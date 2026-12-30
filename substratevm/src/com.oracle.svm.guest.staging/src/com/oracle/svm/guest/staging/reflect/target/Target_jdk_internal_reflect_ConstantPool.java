@@ -33,6 +33,7 @@ import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import com.oracle.svm.guest.staging.core.hub.ClassLoadingConfiguration;
 import com.oracle.svm.guest.staging.reflect.RuntimeConstantPool;
 
 /**
@@ -94,7 +95,7 @@ public final class Target_jdk_internal_reflect_ConstantPool {
     public static final class WithRuntimeClassLoading implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return GuestStagingDependencyBridge.singleton().isRuntimeClassLoadingSupported();
+            return ClassLoadingConfiguration.singleton().runtimeClassLoadingSupported();
         }
     }
 }

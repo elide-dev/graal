@@ -24,8 +24,9 @@
  */
 package com.oracle.svm.core.graal.word;
 
-import com.oracle.svm.util.GuestAnnotationAccess;
 import org.graalvm.word.LocationIdentity;
+
+import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.core.common.memory.BarrierType;
@@ -60,17 +61,17 @@ public class SubstrateWordOperationPlugins extends WordOperationPlugin {
             }
         }
 
-        SubstrateOperation operation = GuestAnnotationAccess.getAnnotation(method, SubstrateOperation.class);
+        var operation = GuestAnnotationAccess.getAnnotationValue(method, SubstrateOperation.class);
         if (operation == null) {
             processWordOperation(b, args, wordTypes.getWordOperation(method, b.getMethod().getDeclaringClass()));
             return true;
         }
-        processSubstrateOperation(b, method, args, operation);
+        processSubstrateOperation(b, method, args, operation.getEnum("opcode", SubstrateOperation.SubstrateOpcode.class));
         return true;
     }
 
-    protected void processSubstrateOperation(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args, SubstrateOperation operation) {
-        switch (operation.opcode()) {
+    protected void processSubstrateOperation(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args, SubstrateOperation.SubstrateOpcode operation) {
+        switch (operation) {
             case READ_FROM_HUB:
                 JavaKind returnKind = method.getSignature().getReturnKind();
                 GraalError.guarantee(args.length == 4, "arg length=%d operation=%s", args.length, operation);

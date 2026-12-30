@@ -27,6 +27,7 @@ package com.oracle.svm.core.jfr;
 import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import com.oracle.svm.core.SubstrateOptions;
@@ -152,6 +153,15 @@ public class JfrFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
+
+        /*
+         * JfrEventSubstitution registers and retransforms the actual event classes with JFR
+         * in the builder VM. That VM cannot instrument classes owned by an isolated guest.
+         */
+        if (GuestAccess.get().isFullyIsolated()) {
+            throw UserError.abort("Java Flight Recorder requires event instrumentation in the application VM. " +
+                            "Use the standard Native Image configuration or disable JFR for the builder and omit jfr from --enable-monitoring.");
+        }
 
         // Initialize some parts of JFR/JFC at image build time.
         List<Configuration> knownConfigurations = JFC.getConfigurations();

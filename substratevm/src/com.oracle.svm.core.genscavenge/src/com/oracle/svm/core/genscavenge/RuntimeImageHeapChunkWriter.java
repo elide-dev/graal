@@ -33,6 +33,9 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.image.ImageHeapObject;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 
 import sun.nio.ch.DirectBuffer;
 
@@ -60,13 +63,13 @@ public class RuntimeImageHeapChunkWriter implements ImageHeapChunkWriter {
     public void initializeUnalignedChunk(int chunkPosition, long topOffset, long endOffset, long offsetToPreviousChunk, long offsetToNextChunk, long objectSize) {
         initializeChunk(chunkPosition, topOffset, endOffset, offsetToPreviousChunk, offsetToNextChunk);
 
-        UnalignedHeapChunk.UnalignedHeader header = (UnalignedHeapChunk.UnalignedHeader) getChunkPointerInBuffer(chunkPosition);
+        UnalignedHeader header = (UnalignedHeader) getChunkPointerInBuffer(chunkPosition);
         UnalignedHeapChunk.initializeObjectStartOffset(header, Word.unsigned(objectSize));
     }
 
     private void initializeChunk(int chunkPosition, long topOffset, long endOffset, long offsetToPreviousChunk, long offsetToNextChunk) {
-        HeapChunk.Header<?> header = (HeapChunk.Header<?>) getChunkPointerInBuffer(chunkPosition);
-        header.setTopOffset(Word.unsigned(topOffset), HeapChunk.CHUNK_HEADER_TOP_IDENTITY);
+        Header<?> header = (Header<?>) getChunkPointerInBuffer(chunkPosition);
+        header.setTopOffset(Word.unsigned(topOffset), HeapChunk.chunkHeaderTopIdentity());
         header.setEndOffset(Word.unsigned(endOffset));
         header.setSpace(null);
         header.setOffsetToPreviousChunk(Word.unsigned(offsetToPreviousChunk));
@@ -76,13 +79,13 @@ public class RuntimeImageHeapChunkWriter implements ImageHeapChunkWriter {
 
     @Override
     public void enableRememberedSetForAlignedChunk(int chunkPosition, List<ImageHeapObject> objects) {
-        AlignedHeapChunk.AlignedHeader header = (AlignedHeapChunk.AlignedHeader) getChunkPointerInBuffer(chunkPosition);
+        AlignedHeader header = (AlignedHeader) getChunkPointerInBuffer(chunkPosition);
         RememberedSet.get().enableRememberedSetForChunk(header);
     }
 
     @Override
     public void enableRememberedSetForUnalignedChunk(int chunkPosition, long objectSize) {
-        UnalignedHeapChunk.UnalignedHeader header = (UnalignedHeapChunk.UnalignedHeader) getChunkPointerInBuffer(chunkPosition);
+        UnalignedHeader header = (UnalignedHeader) getChunkPointerInBuffer(chunkPosition);
         RememberedSet.get().enableRememberedSetForChunk(header);
     }
 }

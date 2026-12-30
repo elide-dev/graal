@@ -35,6 +35,8 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.collections.EconomicSet;
 
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubMetadata;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
@@ -52,6 +54,7 @@ import jdk.internal.reflect.ReflectionFactory;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
@@ -74,50 +77,67 @@ public final class DynamicHubUtils {
         hub.getCompanion().setMetaType((DynamicHubProvider) metaType);
     }
 
+    /**
+     * Install metadata in the VM owning the hubs. Keep the encoding tables in the builder and
+     * share the guest annotation data only within this image build.
+     */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static void setHubMetadata(DynamicHub hub, int enclosingMethodInfoIndex, int annotationsIndex, int typeAnnotationsIndex, int classesEncodingIndex, int permittedSubclassesEncodingIndex,
-                    int nestMembersEncodingIndex, int signersEncodingIndex) {
-        assert hub.getCompanion().getHubMetadata() == null;
-        hub.getCompanion().setHubMetadata(new ImageDynamicHubMetadata(enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesEncodingIndex,
-                        nestMembersEncodingIndex, signersEncodingIndex));
-    }
+    public static final class MetadataInstaller {
+        private final GuestAccess guest = GuestAccess.get();
+        private final ResolvedJavaType hubType = guest.lookupType(DynamicHub.class);
+        private final ResolvedJavaType companionType = guest.lookupType(DynamicHubCompanion.class);
+        private final ResolvedJavaMethod getCompanion = guest.lookupMethod(hubType, "getCompanion");
+        private final ResolvedJavaMethod getModifiers = guest.lookupMethod(hubType, "getModifiers");
+        private final ResolvedJavaMethod getHubMetadata = guest.lookupMethod(companionType, "getHubMetadata");
+        private final ResolvedJavaMethod setHubMetadata = guest.lookupMethod(companionType, "setHubMetadata", DynamicHubMetadata.class);
+        private final ResolvedJavaMethod getReflectionMetadata = guest.lookupMethod(companionType, "getReflectionMetadata");
+        private final ResolvedJavaMethod setEncodedReflectionMetadata = guest.lookupMethod(companionType, "setEncodedReflectionMetadata", int.class);
+        private final ResolvedJavaMethod getAnnotationData = guest.lookupMethod(companionType, "getAnnotationDataHosted");
+        private final ResolvedJavaMethod setAnnotationData = guest.lookupMethod(companionType, "setAnnotationDataHosted", Object.class);
+        private final ResolvedJavaMethod newMetadata = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), guest.lookupType(ImageDynamicHubMetadata.class),
+                        int.class, int.class, int.class, int.class, int.class, int.class, int.class);
+        private JavaConstant emptyAnnotationData;
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public static void setReflectionMetadata(DynamicHub hub, int fieldsEncodingIndex, int methodsEncodingIndex, int constructorsEncodingIndex, int recordComponentsEncodingIndex,
-                    int dynamicAccessIndex,
-                    int unsafeAllocationIndex, int classFlags) {
-        assert hub.getCompanion().getReflectionMetadata() == null;
-        ImageReflectionMetadata reflectionMetadata = new ImageReflectionMetadata(fieldsEncodingIndex, methodsEncodingIndex, constructorsEncodingIndex, recordComponentsEncodingIndex,
-                        dynamicAccessIndex, unsafeAllocationIndex, classFlags);
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            LayeredReflectionMetadataSingleton.currentLayer().setReflectionMetadata(hub, reflectionMetadata);
-        } else {
-            hub.getCompanion().setEncodedReflectionMetadata(ImageReflectionMetadata.encode(fieldsEncodingIndex, methodsEncodingIndex, constructorsEncodingIndex, recordComponentsEncodingIndex,
-                            dynamicAccessIndex, unsafeAllocationIndex, classFlags, hub.getModifiers()));
+        public int getModifiers(JavaConstant hub) {
+            return guest.invoke(getModifiers, hub).asInt();
         }
-    }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public static void setEmptyAnnotationData(DynamicHub hub) {
-        assert hub.getCompanion().getAnnotationDataHosted() == null;
-        hub.getCompanion().setAnnotationDataHosted(EmptyAnnotationDataHolder.EMPTY_ANNOTATION_DATA);
-    }
+        public void setHubMetadata(JavaConstant hub, int enclosingMethodInfoIndex, int annotationsIndex, int typeAnnotationsIndex, int classesEncodingIndex, int permittedSubclassesEncodingIndex,
+                        int nestMembersEncodingIndex, int signersEncodingIndex) {
+            JavaConstant companion = guest.invoke(getCompanion, hub);
+            assert guest.invoke(getHubMetadata, companion).isNull();
+            JavaConstant metadata = guest.invoke(newMetadata, null, JavaConstant.forInt(enclosingMethodInfoIndex), JavaConstant.forInt(annotationsIndex), JavaConstant.forInt(typeAnnotationsIndex),
+                            JavaConstant.forInt(classesEncodingIndex), JavaConstant.forInt(permittedSubclassesEncodingIndex), JavaConstant.forInt(nestMembersEncodingIndex),
+                            JavaConstant.forInt(signersEncodingIndex));
+            guest.invoke(setHubMetadata, companion, metadata);
+        }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    private static Object createEmptyAnnotationData() {
-        GuestAccess access = GuestAccess.get();
-        var metaAccess = access.getProviders().getMetaAccess();
-        ResolvedJavaType annotationDataType = access.lookupType("java.lang.Class$AnnotationData");
-        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(metaAccess, annotationDataType, Map.class, Map.class, int.class);
-        var emptyMapMethod = JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, access.lookupType(Collections.class), "emptyMap");
-        JavaConstant emptyMap = access.invokeStatic(emptyMapMethod);
-        return access.asHostObject(Object.class, access.invoke(constructor, null, emptyMap, emptyMap, JavaConstant.forInt(0)));
-    }
+        public void setReflectionMetadata(JavaConstant hub, int fieldsIndex, int methodsIndex, int constructorsIndex, int recordComponentsIndex, int dynamicAccessIndex, int unsafeAllocationIndex,
+                        int classFlags, int modifiers) {
+            JavaConstant companion = guest.invoke(getCompanion, hub);
+            assert guest.invoke(getReflectionMetadata, companion).isNull();
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                ImageReflectionMetadata metadata = new ImageReflectionMetadata(fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex,
+                                classFlags);
+                LayeredReflectionMetadataSingleton.currentLayer().setReflectionMetadata(guest.asHostObject(DynamicHub.class, hub), metadata);
+            } else {
+                int encoded = ImageReflectionMetadata.encode(fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex, classFlags, modifiers);
+                guest.invoke(setEncodedReflectionMetadata, companion, JavaConstant.forInt(encoded));
+            }
+        }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    private static final class EmptyAnnotationDataHolder {
-        /** Shared cache for hubs whose runtime-visible annotation set is known to be empty. */
-        private static final Object EMPTY_ANNOTATION_DATA = createEmptyAnnotationData();
+        public void setEmptyAnnotationData(JavaConstant hub) {
+            JavaConstant companion = guest.invoke(getCompanion, hub);
+            assert guest.invoke(getAnnotationData, companion).isNull();
+            if (emptyAnnotationData == null) {
+                var metaAccess = guest.getProviders().getMetaAccess();
+                ResolvedJavaType annotationDataType = guest.lookupType("java.lang.Class$AnnotationData");
+                var constructor = JVMCIReflectionUtil.getDeclaredConstructor(metaAccess, annotationDataType, Map.class, Map.class, int.class);
+                JavaConstant emptyMap = guest.invokeStatic(guest.lookupMethod(guest.lookupType(Collections.class), "emptyMap"));
+                emptyAnnotationData = guest.invoke(constructor, null, emptyMap, emptyMap, JavaConstant.INT_0);
+            }
+            guest.invoke(setAnnotationData, companion, emptyAnnotationData);
+        }
     }
 
     public static SharedType getMetaType(DynamicHub hub) {

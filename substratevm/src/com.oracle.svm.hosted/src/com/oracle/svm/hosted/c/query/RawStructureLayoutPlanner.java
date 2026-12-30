@@ -24,17 +24,16 @@
  */
 package com.oracle.svm.hosted.c.query;
 
-import com.oracle.svm.hosted.RawStructureGuestValue;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntUnaryOperator;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.c.struct.RawStructure;
 
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.hosted.RawStructureGuestValue;
 import com.oracle.svm.hosted.c.CInterfaceError;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.AccessorInfo;
@@ -46,10 +45,12 @@ import com.oracle.svm.hosted.c.info.SizableInfo.ElementKind;
 import com.oracle.svm.hosted.c.info.SizableInfo.SignednessValue;
 import com.oracle.svm.hosted.c.info.StructBitfieldInfo;
 import com.oracle.svm.hosted.c.info.StructFieldInfo;
-import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.shared.util.ReflectionUtil;
-import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.vmaccess.InvocationException;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public final class RawStructureLayoutPlanner extends NativeInfoTreeVisitor {
@@ -59,14 +60,6 @@ public final class RawStructureLayoutPlanner extends NativeInfoTreeVisitor {
     }
 
     public static void plan(NativeLibraries nativeLibs, NativeCodeInfo nativeCodeInfo) {
-        /*
-         * Raw structure types have no C header file. They are stored in the built-in NativeCodeInfo
-         * object. We can therefore skip all the others.
-         */
-        if (!nativeCodeInfo.isBuiltin()) {
-            return;
-        }
-
         RawStructureLayoutPlanner planner = new RawStructureLayoutPlanner(nativeLibs);
         nativeCodeInfo.accept(planner);
     }
@@ -178,27 +171,21 @@ public final class RawStructureLayoutPlanner extends NativeInfoTreeVisitor {
         }
 
         int totalSize;
-        /*
-         * GR-78934: The builder callback API still requires a host IntUnaryOperator class. Remove
-         * this conversion when size providers execute in the guest context.
-         */
-        @SuppressWarnings("unchecked")
-        Class<? extends IntUnaryOperator> sizeProviderClass = (Class<? extends IntUnaryOperator>) OriginalClassProvider.getJavaClass(
-                        RawStructureGuestValue.get(info.getAnnotatedElement()).sizeProvider());
-        if (sizeProviderClass == IntUnaryOperator.class) {
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaType sizeProviderType = RawStructureGuestValue.get(info.getAnnotatedElement()).sizeProvider();
+        ResolvedJavaType operatorType = access.lookupType(IntUnaryOperator.class);
+        if (sizeProviderType.equals(operatorType)) {
             /* No sizeProvider specified in the annotation, so no adjustment necessary. */
             totalSize = currentOffset;
-
         } else {
-            IntUnaryOperator sizeProvider;
+            JavaConstant sizeProvider;
             try {
-                sizeProvider = ReflectionUtil.newInstance(sizeProviderClass);
-            } catch (ReflectionUtilError ex) {
-                throw UserError.abort(ex.getCause(), "The size provider of @%s %s cannot be instantiated via no-argument constructor",
+                sizeProvider = JVMCIReflectionUtil.newInstance(sizeProviderType);
+            } catch (InvocationException | NoSuchMethodError ex) {
+                throw UserError.abort(ex, "The size provider of @%s %s cannot be instantiated via no-argument constructor",
                                 RawStructure.class.getSimpleName(), info.getAnnotatedElement().toJavaName(true));
             }
-
-            totalSize = sizeProvider.applyAsInt(currentOffset);
+            totalSize = access.invoke(access.lookupMethod(operatorType, "applyAsInt", int.class), sizeProvider, JavaConstant.forInt(currentOffset)).asInt();
             if (totalSize < currentOffset) {
                 throw UserError.abort("The size provider of @%s %s computed size %d which is smaller than the minimum size of %d",
                                 RawStructure.class.getSimpleName(), info.getAnnotatedElement().toJavaName(true), totalSize, currentOffset);

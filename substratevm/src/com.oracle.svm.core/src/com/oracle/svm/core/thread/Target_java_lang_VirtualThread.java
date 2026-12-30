@@ -40,6 +40,7 @@ import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.jfr.HasJfrSupport;
 import com.oracle.svm.core.jfr.SubstrateJVM;
 import com.oracle.svm.core.monitor.MonitorSupport;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
@@ -257,7 +258,7 @@ public final class Target_java_lang_VirtualThread {
             }
         }
 
-        if (SubstrateJVM.shouldRegisterVThreadsEagerly()) {
+        if (HasJfrSupport.shouldRegisterVThreadsEagerly()) {
             /*
              * Do the registration before the current thread is set below. This ensures that the
              * async sampler only sees vthreads that are already registered.

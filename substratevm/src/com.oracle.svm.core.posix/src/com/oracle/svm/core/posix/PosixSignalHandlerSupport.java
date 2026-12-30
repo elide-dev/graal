@@ -46,13 +46,14 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.ConcealedOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.jdk.SignalHandlerSupport;
 import com.oracle.svm.core.jdk.Target_jdk_internal_misc_Signal;
 import com.oracle.svm.core.monitor.MonitorSupport;
@@ -74,14 +75,15 @@ import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * The signal handler mechanism exists only once per process. We allow multiple isolates to install
@@ -117,7 +119,7 @@ public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
     public PosixSignalHandlerSupport() {
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static PosixSignalHandlerSupport singleton() {
         return ImageSingletons.lookup(PosixSignalHandlerSupport.class);
     }
@@ -167,6 +169,15 @@ public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
     @Uninterruptible(reason = "empty signal handler, Isolate is not set up")
     static void noopSignalHandler(@SuppressWarnings("unused") int sig) {
         /* noop - so no need to save/restore errno because its value can't be destroyed. */
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installSignalData(String[] names, int[] numbers, boolean[] supported) {
+        Map<String, Integer> data = new HashMap<>();
+        for (int i = 0; i < names.length; i++) {
+            data.put(names[i], numbers[i]);
+        }
+        setData(Map.copyOf(data), supported);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -490,7 +501,7 @@ class PosixSignalHandlerFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!SubstrateGuestOptions.installSignalHandlersEarly()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new IgnoreSignalsStartupHook());
+            GuestRuntimeHooks.addStartupHook(IgnoreSignalsStartupHook.class);
         }
     }
 
@@ -525,6 +536,14 @@ class PosixSignalHandlerFeature implements InternalFeature {
         /* Copy the map data into an unmodifiable map (safer and more compact). */
         Map<String, Integer> map = Map.copyOf(signalNameToSignalNum);
         PosixSignalHandlerSupport.singleton().setData(map, supportedSignals);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            String[] names = map.keySet().toArray(String[]::new);
+            int[] numbers = java.util.Arrays.stream(names).mapToInt(map::get).toArray();
+            var install = guest.lookupMethod(guest.lookupType(PosixSignalHandlerSupport.class), "installSignalData", String[].class, int[].class, boolean[].class);
+            guest.invoke(install, GuestImageSingletonSupport.lookup(PosixSignalHandlerSupport.class), guest.asGuestStringArray(names),
+                            guest.getSnippetReflection().forObject(numbers), guest.getSnippetReflection().forObject(supportedSignals));
+        }
     }
 
     private static String getJavaSignalName(String name) {

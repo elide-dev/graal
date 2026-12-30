@@ -92,6 +92,13 @@ public class RuntimeMetadataEncoding {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    public void install(byte[] metadata, byte[] reflectionMetadata) {
+        encoding = metadata;
+        reflectionMetadataEncoding = reflectionMetadata;
+        reflectionMetadataEncodingSize = reflectionMetadata.length;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void setEncoding(byte[] encoding) {
         this.encoding = encoding;
     }

@@ -44,6 +44,7 @@ import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.guest.staging.util.PreallocatedExceptions;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -56,7 +57,7 @@ public abstract class ChunkBasedCommittedMemoryProvider extends AbstractCommitte
                     SYSTEM_OUT_OF_MEMORY_MSG));
     protected static final OutOfMemoryError METASPACE_CHUNK_COMMIT_FAILED = PreallocatedExceptions.createOutOfMemoryError("Could not commit a metaspace chunk. " + SYSTEM_OUT_OF_MEMORY_MSG);
 
-    @Fold
+    @GuestFold
     public static ChunkBasedCommittedMemoryProvider get() {
         return (ChunkBasedCommittedMemoryProvider) ImageSingletons.lookup(CommittedMemoryProvider.class);
     }

@@ -29,21 +29,25 @@ import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.JavaMemoryUtil;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.guest.staging.core.JavaMemoryUtil;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.graal.copying.RawMemCopyRuntimeCalls;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 
+import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.calc.UnsignedDivNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInlineOnlyInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
 import jdk.graal.compiler.phases.util.Providers;
@@ -55,13 +59,36 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 class MemoryCopyPluginsFeature implements InternalFeature {
     @Override
     public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
-        if (!(reason.isForHosted() && (SubstrateOptions.useEconomyCompilerConfig() || SubstrateOptions.useCodeSizeCompilerConfig()))) {
-            if (!SubstrateOptions.useLLVMBackend()) {
-                Registration unmanagedMemUtil = new Registration(plugins.getInvocationPlugins(), UnmanagedMemoryUtil.class);
-                Registration javaMemUtil = new Registration(plugins.getInvocationPlugins(), JavaMemoryUtil.class);
-                registerRawCopyPlugins(unmanagedMemUtil, javaMemUtil);
-            }
+        if (SubstrateOptions.useLLVMBackend()) {
+            return;
         }
+
+        // The foreign call targets are roots even when the optional copy optimizations are off.
+        registerForeignCallIntrinsics(new Registration(plugins.getInvocationPlugins(), RawMemCopyRuntimeCalls.class));
+        if (!(reason.isForHosted() && (SubstrateOptions.useEconomyCompilerConfig() || SubstrateOptions.useCodeSizeCompilerConfig()))) {
+            Registration unmanagedMemUtil = new Registration(plugins.getInvocationPlugins(), UnmanagedMemoryUtil.class);
+            Registration javaMemUtil = new Registration(plugins.getInvocationPlugins(), JavaMemoryUtil.class);
+            registerRawCopyPlugins(unmanagedMemUtil, javaMemUtil);
+        }
+    }
+
+    private static void registerForeignCallIntrinsics(Registration registration) {
+        registration.register(new RequiredInlineOnlyInvocationPlugin("copyRawMemory", boolean.class, Word.class, Word.class, Word.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode disjoint, ValueNode from, ValueNode to, ValueNode length) {
+                GraalError.guarantee(disjoint.isConstant(), "Copy direction must be constant");
+                b.add(new RawMemCopyNode(JavaKind.Byte, disjoint.asJavaConstant().asInt() != 0, from, to, length));
+                return true;
+            }
+        });
+        registration.register(new RequiredInlineOnlyInvocationPlugin("copyRawObjects", boolean.class, Object.class, long.class, Object.class, long.class, long.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode disjoint, ValueNode from, ValueNode fromOffset, ValueNode to, ValueNode toOffset,
+                            ValueNode length) {
+                GraalError.guarantee(disjoint.isConstant(), "Copy direction must be constant");
+                return RawObjectMemCopyNode.intrinsify(b, disjoint.asJavaConstant().asInt() != 0, from, fromOffset, to, toOffset, length);
+            }
+        });
     }
 
     private static void registerRawCopyPlugins(Registration unmanagedMemUtil, Registration javaMemUtil) {

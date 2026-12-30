@@ -27,37 +27,87 @@ package com.oracle.svm.hosted;
 import java.lang.reflect.Method;
 import java.nio.ByteOrder;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.c.struct.SizeOf;
+import org.graalvm.nativeimage.impl.APIDeprecationSupport;
 import org.graalvm.nativeimage.impl.AnnotationExtractor;
+import org.graalvm.nativeimage.impl.CTypeConversionSupport;
+import org.graalvm.nativeimage.impl.ClassLoadingSupport;
 import org.graalvm.nativeimage.impl.ImageSingletonsSupport;
+import org.graalvm.nativeimage.impl.ObjectHandlesSupport;
+import org.graalvm.nativeimage.impl.ProcessPropertiesSupport;
 import org.graalvm.nativeimage.impl.RuntimeClassInitializationSupport;
+import org.graalvm.nativeimage.impl.RuntimeSystemPropertiesSupport;
 import org.graalvm.nativeimage.impl.SizeOfSupport;
+import org.graalvm.nativeimage.impl.UnsafeMemorySupport;
+import org.graalvm.word.PointerBase;
 
+import com.oracle.svm.core.CGlobalDataPointerSingleton;
+import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.GuestLibCSupport;
+import com.oracle.svm.core.IsolateListenerSupport;
+import com.oracle.svm.core.RegisterDumper;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateSegfaultHandler;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.c.locale.LocaleSupport;
+import com.oracle.svm.core.code.RuntimeMetadataEncoding;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.container.Container;
+import com.oracle.svm.core.container.OperatingSystem;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.jdk.NativeLibrarySupport;
+import com.oracle.svm.core.jdk.OracleJDK;
+import com.oracle.svm.core.jdk.SignalHandlerSupport;
+import com.oracle.svm.core.jdk.SystemPropertiesSupport;
+import com.oracle.svm.core.jfr.HasJfrSupport;
+import com.oracle.svm.core.jfr.JfrExecutionSamplerSupported;
 import com.oracle.svm.core.layeredimagesingleton.LoadedLayeredImageSingletonInfo;
+import com.oracle.svm.core.os.VirtualMemoryProvider;
+import com.oracle.svm.core.thread.JavaThreads;
+import com.oracle.svm.core.thread.Parker;
+import com.oracle.svm.core.thread.PlatformThreads;
+import com.oracle.svm.core.thread.Safepoint;
+import com.oracle.svm.core.thread.ThreadListenerSupport;
+import com.oracle.svm.core.thread.VMOperationControl;
+import com.oracle.svm.core.thread.VMOperationListenerSupport;
+import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.ArgsSupport;
+import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.guest.staging.JavaMainSupport;
+import com.oracle.svm.guest.staging.JavaMainWrapper;
 import com.oracle.svm.guest.staging.config.SubstrateGuestTarget;
+import com.oracle.svm.guest.staging.core.aarch64.AArch64LibCHelper;
+import com.oracle.svm.guest.staging.core.amd64.AMD64LibCHelper;
+import com.oracle.svm.guest.staging.core.c.ProjectHeaderResolver;
+import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
+import com.oracle.svm.guest.staging.core.code.RuntimeCodeInstallerPlatformHelper;
+import com.oracle.svm.guest.staging.core.genscavenge.TlabDescriptor;
+import com.oracle.svm.guest.staging.core.graal.snippets.CEntryPointRuntimeCalls;
 import com.oracle.svm.guest.staging.core.headers.LibCSupport;
 import com.oracle.svm.guest.staging.core.headers.LibMSupport;
 import com.oracle.svm.guest.staging.core.headers.WindowsAPIsSupport;
 import com.oracle.svm.guest.staging.core.heap.GCCauseSupport;
+import com.oracle.svm.guest.staging.core.hub.ClassLoadingConfiguration;
 import com.oracle.svm.guest.staging.core.locks.PlatformLockingSupport;
 import com.oracle.svm.guest.staging.core.locks.VMLockSupport;
 import com.oracle.svm.guest.staging.core.log.StdErrWriter;
+import com.oracle.svm.guest.staging.core.riscv64.RISCV64LibCHelper;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.guest.staging.core.thread.ThreadCpuTimeSupport;
+import com.oracle.svm.guest.staging.core.thread.VMOperationExecution;
 import com.oracle.svm.guest.staging.core.util.PlatformTimeUtils;
+import com.oracle.svm.guest.staging.meta.MethodRefAccess;
+import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
 import com.oracle.svm.hosted.c.SizeOfSupportImpl;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
@@ -114,6 +164,120 @@ final class GuestImageGeneratorSupport {
             installLibCIdentity(selectedLibC);
         }
         GuestLibCSupport.install(installLibCSupport(selectedLibC));
+    }
+
+    /**
+     * Runtime services with guest bytecodes and a self-contained no-argument constructor. Only
+     * these registrations may be repeated without transferring state from the builder.
+     */
+    private static final Set<Class<?>> GUEST_SERVICES = Set.of(
+                    CEntryPointRuntimeCalls.Support.class,
+                    CGlobalDataPointerSingleton.class,
+                    CTypeConversionSupport.class,
+                    ClassLoadingSupport.class,
+                    Container.class,
+                    FrameAccess.class,
+                    IsolateListenerSupport.class,
+                    JavaMainWrapper.Startup.class,
+                    JavaThreads.JavaThreadNumberSingleton.class,
+                    LocaleSupport.class,
+                    NativeLibrarySupport.class,
+                    ObjectHandlesSupport.class,
+                    OperatingSystem.class,
+                    Parker.ParkerFactory.class,
+                    PlatformThreads.class,
+                    ProcessPropertiesSupport.class,
+                    RegisterDumper.class,
+                    RuntimeCodeInstallerPlatformHelper.class,
+                    RuntimeMetadataDecoder.MetadataAccessor.class,
+                    RuntimeMetadataDecoder.class,
+                    RuntimeMetadataEncoding.class,
+                    Safepoint.class,
+                    SignalHandlerSupport.class,
+                    SubstrateSegfaultHandler.class,
+                    ThreadListenerSupport.class,
+                    UnsafeMemorySupport.class,
+                    VMOperationListenerSupport.class,
+                    VMThreads.ThreadLookup.class,
+                    VMThreads.class,
+                    VirtualMemoryProvider.class);
+
+    static boolean installAutomaticallyInGuest(Class<?> key) {
+        return GUEST_SERVICES.contains(key);
+    }
+
+    /** The staging bridge needs configuration from the builder, including formatted messages. */
+    static void installRuntimeBridges() {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            GuestStagingDependencyBridge bridge = ImageSingletons.lookup(GuestStagingDependencyBridge.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(bridge.getClass()), guest.elements.java_lang_String, guest.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(GuestStagingDependencyBridge.class, guest.invoke(constructor, null, guest.asGuestString(bridge.impreciseStackTraceMessage()),
+                            JavaConstant.forBoolean(bridge.strictRuntimeJavaOptions())));
+        }
+    }
+
+    /** Install the state shared by monitor entry and the VM operation controller in each image. */
+    static void installVMOperationExecution() {
+        ImageSingletons.add(VMOperationExecution.class, new VMOperationExecution());
+        if (GuestAccess.get().isFullyIsolated()) {
+            var guest = GuestAccess.get();
+            GuestImageSingletonSupport.add(VMOperationExecution.class, JVMCIReflectionUtil.newInstance(guest.lookupType(VMOperationExecution.class)));
+            var controller = guest.lookupType(VMOperationControl.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), controller, int.class, boolean.class);
+            GuestImageSingletonSupport.add(controller, guest.invoke(constructor, null, JavaConstant.forInt(SubstrateOptions.DiagnosticBufferSize.getValue()),
+                            JavaConstant.forBoolean(VMOperationControl.useDedicatedVMOperationThread())));
+        }
+    }
+
+    /** The warning flag is shared, but each VM attributes calls to its own feature callbacks. */
+    static void installAPIDeprecationSupport(boolean enabled) {
+        ImageSingletons.add(APIDeprecationSupport.class, new APIDeprecationSupport(enabled));
+        GuestAccess access = GuestAccess.get();
+        if (access.isFullyIsolated()) {
+            ResolvedJavaType type = access.lookupType(APIDeprecationSupport.class);
+            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forBoolean(enabled)));
+        }
+    }
+
+    /** Install the effective class loading options before evaluating substitution predicates. */
+    static void installClassLoadingConfiguration() {
+        boolean respectClassLoader = ClassRegistries.respectClassLoader();
+        boolean runtimeClassLoading = RuntimeClassLoading.isSupported();
+        ImageSingletons.add(ClassLoadingConfiguration.class, new ClassLoadingConfiguration(respectClassLoader, runtimeClassLoading));
+        GuestAccess access = GuestAccess.get();
+        if (access.isFullyIsolated()) {
+            ResolvedJavaType type = access.lookupType(ClassLoadingConfiguration.class);
+            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveBoolean, access.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forBoolean(respectClassLoader), JavaConstant.forBoolean(runtimeClassLoading)));
+        }
+    }
+
+    /** Use the same code pointer representation for runtime access and image heap encoding. */
+    static void installMethodRefConfiguration() {
+        boolean relativeCodePointers = SubstrateOptions.useRelativeCodePointers();
+        ImageSingletons.add(MethodRefAccess.Configuration.class, new MethodRefAccess.Configuration(relativeCodePointers));
+        GuestAccess access = GuestAccess.get();
+        if (access.isFullyIsolated()) {
+            ResolvedJavaType type = access.lookupType(MethodRefAccess.Configuration.class);
+            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forBoolean(relativeCodePointers)));
+        }
+    }
+
+    /** Capture the libm requirement once all JFR and sampler {@code afterRegistration} callbacks have run. */
+    static void installPosixLibMConfiguration() {
+        if (Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class)) {
+            boolean required = HasJfrSupport.get() || JfrExecutionSamplerSupported.isSupported();
+            ImageSingletons.add(LibMSupport.PosixConfiguration.class, new LibMSupport.PosixConfiguration(required));
+            GuestAccess access = GuestAccess.get();
+            if (access.isFullyIsolated()) {
+                ResolvedJavaType type = access.lookupType(LibMSupport.PosixConfiguration.class);
+                ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveBoolean);
+                GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forBoolean(required)));
+            }
+        }
     }
 
     /**
@@ -248,6 +412,19 @@ final class GuestImageGeneratorSupport {
         return implementationType;
     }
 
+    /** Keep run-time lookups and lazy suppliers in the image VM, with values selected by the builder. */
+    static void installSystemProperties() {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            SystemPropertiesSupport selected = SystemPropertiesSupport.singleton();
+            JavaConstant runtime = JVMCIReflectionUtil.newInstance(guest.lookupType(selected.getClass()));
+            GuestImageSingletonSupport.add(SystemPropertiesSupport.class, runtime);
+            GuestImageSingletonSupport.add(RuntimeSystemPropertiesSupport.class, runtime);
+            var initialize = guest.lookupMethod(guest.lookupType(SystemPropertiesSupport.class), "initializeProperty", String.class, String.class);
+            selected.mirrorInitialProperties((key, value) -> guest.invoke(initialize, runtime, guest.asGuestString(key), guest.asGuestString(value)));
+        }
+    }
+
     /**
      * Installs the guest-staging argument support singleton after the image singleton registries
      * have been installed.
@@ -346,6 +523,15 @@ final class GuestImageGeneratorSupport {
         return access.lookupType(ArgsSupport.class);
     }
 
+    /** Capture the launcher thread choice after libc selection has determined the musl default. */
+    static void installJavaMainConfiguration() {
+        boolean runMainInNewThread = SubstrateOptions.RunMainInNewThread.getValue();
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaType type = access.lookupType(JavaMainWrapper.Configuration.class);
+        ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveBoolean);
+        GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forBoolean(runMainInNewThread)));
+    }
+
     /**
      * Installs Java-main state after the image singleton registries have been installed.
      * <p>
@@ -414,6 +600,15 @@ final class GuestImageGeneratorSupport {
         GuestImageSingletonSupport.add(key, hostProxy);
     }
 
+    /** Keep header lookup on the builder even when the C directives run in the guest. */
+    static void installProjectHeaderResolver() {
+        GuestAccess access = GuestAccess.get();
+        if (access.isFullyIsolated()) {
+            ResolvedJavaType key = access.lookupType(ProjectHeaderResolver.class);
+            GuestImageSingletonSupport.add(key, access.createHostProxy(ImageSingletons.lookup(ProjectHeaderResolver.class), key));
+        }
+    }
+
     static void installSizeOfSupport(SizeOfSupportImpl builderSupport) {
         ImageSingletons.add(SizeOfSupport.class, builderSupport);
         GuestAccess access = GuestAccess.get();
@@ -422,6 +617,26 @@ final class GuestImageGeneratorSupport {
             ResolvedJavaType key = access.lookupType(SizeOfSupport.class);
             GuestImageSingletonSupport.add(key, access.createHostProxy(builderSupport, key));
         }
+    }
+
+    /** The builder and guest must resolve the same C and raw layouts through the SizeOfSupport proxy. */
+    static boolean verifySizeOfSupport() {
+        GuestAccess access = GuestAccess.get();
+        if (!access.isFullyIsolated()) {
+            return true;
+        }
+        return verifyLayout(access, CodeInfoImpl.class) &&
+                        (!Platform.includedIn(Platform.AMD64.class) || verifyLayout(access, AMD64LibCHelper.CPUFeatures.class)) &&
+                        (!Platform.includedIn(Platform.AARCH64.class) || verifyLayout(access, AArch64LibCHelper.CPUFeatures.class)) &&
+                        (!Platform.includedIn(Platform.RISCV64.class) || verifyLayout(access, RISCV64LibCHelper.CPUFeatures.class)) &&
+                        (!(SubstrateOptions.useSerialGC() || SubstrateOptions.useEpsilonGC()) || verifyLayout(access, TlabDescriptor.class));
+    }
+
+    private static boolean verifyLayout(GuestAccess access, Class<? extends PointerBase> type) {
+        int size = SizeOf.get(type);
+        JavaConstant guestClass = access.getProviders().getConstantReflection().asJavaClass(access.lookupType(type));
+        ResolvedJavaMethod getSize = access.lookupMethod(access.lookupType(SizeOf.class), "get", Class.class);
+        return size > 0 && size == access.invoke(getSize, null, guestClass).asInt();
     }
 
     /** Registers the guest-context annotation extractor. */
@@ -440,19 +655,26 @@ final class GuestImageGeneratorSupport {
         GuestAccess access = GuestAccess.get();
         if (access.isFullyIsolated()) {
             GuestImageSingletonSupport.add(Platform.class, JVMCIReflectionUtil.newInstance(access.lookupType(platform.getClass())));
+            ResolvedJavaType targetJDK = access.lookupType(OracleJDK.Target.class);
+            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(targetJDK, access.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(targetJDK, access.invoke(ctor, null, JavaConstant.forBoolean(new OracleJDK().getAsBoolean())));
         }
     }
 
-    /** Creates and registers the target description in the guest context. */
+    /**
+     * C global data suppliers can run in either VM. Both registries need the same word size and
+     * byte order even when the supplier runs after image heap layout.
+     */
     static void setupTargetDescription(SubstrateTarget target) {
+        ByteOrder order = target.arch.getByteOrder();
+        ImageSingletons.add(SubstrateGuestTarget.class, new SubstrateGuestTarget(target.wordSize, order));
         GuestAccess access = GuestAccess.get();
-        ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(access.getProviders().getMetaAccess(), SubstrateGuestTarget.class, int.class, ByteOrder.class);
-
-        JavaConstant wordSize = JavaConstant.forInt(target.wordSize);
-        JavaConstant byteOrder = JVMCIReflectionUtil.readStaticField(access.elements.java_nio_ByteOrder, target.arch.getByteOrder().toString());
-        JavaConstant guestTargetDescription = access.invoke(ctor, null, wordSize, byteOrder);
-
-        GuestImageSingletonSupport.add(SubstrateGuestTarget.class, guestTargetDescription);
+        if (access.isFullyIsolated()) {
+            ResolvedJavaType type = access.lookupType(SubstrateGuestTarget.class);
+            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveInt, access.elements.java_nio_ByteOrder);
+            JavaConstant byteOrder = JVMCIReflectionUtil.readStaticField(access.elements.java_nio_ByteOrder, order.toString());
+            GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forInt(target.wordSize), byteOrder));
+        }
     }
 
     /**

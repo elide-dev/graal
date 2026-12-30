@@ -44,9 +44,10 @@ import com.oracle.svm.core.MemoryWalker;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.bootstrap.BootstrapMethodInfo;
-import com.oracle.svm.core.c.enums.CEnumArrayLookup;
-import com.oracle.svm.core.c.enums.CEnumMapLookup;
-import com.oracle.svm.core.c.enums.CEnumNoLookup;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumArrayLookup;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumMapLookup;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumNoLookup;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumRuntimeData;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.code.FrameSourceInfo;
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
@@ -57,7 +58,6 @@ import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
 import com.oracle.svm.guest.staging.core.heap.Pod;
 import com.oracle.svm.core.heap.ReferenceMapEncoder;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
-import com.oracle.svm.core.heap.SmallestPossibleObject;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.Resources;
@@ -79,6 +79,7 @@ import com.oracle.svm.guest.staging.c.function.CEntryPointSetup;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.heap.FillerArray;
+import com.oracle.svm.guest.staging.core.heap.SmallestPossibleObject;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.thread.OSThreadHandle;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
@@ -128,6 +129,12 @@ public class InitialLayerFeature implements InternalFeature {
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(OptionKey.class, "getValue", OptionValues.class), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(RuntimeStateTrimConfig.Builder.class, "build"), PINNED_TO_INITIAL_LAYER);
         GuestAccess guestAccess = GuestAccess.get();
+        // C enum conversions live in guest staging, which does not depend on the layered SDK.
+        for (ResolvedJavaMethod conversion : guestAccess.lookupType(CEnumRuntimeData.class).getDeclaredMethods(false)) {
+            if (conversion.isPublic() && !conversion.isStatic()) {
+                compilationSupport.registerCompilationBehavior(getRequiredJavaMethod(conversion), PINNED_TO_INITIAL_LAYER);
+            }
+        }
         ResolvedJavaType dynamicHubType = guestAccess.lookupType(DynamicHub.class);
         compilationSupport.registerCompilationBehavior(getRequiredJavaMethod(guestAccess.lookupMethod(dynamicHubType, "createEnumConstantsSupplier", Method.class)), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(getRequiredJavaMethod(guestAccess.lookupMethod(dynamicHubType, "createEnumConstantsErrorSupplier", String.class)), PINNED_TO_INITIAL_LAYER);
@@ -140,6 +147,12 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils.CodeUtil.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(BootstrapMethodInfo.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(BootstrapMethodInfo.ExceptionWrapper.class).registerAsInstantiated("Core type");
+        /*
+         * Reach the launcher type and the receiver of the pinned startup methods here. The Java
+         * main entry points and their method handles belong to the application layer.
+         */
+        access.getUniverse().lookup(guestAccess.lookupType(com.oracle.svm.guest.staging.JavaMainWrapper.class)).registerAsReachable("Java main launcher");
+        metaAccess.lookupJavaType(com.oracle.svm.core.JavaMainWrapper.class).registerAsInstantiated("Java main startup receiver");
         metaAccess.lookupJavaType(UnmanagedMemory.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(UnmanagedMemoryUtil.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(OSThreadHandle.class).registerAsReachable("Core type");

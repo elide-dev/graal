@@ -361,7 +361,7 @@ public class ImageHeapConnectedComponentsPrinter {
             /* Use the exact incoming edge, not a potentially shared profiling path. */
             Object reason = heap.objectReachabilityInfo.get(objectInfo).getAllReasons().iterator().next();
             writer.append('{');
-            writer.quote("className").append(':').quote(objectInfo.getObjectClass().getName()).append(',');
+            writer.quote("className").append(':').quote(objectInfo.getObjectType().toClassName()).append(',');
             writer.quote("identityHashCode").append(':').quote(String.valueOf(objectInfo.getIdentityHashCode())).append(',');
             writer.quote("constantValue").append(':').quote(constantAsRawString(bb, objectInfo.getConstant())).append(',');
             writer.quote("reason").append(":{");

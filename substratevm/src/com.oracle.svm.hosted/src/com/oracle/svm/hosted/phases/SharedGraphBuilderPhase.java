@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.phases;
 
-import static com.oracle.svm.shared.util.SubstrateUtil.toUnboxedClass;
 import static jdk.graal.compiler.bytecode.Bytecodes.LDC2_W;
 
 import java.lang.classfile.Opcode;
@@ -36,9 +35,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -47,6 +44,7 @@ import com.oracle.graal.pointsto.constraints.TypeInstantiationException;
 import com.oracle.graal.pointsto.constraints.UnresolvedElementException;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
@@ -81,7 +79,9 @@ import com.oracle.svm.hosted.substitute.SubstitutionType;
 import com.oracle.svm.shared.ScopedMemoryAccessSubstitution;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 
@@ -150,7 +150,6 @@ import jdk.graal.compiler.nodes.java.UnsafeCompareAndSwapNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.replacements.SnippetTemplate;
-import jdk.internal.access.SharedSecrets;
 import jdk.internal.foreign.MemorySessionImpl;
 import jdk.vm.ci.meta.ConstantPool.BootstrapMethodInvocation;
 import jdk.vm.ci.meta.JavaConstant;
@@ -924,63 +923,36 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
          * down the class hierarchy to see if there would be an appropriate method with a matching
          * signature which is just not accessible.
          * <p>
-         * We do all the method lookups (to search for a method with the same signature as
-         * searchMethod) using reflection and not JVMCI because the lookup can throw all sorts of
-         * errors, and we want to ignore the errors without any possible side effect on AnalysisType
-         * and AnalysisMethod.
+         * Search the original VM types so a failing lookup does not create analysis methods or
+         * require a builder-side mirror of an application class.
          */
         private static Class<? extends IncompatibleClassChangeError> findResolutionError(ResolvedJavaType declaringType, JavaMethod searchMethod) {
-            Class<?>[] searchSignature = signatureToClasses(searchMethod);
-            Class<?> searchReturnType = null;
-            if (searchMethod.getSignature().getReturnType(null) instanceof ResolvedJavaType) {
-                searchReturnType = OriginalClassProvider.getJavaClass(searchMethod.getSignature().getReturnType(null));
+            boolean constructor = searchMethod.getName().equals("<init>");
+            ResolvedJavaType holder = OriginalClassProvider.getOriginalType(declaringType);
+            var signature = searchMethod.getSignature();
+            ResolvedJavaType[] parameters = new ResolvedJavaType[signature.getParameterCount(false)];
+            for (int i = 0; i < parameters.length; i++) {
+                if (!(signature.getParameterType(i, null) instanceof ResolvedJavaType parameter)) {
+                    return NoSuchMethodError.class;
+                }
+                parameters[i] = OriginalClassProvider.getOriginalType(parameter);
             }
-
-            Class<?> declaringClass = OriginalClassProvider.getJavaClass(declaringType);
-            for (Class<?> cur = declaringClass; cur != null; cur = cur.getSuperclass()) {
-                Executable[] methods = null;
+            if (!(signature.getReturnType(null) instanceof ResolvedJavaType result)) {
+                return NoSuchMethodError.class;
+            }
+            ResolvedJavaType returnType = OriginalClassProvider.getOriginalType(result);
+            for (ResolvedJavaType cur = holder; cur != null; cur = constructor ? null : cur.getSuperclass()) {
                 try {
-                    if (searchMethod.getName().equals("<init>")) {
-                        methods = cur.getDeclaredConstructors();
-                    } else {
-                        methods = cur.getDeclaredMethods();
+                    ResolvedJavaMethod match = constructor ? JVMCIReflectionUtil.getDeclaredConstructor(true, cur, parameters)
+                                    : JVMCIReflectionUtil.getDeclaredMethod(true, cur, searchMethod.getName(), returnType, parameters);
+                    if (match != null) {
+                        return match.isAbstract() ? AbstractMethodError.class : IllegalAccessError.class;
                     }
-                } catch (Throwable ignored) {
-                    /*
-                     * A linkage error was thrown, or something else random is wrong with the class
-                     * files. Ignore this class.
-                     */
-                }
-                if (methods != null) {
-                    for (Executable method : methods) {
-                        if (Arrays.equals(searchSignature, method.getParameterTypes()) &&
-                                        (method instanceof Constructor || (searchMethod.getName().equals(method.getName()) && searchReturnType == ((Method) method).getReturnType()))) {
-                            if (Modifier.isAbstract(method.getModifiers())) {
-                                return AbstractMethodError.class;
-                            } else {
-                                return IllegalAccessError.class;
-                            }
-                        }
-                    }
-                }
-                if (searchMethod.getName().equals("<init>")) {
-                    /* For constructors, do not search in superclasses. */
-                    break;
+                } catch (LinkageError ignored) {
+                    // Skip incomplete classes, as the original lookup failed to link.
                 }
             }
             return NoSuchMethodError.class;
-        }
-
-        private static Class<?>[] signatureToClasses(JavaMethod method) {
-            int paramCount = method.getSignature().getParameterCount(false);
-            Class<?>[] result = new Class<?>[paramCount];
-            for (int i = 0; i < paramCount; i++) {
-                JavaType parameterType = method.getSignature().getParameterType(i, null);
-                if (parameterType instanceof ResolvedJavaType) {
-                    result[i] = OriginalClassProvider.getJavaClass(parameterType);
-                }
-            }
-            return result;
         }
 
         private void reportUnresolvedElement(String elementKind, String elementAsString) {
@@ -1437,7 +1409,8 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
 
                 // Handles without a method representation must go through normal constant resolution.
                 if (bootstrap != null && bootstrap.getMethod() != null) {
-                    Executable bootstrapMethod = OriginalMethodProvider.getJavaMethod(bootstrap.getMethod());
+                    GuestAccess guest = GuestAccess.get();
+                    ResolvedJavaMethod bootstrapMethod = OriginalMethodProvider.getOriginalMethod(bootstrap.getMethod());
 
                     /*
                      * MethodHandles.classData is used as a bootstrap method by, e.g, certain lambda
@@ -1445,18 +1418,21 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                      * invoking class. Unfortunately, it also force-initializes the invoking class.
                      * Therefore, we cannot just treat it as "safe at build time". The class
                      * initialization is also completely useless because the invoking class must be
-                     * already initialized by the time the boostrap method is executed.
+                     * already initialized by the time the bootstrap method is executed.
                      *
                      * We replicate the implementation of the bootstrap method here without doing
                      * the class initialization.
                      */
-                    if (CLASS_DATA_METHOD.equals(bootstrapMethod) && ConstantDescs.DEFAULT_NAME.equals(bootstrap.getName()) && bootstrap.getStaticArguments().isEmpty()) {
-                        Class<?> invokingClass = OriginalClassProvider.getJavaClass(method.getDeclaringClass());
-                        Object classData = SharedSecrets.getJavaLangAccess().classData(invokingClass);
-                        if (classData == null) {
+                    if (guest.lookupMethod(CLASS_DATA_METHOD).equals(bootstrapMethod) && ConstantDescs.DEFAULT_NAME.equals(bootstrap.getName()) && bootstrap.getStaticArguments().isEmpty()) {
+                        ResolvedJavaType caller = OriginalClassProvider.getOriginalType(method.getDeclaringClass());
+                        JavaConstant mirror = guest.getProviders().getConstantReflection().asJavaClass(caller);
+                        JavaConstant classDataConstant = JVMCIReflectionUtil.readInstanceField(mirror, guest.elements.java_lang_Class, "classData");
+                        if (classDataConstant.isNull()) {
                             return JavaConstant.NULL_POINTER;
                         }
-                        JavaConstant classDataConstant = getSnippetReflection().forObject(classData);
+                        if (getMetaAccess() instanceof UniverseMetaAccess metaAccess) {
+                            classDataConstant = metaAccess.getUniverse().lookup(classDataConstant);
+                        }
                         ResolvedJavaType bootstrapType = getConstantReflection().asJavaType(bootstrap.getType());
                         /* Safety check that the classData has the requested type. */
                         if (bootstrapType.isAssignableFrom(getMetaAccess().lookupJavaType(classDataConstant))) {
@@ -1465,22 +1441,16 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                     }
 
                     if (!BootstrapMethodConfiguration.singleton().isCondyAllowedAtBuildTime(bootstrap.getMethod())) {
-                        int parameterLength = bootstrap.getMethod().getParameters().length;
                         List<JavaConstant> staticArguments = bootstrap.getStaticArguments();
-                        boolean isVarargs = bootstrap.getMethod().isVarArgs();
                         ResolvedJavaType type = getConstantReflection().asJavaType(bootstrap.getType());
-                        boolean isPrimitive = type.isPrimitive();
 
-                        for (JavaConstant argument : staticArguments) {
-                            if (argument.getJavaKind().isObject()) {
-                                Object arg = getSnippetReflection().asObject(Object.class, argument);
-                                if (arg instanceof UnresolvedJavaType) {
-                                    return arg;
-                                }
-                            }
+                        UnresolvedJavaType missing = unresolvedArgument(staticArguments);
+                        if (missing != null) {
+                            return missing;
                         }
 
-                        if (isBootstrapInvocationInvalid(bootstrap, parameterLength, staticArguments, isVarargs, type)) {
+                        ResolvedJavaType[] parameters = bootstrapParameters(bootstrap.getMethod(), staticArguments, type);
+                        if (parameters == null) {
                             /*
                              * The number of provided arguments does not match the signature of the
                              * bootstrap method or the provided type does not match the return type
@@ -1491,7 +1461,7 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                             return SharedBytecodeParser.super.lookupConstant(cpi, opcode, true);
                         }
 
-                        Object resolvedObject = resolveLinkedObject(bci(), cpi, opcode, bootstrap, parameterLength, staticArguments, isVarargs, isPrimitive);
+                        Object resolvedObject = resolveLinkedObject(bci(), cpi, opcode, bootstrap, parameters, staticArguments, type.isPrimitive());
                         if (resolvedObject instanceof Throwable || resolvedObject instanceof UnresolvedJavaType) {
                             return resolvedObject;
                         }
@@ -1528,16 +1498,17 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
              * return result;
              * </pre>
              */
-            protected Object resolveLinkedObject(int bci, int cpi, int opcode, BootstrapMethodInvocation bootstrap, int parameterLength, List<JavaConstant> staticArgumentsList,
-                            boolean isVarargs, boolean isPrimitiveConstant) {
+            protected Object resolveLinkedObject(int bci, int cpi, int opcode, BootstrapMethodInvocation bootstrap, ResolvedJavaType[] parameters, List<JavaConstant> staticArgumentsList,
+                            boolean isPrimitiveConstant) {
                 ResolvedJavaMethod bootstrapMethod = bootstrap.getMethod();
+                boolean isVarargs = bootstrapMethod.isVarArgs();
 
                 /* Step 1: Initialize the BootstrapMethodInfo. */
 
                 BootstrapMethodRecord bootstrapMethodRecord = new BootstrapMethodRecord(bci, cpi, ((AnalysisMethod) method).getMethodVariant(MethodVariant.ORIGINAL_METHOD));
-                BootstrapMethodInfo bootstrapMethodInfo = BootstrapMethodInfoCache.singleton().getBootstrapMethodInfoCache().computeIfAbsent(bootstrapMethodRecord,
-                                _ -> new BootstrapMethodInfo());
-                ConstantNode bootstrapMethodInfoNode = ConstantNode.forConstant(getSnippetReflection().forObject(bootstrapMethodInfo), getMetaAccess(), getGraph());
+                JavaConstant info = BootstrapMethodInfoCache.singleton().getOrCreate(bootstrapMethodRecord);
+                JavaConstant wrappedInfo = ((AnalysisMetaAccess) getMetaAccess()).getUniverse().lookup(info);
+                ConstantNode bootstrapMethodInfoNode = ConstantNode.forConstant(wrappedInfo, getMetaAccess(), getGraph());
 
                 /*
                  * Step 2: Check if the call site or the constant is linked or if it previously
@@ -1548,15 +1519,15 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 AnalysisField bootstrapObjectResolvedField = (AnalysisField) getMetaAccess().lookupJavaField(bootstrapObjectField);
                 LoadFieldNode bootstrapObjectFieldNode = append(LoadFieldNode.create(getAssumptions(), bootstrapMethodInfoNode, bootstrapObjectResolvedField, MemoryOrderMode.ACQUIRE));
 
-                ValueNode[] arguments = new ValueNode[parameterLength];
+                ValueNode[] arguments = new ValueNode[parameters.length];
 
                 /*
                  * The bootstrap method can be VarArgs, which means we have to group the last static
                  * arguments in an array.
                  */
                 if (isVarargs) {
-                    JavaType varargClass = bootstrapMethod.getParameters()[parameterLength - 1].getType().getComponentType();
-                    arguments[arguments.length - 1] = append(new NewArrayNode(((AnalysisMetaAccess) getMetaAccess()).getUniverse().lookup(varargClass),
+                    ResolvedJavaType componentType = parameters[parameters.length - 1];
+                    arguments[arguments.length - 1] = append(new NewArrayNode(componentType,
                                     ConstantNode.forInt(staticArgumentsList.size() - arguments.length + 4, getGraph()), true));
                 }
 
@@ -1571,12 +1542,7 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                         int argCpi = primitiveConstant.asInt();
                         Object argConstant = loadConstantDynamic(argCpi, opcode == Opcode.INVOKEDYNAMIC.bytecode() ? Opcode.LDC.bytecode() : opcode);
                         if (argConstant instanceof ValueNode valueNode) {
-                            ResolvedJavaMethod.Parameter[] parameters = bootstrapMethod.getParameters();
-                            if (valueNode.getStackKind().isPrimitive() && i + 3 <= parameters.length && !parameters[i + 3].getKind().isPrimitive()) {
-                                currentNode = append(BoxNode.create(valueNode, getMetaAccess().lookupJavaType(valueNode.getStackKind().toBoxedJavaClass()), valueNode.getStackKind()));
-                            } else {
-                                currentNode = valueNode;
-                            }
+                            currentNode = valueNode;
                         } else if (argConstant instanceof Throwable || argConstant instanceof UnresolvedJavaType) {
                             /* A nested constant dynamic threw. */
                             return argConstant;
@@ -1585,21 +1551,19 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                         } else {
                             throw VMError.shouldNotReachHere("Unexpected constant value: " + argConstant);
                         }
-                        if (isVarargs && i + 4 >= parameterLength) {
-                            /* Primitive arguments in the vararg area have to be boxed. */
-                            JavaKind stackKind = currentNode.getStackKind();
-                            if (stackKind.isPrimitive()) {
-                                currentNode = append(BoxNode.create(currentNode, getMetaAccess().lookupJavaType(stackKind.toBoxedJavaClass()), stackKind));
-                            }
-                        }
                     } else {
-                        /*
-                         * Primitive arguments in the non vararg area have to be unboxed to match
-                         * the parameters of the bootstrap method, which is handled by
-                         * createConstant. The arguments in the vararg area have to stay boxed as
-                         * they are passed as Objects.
-                         */
-                        currentNode = (isVarargs && i + 4 >= parameterLength) ? ConstantNode.forConstant(constant, getMetaAccess(), getGraph()) : createConstant(constant);
+                        currentNode = ConstantNode.forConstant(constant, getMetaAccess(), getGraph());
+                    }
+                    /*
+                     * JVMCI boxes static arguments. Nested constants may already be primitive.
+                     * The declared parameter (or varargs component) determines the conversion.
+                     */
+                    JavaKind expected = parameters[Math.min(i + 3, parameters.length - 1)].getJavaKind();
+                    JavaKind actual = currentNode.getStackKind();
+                    if (expected.isPrimitive() && actual.isObject()) {
+                        currentNode = append(UnboxNode.create(getMetaAccess(), getConstantReflection(), currentNode, expected));
+                    } else if (expected.isObject() && actual.isPrimitive()) {
+                        currentNode = append(BoxNode.create(currentNode, getMetaAccess().lookupJavaType(actual.toBoxedJavaClass()), actual));
                     }
                     addArgument(isVarargs, arguments, i + 3, currentNode);
                 }
@@ -1634,16 +1598,14 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                     System.arraycopy(oldArguments, 0, arguments, 1, oldArguments.length);
                 }
 
-                Class<?> returnClass = OriginalClassProvider.getJavaClass(bootstrapMethod.getSignature().getReturnType(null));
-
                 InvokeWithExceptionNode bootstrapObject;
                 ValueNode bootstrapObjectNode;
                 /* A bootstrap method can only be either static or a constructor. */
                 if (bootstrapMethod.isConstructor()) {
-                    bootstrapObject = invokeMethodAndAddCustomExceptionHandler(bci, void.class, InvokeKind.Special, arguments, bootstrapMethod);
+                    bootstrapObject = invokeMethodAndAddCustomExceptionHandler(bci, InvokeKind.Special, arguments, bootstrapMethod);
                     bootstrapObjectNode = arguments[0];
                 } else {
-                    bootstrapObject = invokeMethodAndAddCustomExceptionHandler(bci, returnClass, InvokeKind.Static, arguments, bootstrapMethod);
+                    bootstrapObject = invokeMethodAndAddCustomExceptionHandler(bci, InvokeKind.Static, arguments, bootstrapMethod);
                     bootstrapObjectNode = frameState.pop(bootstrapObject.getStackKind());
                 }
                 ValueNode finalBootstrapObjectNode = bootstrapObjectNode;
@@ -1734,9 +1696,9 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
 
             private void addArgument(boolean isVarargs, ValueNode[] arguments, int i, ValueNode currentNode) {
                 if (isVarargs && i >= arguments.length - 1) {
-                    VMError.guarantee(currentNode.getStackKind() == JavaKind.Object, "Must have an Object value to store into an Objet[] array: %s at index %s", currentNode, i);
-                    StoreIndexedNode storeIndexedNode = append(new StoreIndexedNode(arguments[arguments.length - 1], ConstantNode.forInt(i + 1 - arguments.length, getGraph()), null, null,
-                                    JavaKind.Object, currentNode));
+                    NewArrayNode array = (NewArrayNode) arguments[arguments.length - 1];
+                    JavaKind elementKind = array.elementType().getJavaKind();
+                    StoreIndexedNode storeIndexedNode = append(new StoreIndexedNode(array, ConstantNode.forInt(i + 1 - arguments.length, getGraph()), null, null, elementKind, currentNode));
                     storeIndexedNode.setStateAfter(createFrameState(stream.nextBCI(), storeIndexedNode));
                 } else {
                     arguments[i] = currentNode;
@@ -1759,44 +1721,60 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 return invokeMethodAndAdd(bci, void.class, InvokeKind.Static, new ValueNode[]{exception}, bootstrapMethodErrorMethod);
             }
 
-            /**
-             * Perform checks on a bootstrap method invocation. The checks verifying the number of
-             * arguments cannot be performed at run time as they cause build time errors when not
-             * met. The type checks could be replaced by run time class casts.
-             * <p>
-             * HotSpot performs those checks in {@code ConstantBootstraps.makeConstant} and
-             * {@code CallSite.makeSite} by casting the classes and method types. Since the
-             * bootstrap method is converted to a {@link java.lang.invoke.MethodHandle}, incorrect
-             * types in the bootstrap method declaration are detected in
-             * {@link java.lang.invoke.MethodHandle#invoke(Object...)}.
-             */
-            private boolean isBootstrapInvocationInvalid(BootstrapMethodInvocation bootstrap, int parameterLength, List<JavaConstant> staticArgumentsList, boolean isVarargs, ResolvedJavaType type) {
-                ResolvedJavaMethod bootstrapMethod = bootstrap.getMethod();
-                JavaType returnType = bootstrapMethod.getSignature().getReturnType(null);
-                return (isVarargs && parameterLength > (3 + staticArgumentsList.size())) || (!isVarargs && parameterLength != (3 + staticArgumentsList.size())) ||
-                                (returnType instanceof UnresolvedJavaType) ||
-                                !(((ResolvedJavaType) returnType).isAssignableFrom(type) || bootstrapMethod.isConstructor()) ||
-                                !checkBootstrapParameters(bootstrapMethod, bootstrap.getStaticArguments(), true);
+            /** Do not materialize unrelated arguments, such as application classes, in the builder. */
+            protected UnresolvedJavaType unresolvedArgument(List<JavaConstant> arguments) {
+                for (JavaConstant argument : arguments) {
+                    if (argument.getJavaKind().isObject() && !argument.isNull()) {
+                        ResolvedJavaType type = getMetaAccess().lookupJavaType(argument);
+                        if (type.toJavaName().equals(UnresolvedJavaType.class.getName())) {
+                            GuestAccess guest = GuestAccess.get();
+                            JavaConstant original = GuestFoldInvocationPlugin.asGuestConstant(getConstantReflection(), argument);
+                            var getName = guest.lookupMethod(OriginalClassProvider.getOriginalType(type), "getName");
+                            return UnresolvedJavaType.create(guest.asHostString(guest.invoke(getName, original)));
+                        }
+                    }
+                }
+                return null;
             }
 
-            protected boolean checkBootstrapParameters(ResolvedJavaMethod bootstrapMethod, List<JavaConstant> staticArguments, boolean condy) {
-                int parametersLength = bootstrapMethod.getParameters().length;
-                Class<?>[] parameters = signatureToClasses(bootstrapMethod);
-                if (bootstrapMethod.isVarArgs()) {
-                    /*
-                     * The mismatch in the number of arguments causes a WrongMethodTypeException in
-                     * MethodHandle.invoke on the bootstrap method invocation.
-                     */
-                    parameters[parametersLength - 1] = parameters[parametersLength - 1].getComponentType();
+            /**
+             * Check the signature before emitting a direct bootstrap call. At run time the JDK
+             * performs these checks via MethodHandle.invoke. Return null for an invalid signature.
+             * For variable arity the last entry is the component type, including for an empty tail.
+             * A non-null constantType denotes a dynamic constant instead of a call site.
+             */
+            protected ResolvedJavaType[] bootstrapParameters(ResolvedJavaMethod bootstrapMethod, List<JavaConstant> staticArguments, ResolvedJavaType constantType) {
+                var signature = bootstrapMethod.getSignature();
+                boolean condy = constantType != null;
+                if (condy && !bootstrapMethod.isConstructor()) {
+                    JavaType result = signature.getReturnType(bootstrapMethod.getDeclaringClass());
+                    if (!(result instanceof ResolvedJavaType returnType) || !returnType.isAssignableFrom(constantType)) {
+                        return null;
+                    }
                 }
-                if (!bootstrapMethod.isVarArgs() && 3 + staticArguments.size() != parameters.length) {
-                    return false;
+                int count = signature.getParameterCount(false);
+                int argumentCount = 3 + staticArguments.size();
+                boolean varargs = bootstrapMethod.isVarArgs();
+                if (varargs ? count == 0 || count - 1 > argumentCount : count != argumentCount) {
+                    return null;
                 }
-                for (int i = 0; i < parametersLength; ++i) {
+                ResolvedJavaType[] parameters = new ResolvedJavaType[count];
+                for (int i = 0; i < count; i++) {
+                    if (!(signature.getParameterType(i, bootstrapMethod.getDeclaringClass()) instanceof ResolvedJavaType declared)) {
+                        return null;
+                    }
+                    parameters[i] = varargs && i == count - 1 ? declared.getComponentType() : declared;
+                    if (parameters[i] == null) {
+                        return null;
+                    }
+                }
+                for (int i = 0; i < argumentCount; ++i) {
+                    ResolvedJavaType parameter = parameters[Math.min(i, count - 1)];
                     if (i == 0) {
                         /* HotSpot performs this check in ConstantBootstraps#makeConstant. */
-                        if (!(condy ? parameters[i].equals(MethodHandles.Lookup.class) : parameters[i].isAssignableFrom(MethodHandles.Lookup.class))) {
-                            return false;
+                        ResolvedJavaType lookup = getMetaAccess().lookupJavaType(MethodHandles.Lookup.class);
+                        if (!(condy ? parameter.equals(lookup) : parameter.isAssignableFrom(lookup))) {
+                            return null;
                         }
                     } else if (i == 1) {
                         /*
@@ -1805,8 +1783,8 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                          * MethodHandleNatives#linkDynamicConstant. Not having a String here causes
                          * a ClassCastException in MethodHandle.invoke.
                          */
-                        if (!parameters[i].isAssignableFrom(String.class)) {
-                            return false;
+                        if (!parameter.isAssignableFrom(getMetaAccess().lookupJavaType(String.class))) {
+                            return null;
                         }
                     } else if (i == 2) {
                         /*
@@ -1815,23 +1793,18 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                          * Not having a Class/MethodType here causes a ClassCastException in
                          * MethodHandle.invoke.
                          */
-                        if (!parameters[i].isAssignableFrom(condy ? Class.class : MethodType.class)) {
-                            return false;
+                        if (!parameter.isAssignableFrom(getMetaAccess().lookupJavaType(condy ? Class.class : MethodType.class))) {
+                            return null;
                         }
-                    } else {
-                        if (!(bootstrapMethod.isVarArgs() && staticArguments.size() == i - 3) && staticArguments.get(i - 3) instanceof ImageHeapConstant imageHeapConstant) {
-                            Class<?> parameterClass = OriginalClassProvider.getJavaClass(imageHeapConstant.getType());
-                            /*
-                             * Having incompatible types here causes a ClassCastException in
-                             * MethodHandle.invoke on the bootstrap method invocation.
-                             */
-                            if (!(parameters[i].isAssignableFrom(parameterClass) || toUnboxedClass(parameters[i]).isAssignableFrom(toUnboxedClass(parameterClass)))) {
-                                return false;
-                            }
+                    } else if (staticArguments.get(i - 3) instanceof ImageHeapConstant constant) {
+                        ResolvedJavaType actual = constant.getType();
+                        // JVMCI represents a primitive static argument by its boxed constant.
+                        if (!parameter.isAssignableFrom(actual) && !(parameter.isPrimitive() && getMetaAccess().lookupJavaType(parameter.getJavaKind().toBoxedJavaClass()).equals(actual))) {
+                            return null;
                         }
                     }
                 }
-                return true;
+                return parameters;
             }
 
             protected void handleBootstrapException(Throwable ex, String elementKind) {
@@ -1840,11 +1813,6 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 } else {
                     replaceWithThrowingAtRuntime(SharedBytecodeParser.this, ex);
                 }
-            }
-
-            protected ConstantNode createConstant(JavaConstant constant) {
-                JavaConstant primitiveConstant = getConstantReflection().unboxPrimitive(constant);
-                return ConstantNode.forConstant(primitiveConstant == null ? constant : primitiveConstant, getMetaAccess(), getGraph());
             }
 
             protected Invoke invokeMethodAndAppend(int bci, Class<?> clazz, Class<?> returnClass, String name, InvokeKind invokeKind, ValueNode[] arguments, Class<?>... classes) {
@@ -1867,8 +1835,9 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 return invoke;
             }
 
-            protected InvokeWithExceptionNode invokeMethodAndAddCustomExceptionHandler(int bci, Class<?> returnClass, InvokeKind invokeKind, ValueNode[] arguments, ResolvedJavaMethod invokedMethod) {
-                CallTargetNode callTarget = graph.add(createMethodCallTarget(invokeKind, invokedMethod, arguments, returnClass, null));
+            protected InvokeWithExceptionNode invokeMethodAndAddCustomExceptionHandler(int bci, InvokeKind invokeKind, ValueNode[] arguments, ResolvedJavaMethod invokedMethod) {
+                JavaType returnType = invokedMethod.getSignature().getReturnType(invokedMethod.getDeclaringClass());
+                CallTargetNode callTarget = graph.add(createMethodCallTarget(invokeKind, invokedMethod, arguments, returnType, null));
                 ExceptionObjectNode exceptionObject = graph.add(new ExceptionObjectNode(getMetaAccess()));
                 FrameStateBuilder dispatchState = frameState.copy();
                 dispatchState.clearStack();

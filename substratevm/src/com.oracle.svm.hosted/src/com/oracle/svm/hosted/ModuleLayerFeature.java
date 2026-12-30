@@ -39,10 +39,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.net.MalformedURLException;
 import java.net.URI;
-import java.net.URISyntaxException;
-import java.net.URL;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -60,7 +57,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -79,10 +75,12 @@ import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.LayeredModuleSingleton;
 import com.oracle.svm.core.jdk.Resources;
-import com.oracle.svm.core.jdk.RuntimeClassLoaderValueSupport;
 import com.oracle.svm.core.jdk.RuntimeModuleSupport;
 import com.oracle.svm.core.util.HostedSubstrateUtil;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.guest.staging.core.jdk.ResetModuleReferenceLocation;
+import com.oracle.svm.guest.staging.core.jdk.RuntimeBootLayer;
+import com.oracle.svm.guest.staging.core.jdk.RuntimeClassLoaderValueSupport;
 import com.oracle.svm.guest.staging.option.RuntimeBootModuleLayerOptions;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
@@ -100,19 +98,23 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ModuleSupport;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestType;
 import com.oracle.svm.util.HostedModuleSupport;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.internal.loader.BuiltinClassLoader;
 import jdk.internal.loader.ClassLoaderValue;
 import jdk.internal.loader.ClassLoaders;
-import jdk.internal.misc.VM;
 import jdk.internal.module.DefaultRoots;
 import jdk.internal.module.ModuleBootstrap;
 import jdk.internal.module.ModuleLoaderMap;
 import jdk.internal.module.ModuleReferenceImpl;
 import jdk.internal.module.ServicesCatalog;
 import jdk.internal.module.SystemModuleFinders;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * This feature:
@@ -157,6 +159,7 @@ import jdk.internal.module.SystemModuleFinders;
 public class ModuleLayerFeature implements InternalFeature {
     private ModuleLayerFeatureUtils moduleLayerFeatureUtils;
     private ModuleLayer bootLayer;
+    private IsolatedModuleLayer isolated;
 
     private final ScanReason scanReason = new OtherReason("Manual rescan triggered from " + ModuleLayerFeature.class);
 
@@ -170,7 +173,45 @@ public class ModuleLayerFeature implements InternalFeature {
          * Register an object replacer that will ensure all references to hosted module instances
          * are replaced with the appropriate runtime module instance.
          */
-        access.registerObjectReplacer(source -> replaceHostedModules(source, accessImpl));
+        if (GuestAccess.get().isFullyIsolated()) {
+            isolated = new IsolatedModuleLayer(accessImpl.imageClassLoader, moduleLayerFeatureUtils.everyoneModule, moduleLayerFeatureUtils.allUnnamedModule, scanReason);
+            registerGuestClassModules(accessImpl);
+            accessImpl.imageClassLoader.setResourceModuleLookup(moduleLayerFeatureUtils::moduleForGuestType, moduleLayerFeatureUtils::findImageModule, isolated::module);
+        } else {
+            accessImpl.registerTypedObjectReplacer(source -> replaceHostedModules(source, accessImpl), Module.class, Class.class, DynamicHub.class);
+        }
+    }
+
+    /**
+     * A class or hub can be the only reference to its module. Observe it in the guest while the
+     * runtime module registry still uses builder-side loaders and descriptors. The class or hub
+     * itself must be preserved, even when the module field is unreachable.
+     */
+    private void registerGuestClassModules(FeatureImpl.DuringSetupAccessImpl access) {
+        GuestAccess guest = GuestAccess.get();
+        var classType = guest.elements.java_lang_Class;
+        var hubType = guest.lookupType(DynamicHub.class);
+        var classGetModule = guest.lookupMethod(classType, "getModule");
+        var hubGetModule = guest.lookupMethod(hubType, "getModule");
+        var hostVM = access.getHostVM();
+        Map<JavaConstant, JavaConstant> registered = new ConcurrentHashMap<>();
+        var moduleType = guest.lookupType(Module.class);
+        access.registerJVMCIObjectReplacer(source -> {
+            if (!hostVM.isRelocatedPointer(source)) {
+                boolean isModule = moduleType.isInstance(source);
+                var getModule = classType.isInstance(source) ? classGetModule : hubType.isInstance(source) ? hubGetModule : null;
+                if (isModule || getModule != null) {
+                    JavaConstant original = isModule ? source : guest.invoke(getModule, source);
+                    if (!original.isNull() && !isolated.isRuntimeModule(original)) {
+                        JavaConstant replacement = registered.computeIfAbsent(original, module -> moduleLayerFeatureUtils.registerGuestModule(module, access));
+                        if (isModule) {
+                            return replacement;
+                        }
+                    }
+                }
+            }
+            return source;
+        });
     }
 
     private Object replaceHostedModules(Object source, AnalysisAccessBase access) {
@@ -212,20 +253,30 @@ public class ModuleLayerFeature implements InternalFeature {
             access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleExportedPackagesField, new LayerPackagesTransformer(PackageType.EXPORTED, futureType));
         }
 
-        ModuleLayer runtimeBootLayerPrototype = scanRuntimeBootLayerPrototype(access);
-        scanRuntimeClassLoaderValueMapPrototype(access, runtimeBootLayerPrototype);
+        GuestAccess guest = GuestAccess.get();
+        ModuleLayer prototype = scanRuntimeBootLayerPrototype(access);
+        if (isolated == null) {
+            scanRuntimeClassLoaderValueMapPrototype(access, prototype);
+            access.registerFieldValueTransformer(moduleLayerFeatureUtils.builtinClassLoaderPackageToModuleField, (receiver, originalValue) -> moduleLayerFeatureUtils.runtimePackageToModule);
+        } else {
+            access.imageClassLoader.classLoaderSupport.resolveImageGrants(prototype::findModule);
+            JavaConstant runtimeLayer = isolated.materialize(prototype, access, shouldCompactModuleMetadata());
+            var bootLayerField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(RuntimeBootLayer.class), "bootLayer");
+            access.registerJVMCIReachabilityHandler(_ -> access.rescanConstant(runtimeLayer, scanReason), bootLayerField);
+            JavaConstant prototypeMap = GuestClassLoaderValueSupport.createPrototype(runtimeLayer);
+            var clvField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ClassLoader.class), "classLoaderValueMap");
+            access.registerJVMCIReachabilityHandler(_ -> access.rescanConstant(prototypeMap, scanReason), clvField);
+            access.registerFieldValueTransformer(guest.lookupField(moduleLayerFeatureUtils.builtinClassLoaderPackageToModuleField), (receiver, originalValue) -> isolated.packageToModule());
+            access.registerFieldValueTransformer(guest.lookupField(moduleLayerFeatureUtils.builtinClassLoaderNameToModuleField), isolated::loaderModules);
+        }
 
-        FieldValueTransformer moduleReferenceLocationTransformer = new ModuleLayerFeatureUtils.ResetModuleReferenceLocation(
-                        access.imageClassLoader.classLoaderSupport.modulepathModuleFinder.findAll());
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.builtinClassLoaderPackageToModuleField, (receiver, originalValue) -> moduleLayerFeatureUtils.runtimePackageToModule);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleReferenceLocationField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleReferenceImplLocationField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.jarModuleReaderJfField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.jarModuleReaderUriField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleReference1ValFileStringField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleReference1ValUriField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.loadedModuleClassCodeSourceURLField, moduleReferenceLocationTransformer);
-        access.registerFieldValueTransformer(moduleLayerFeatureUtils.loadedModuleClassURIField, moduleReferenceLocationTransformer);
+        ModuleFinder finder = isolated == null ? access.imageClassLoader.classLoaderSupport.modulepathModuleFinder : access.imageClassLoader.guestModules;
+        JavaConstant transformer = ModuleLayerFeatureUtils.createModuleReferenceLocationTransformer(finder.findAll());
+        for (Field field : List.of(moduleLayerFeatureUtils.moduleReferenceLocationField, moduleLayerFeatureUtils.moduleReferenceImplLocationField,
+                        moduleLayerFeatureUtils.jarModuleReaderJfField, moduleLayerFeatureUtils.jarModuleReaderUriField, moduleLayerFeatureUtils.moduleReference1ValFileStringField,
+                        moduleLayerFeatureUtils.moduleReference1ValUriField, moduleLayerFeatureUtils.loadedModuleClassCodeSourceURLField, moduleLayerFeatureUtils.loadedModuleClassURIField)) {
+            access.registerFieldValueTransformer(guest.lookupField(field), transformer);
+        }
     }
 
     /**
@@ -316,10 +367,18 @@ public class ModuleLayerFeature implements InternalFeature {
     private ModuleLayer scanRuntimeBootLayerPrototype(BeforeAnalysisAccessImpl accessImpl) {
         Set<String> baseModules = ModuleLayer.boot().modules().stream().map(Module::getName).collect(Collectors.toSet());
         Function<String, ClassLoader> clf = moduleLayerFeatureUtils::getClassLoaderForBootLayerModule;
+        if (isolated != null) {
+            ModuleFinder guestModules = accessImpl.imageClassLoader.guestModules;
+            baseModules.retainAll(ModuleFinder.ofSystem().findAll().stream().map(m -> m.descriptor().name()).collect(Collectors.toSet()));
+            guestModules.findAll().forEach(m -> baseModules.add(m.descriptor().name()));
+            clf = name -> moduleLayerFeatureUtils.getClassLoaderForModuleInModuleLayer(ModuleLayer.boot(), name);
+        }
         ModuleLayer runtimeBootLayer = synthesizeRuntimeModuleLayer(new ArrayList<>(List.of(ModuleLayer.empty())), accessImpl, accessImpl.imageClassLoader, baseModules, EconomicSet.emptySet(), clf,
                         null);
         /* Only scan the value if module support is enabled and bootLayer field is reachable. */
-        accessImpl.registerReachabilityHandler((a) -> accessImpl.rescanObject(runtimeBootLayer, scanReason), ReflectionUtil.lookupField(RuntimeModuleSupport.class, "bootLayer"));
+        if (isolated == null) {
+            accessImpl.registerReachabilityHandler((a) -> accessImpl.rescanObject(runtimeBootLayer, scanReason), ReflectionUtil.lookupField(RuntimeBootLayer.class, "bootLayer"));
+        }
         return runtimeBootLayer;
     }
 
@@ -342,7 +401,7 @@ public class ModuleLayerFeature implements InternalFeature {
         Set<Module> runtimeImageModules = accessImpl.getUniverse().getTypes()
                         .stream()
                         .filter(t1 -> !t1.isInSharedLayer() && typeIsReachable(t1))
-                        .map(t -> OriginalClassProvider.getJavaClass(t).getModule())
+                        .map(t -> isolated == null ? OriginalClassProvider.getJavaClass(t).getModule() : moduleLayerFeatureUtils.moduleForGuestType(t))
                         .collect(Collectors.toSet());
 
         Set<Module> runtimeImageNamedModules = runtimeImageModules.stream().filter(Module::isNamed).collect(Collectors.toSet()); // noEconomicSet(streaming)
@@ -357,11 +416,11 @@ public class ModuleLayerFeature implements InternalFeature {
         extraModules.addAll(accessImpl.imageClassLoader.classLoaderSupport.imageModulePathRequiredSystemModules);
         extraModules.addAll(Resources.getIncludedResourcesModules());
         extraModules.stream().filter(Predicate.not(HostedModuleSupport.nonExplicitModules::contains)).forEach(moduleName -> {
-            Optional<?> module = accessImpl.imageClassLoader.findModule(moduleName);
+            Optional<Module> module = moduleLayerFeatureUtils.findImageModule(moduleName);
             if (module.isEmpty()) {
                 throw VMError.shouldNotReachHere("Explicitly required module " + moduleName + " is not available");
             }
-            runtimeImageNamedModules.add((Module) module.get());
+            runtimeImageNamedModules.add(module.get());
         });
 
         /*
@@ -388,7 +447,10 @@ public class ModuleLayerFeature implements InternalFeature {
                         .sorted(Comparator.comparingInt(ModuleLayerFeatureUtils::distanceFromBootModuleLayer))
                         .collect(Collectors.toList());
 
-        if (reachableModuleLayers.isEmpty() && ImageLayerBuildingSupport.buildingExtensionLayer()) {
+        if (isolated != null) {
+            /* Espresso resolves the application module path into its boot layer. */
+            reachableModuleLayers = List.of(ModuleLayer.boot());
+        } else if (reachableModuleLayers.isEmpty() && ImageLayerBuildingSupport.buildingExtensionLayer()) {
             /*
              * An extension layer can be small enough to have no reachable types from named modules.
              * We still need to synthesize the runtime boot layer, so use the hosted boot layer as
@@ -415,7 +477,9 @@ public class ModuleLayerFeature implements InternalFeature {
             RuntimeModuleSupport.singleton().setBootLayer(runtimeBootLayer);
         }
         bootLayer = runtimeBootLayer;
-        RuntimeClassLoaderValueSupport.instance().update(runtimeModuleLayers);
+        if (isolated == null) {
+            RuntimeClassLoaderValueSupport.instance().update(runtimeModuleLayers);
+        }
 
         if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             /*
@@ -434,6 +498,10 @@ public class ModuleLayerFeature implements InternalFeature {
          */
         replicateVisibilityModifications(runtimeBootLayer, accessImpl, accessImpl.imageClassLoader, runtimeImageNamedModules, runtimeImageUnnamedModules);
         replicateNativeAccess(accessImpl, runtimeImageNamedModules);
+        if (isolated != null) {
+            VMError.guarantee(runtimeModuleLayers.size() == 1, "Unexpected guest layer hierarchy");
+            isolated.publish(isolated.materialize(runtimeBootLayer, accessImpl, shouldCompactModuleMetadata()));
+        }
     }
 
     @Override
@@ -490,7 +558,7 @@ public class ModuleLayerFeature implements InternalFeature {
         /*
          * We need to include module roots required for Native Image to work at runtime.
          */
-        ModuleFinder builderModuleFinder = NativeImageClassLoaderSupport.finderFor("jdk.module.path");
+        ModuleFinder builderModuleFinder = isolated == null ? NativeImageClassLoaderSupport.finderFor("jdk.module.path") : null;
         if (builderModuleFinder != null) {
             systemModuleFinder = ModuleFinder.compose(systemModuleFinder, builderModuleFinder);
         }
@@ -603,6 +671,9 @@ public class ModuleLayerFeature implements InternalFeature {
                             .stream()
                             .map(Module::getName)
                             .collect(Collectors.toSet());
+            if (isolated != null) {
+                accessImpl.imageClassLoader.guestModules.findAll().forEach(ref -> moduleNames.add(ref.descriptor().name()));
+            }
             moduleNames.retainAll(allReachableAndRequiredModuleNames);
             if (isBootModuleLayer) {
                 moduleNames.addAll(rootModuleNames);
@@ -636,7 +707,7 @@ public class ModuleLayerFeature implements InternalFeature {
          * {@link NativeImageClassLoaderSupport}.
          */
         NativeImageClassLoaderSupport classLoaderSupport = cl.classLoaderSupport;
-        ModuleFinder beforeFinder = classLoaderSupport.modulepathModuleFinder;
+        ModuleFinder beforeFinder = isolated == null ? classLoaderSupport.modulepathModuleFinder : cl.guestModules;
         ModuleFinder afterFinder = classLoaderSupport.upgradeAndSystemModuleFinder;
         Configuration runtimeModuleLayerConfiguration;
         if (cfOverride == null) {
@@ -656,10 +727,20 @@ public class ModuleLayerFeature implements InternalFeature {
             }
             ServicesCatalog servicesCatalog = synthesizeRuntimeModuleLayerServicesCatalog(nameToModule);
             patchRuntimeModuleLayer(accessImpl, runtimeModuleLayer, nameToModule, parentLayers, servicesCatalog);
-            accessImpl.rescanField(runtimeModuleLayer, moduleLayerFeatureUtils.moduleLayerModulesField, scanReason);
+            rescanRuntimeField(accessImpl, runtimeModuleLayer, moduleLayerFeatureUtils.moduleLayerModulesField);
             return runtimeModuleLayer;
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException ex) {
             throw VMError.shouldNotReachHere("Failed to synthesize the runtime module layer: " + runtimeModuleLayer, ex);
+        }
+    }
+
+    /**
+     * Only the shared VM scans these builder objects. An isolated build publishes the complete
+     * guest graph in IsolatedModuleLayer.materialize after each round of module synthesis.
+     */
+    private void rescanRuntimeField(AnalysisAccessBase access, Object receiver, Field field) {
+        if (isolated == null) {
+            access.rescanField(receiver, field, scanReason);
         }
     }
 
@@ -677,7 +758,8 @@ public class ModuleLayerFeature implements InternalFeature {
 
     private void replicateVisibilityModifications(ModuleLayer runtimeBootLayer, AfterAnalysisAccessImpl accessImpl, ImageClassLoader cl, Set<Module> analysisReachableNamedModules,
                     Set<Module> analysisReachableUnnamedModules) {
-        List<Module> applicationModules = findApplicationModules(runtimeBootLayer, cl.applicationModulePath());
+        List<Module> applicationModules = isolated == null ? findApplicationModules(runtimeBootLayer, cl.applicationModulePath())
+                        : runtimeBootLayer.modules().stream().filter(m -> cl.guestModules.find(m.getName()).isPresent()).toList();
         Set<String> applicationModuleNames = applicationModules.stream().map(Module::getName).collect(Collectors.toUnmodifiableSet());
         ImageSingletons.add(ApplicationModules.class, new ApplicationModuleImpl(applicationModuleNames));
 
@@ -703,6 +785,11 @@ public class ModuleLayerFeature implements InternalFeature {
                     replicateVisibilityModification(accessImpl, hostedFrom, e2.getKey(), runtimeFrom, e2.getValue(), builderExports, builderOpens);
                 }
             }
+            if (isolated != null) {
+                // The prototype and final layers reuse runtime Module instances. Only retain
+                // grants for members of the final layer, including non-reachable required modules.
+                runtimeBootLayer.modules().forEach(m -> namedModulePairs.put(m, m));
+            }
             // The runtime configuration supplies declared readability. Replay explicit image reads.
             applyImageReadGrants(accessImpl, namedModulePairs, cl.classLoaderSupport.getImageReads());
             // The same grant can appear in both the builder JVM and Native Image options.
@@ -720,30 +807,16 @@ public class ModuleLayerFeature implements InternalFeature {
     }
 
     private Map<ModulePair, Set<String>> getBuilderPackageGrants(String propertyPrefix) {
-        // ModuleBootstrap consumes these properties. The JVM keeps the startup values here.
         Map<ModulePair, Set<String>> grants = new HashMap<>();
-        ModuleLayer builderLayer = ModuleLayer.boot();
-        for (int index = 0;; index++) {
-            String value = VM.getSavedProperty(propertyPrefix + index);
-            if (value == null) {
-                return grants;
-            }
-            int slash = value.indexOf('/');
-            int equals = value.indexOf('=');
-            Module source = builderLayer.findModule(value.substring(0, slash)).orElse(null);
-            if (source == null) {
-                continue;
-            }
-            String packageName = value.substring(slash + 1, equals);
-            for (String targetName : value.substring(equals + 1).split(",")) {
-                Module target = NativeImageClassLoaderSupport.ALL_UNNAMED.equals(targetName)
-                                ? moduleLayerFeatureUtils.allUnnamedModule
-                                : builderLayer.findModule(targetName).orElse(null);
-                if (target != null) {
-                    grants.computeIfAbsent(new ModulePair(source, target), _ -> new HashSet<>()).add(packageName);
-                }
+        for (var grant : NativeImageClassLoaderSupport.builderPackageGrants(propertyPrefix)) {
+            Module target = NativeImageClassLoaderSupport.ALL_UNNAMED.equals(grant.targetName())
+                            ? moduleLayerFeatureUtils.allUnnamedModule
+                            : ModuleLayer.boot().findModule(grant.targetName()).orElse(null);
+            if (target != null) {
+                grants.computeIfAbsent(new ModulePair(grant.source(), target), _ -> new HashSet<>()).add(grant.packageName());
             }
         }
+        return grants;
     }
 
     private void applyImageReadGrants(AfterAnalysisAccessImpl accessImpl, Map<Module, Module> namedModules, List<AddExportsAndOpensAndReadsFormatValue> grants)
@@ -772,14 +845,13 @@ public class ModuleLayerFeature implements InternalFeature {
             if (source == null || !source.getPackages().contains(grant.packageName())) {
                 continue;
             }
-            if (grant.targetModules().isEmpty()) {
+            if (grant.allUnnamed()) {
                 applyImagePackageGrant(accessImpl, source, grant.packageName(), moduleLayerFeatureUtils.allUnnamedModule, opens);
-            } else {
-                for (Module hostedTarget : grant.targetModules()) {
-                    Module target = namedModules.get(hostedTarget);
-                    if (target != null && target != source) {
-                        applyImagePackageGrant(accessImpl, source, grant.packageName(), target, opens);
-                    }
+            }
+            for (Module hostedTarget : grant.targetModules()) {
+                Module target = namedModules.get(hostedTarget);
+                if (target != null && target != source) {
+                    applyImagePackageGrant(accessImpl, source, grant.packageName(), target, opens);
                 }
             }
         }
@@ -1103,12 +1175,36 @@ public class ModuleLayerFeature implements InternalFeature {
         }
 
         public ModuleFinder getAppModuleFinder() {
+            if (isolated != null) {
+                return imageClassLoader.guestModules;
+            }
             List<Path> appModulePath = imageClassLoader.applicationModulePath();
             if (appModulePath.isEmpty()) {
                 return null;
             } else {
                 return ModuleFinder.of(appModulePath.toArray(new Path[0]));
             }
+        }
+
+        /** Guest-only application modules have a builder descriptor but no live builder module. */
+        private Optional<Module> findImageModule(String name) {
+            if (isolated != null && imageClassLoader.guestModules.find(name).isPresent()) {
+                ClassLoader loader = getClassLoaderForModuleInModuleLayer(ModuleLayer.boot(), name);
+                return Optional.ofNullable(getRuntimeModuleForHostedModule(loader, name, true));
+            }
+            return imageClassLoader.findModule(name);
+        }
+
+        private Module moduleForGuestType(ResolvedJavaType type) {
+            var module = JVMCIReflectionUtil.getModule(type);
+            if (module.isNamed()) {
+                Optional<Module> imageModule = findImageModule(module.getName());
+                if (imageModule.isPresent()) {
+                    return imageModule.get();
+                }
+            }
+            // Unnamed modules and dynamic proxy modules are identified by their defining loader.
+            return getRuntimeModuleForHostedModule(imageClassLoader.hostedLoader(JVMCIReflectionUtil.getClassLoader(OriginalClassProvider.getOriginalType(type))), module.getName(), false);
         }
 
         public Module getRuntimeModuleForHostedModule(Module hostedModule, boolean optional) {
@@ -1136,6 +1232,38 @@ public class ModuleLayerFeature implements InternalFeature {
             } else {
                 return runtimeModule;
             }
+        }
+
+        /**
+         * Map guest loaders by identity. An application module may belong to a guest-only loader
+         * or come from a module path that the builder does not load into its own module layer.
+         */
+        private JavaConstant registerGuestModule(JavaConstant module, AnalysisAccessBase access) {
+            GuestAccess guest = GuestAccess.get();
+            var moduleType = guest.lookupType(Module.class);
+            String name = guest.asHostString(JVMCIReflectionUtil.readInstanceField(module, moduleType, "name"));
+            JavaConstant loader = JVMCIReflectionUtil.readInstanceField(module, moduleType, "loader");
+            ClassLoader hostedLoader = imageClassLoader.hostedLoader(loader);
+            JavaConstant guestDescriptor = JVMCIReflectionUtil.readInstanceField(module, moduleType, "descriptor");
+            ModuleDescriptor descriptor = null;
+            if (name != null) {
+                descriptor = imageClassLoader.guestModules.find(name).map(ModuleReference::descriptor)
+                                .or(() -> imageClassLoader.findModule(name).map(Module::getDescriptor))
+                                // A system module resolved by the guest need not occur in the builder's boot layer.
+                                .or(() -> imageClassLoader.classLoaderSupport.upgradeAndSystemModuleFinder.find(name).map(ModuleReference::descriptor))
+                                .orElseGet(() -> {
+                                    if (ProxyRenamingSubstitutionProcessor.isDynamicModuleName(name)) {
+                                        return isolated.proxyDescriptor(name, guestDescriptor);
+                                    }
+                                    throw VMError.shouldNotReachHere("No descriptor for guest module %s", name);
+                                });
+            }
+            boolean enableNativeAccess = JVMCIReflectionUtil.readInstanceField(module, moduleType, "enableNativeAccess").asBoolean() || isNativeAccessEnabledForRuntimeBootLayerModule(name);
+            Module runtimeModule = getOrCreateRuntimeModuleForHostedModule(hostedLoader, name, descriptor, access, enableNativeAccess);
+            if (enableNativeAccess && !allowsNativeAccess(runtimeModule)) {
+                enableNativeAccess(access, runtimeModule);
+            }
+            return isolated.runtimeModule(runtimeModule, guestDescriptor);
         }
 
         public Module getOrCreateRuntimeModuleForHostedModule(Module hostedModule, AnalysisAccessBase access) {
@@ -1169,6 +1297,9 @@ public class ModuleLayerFeature implements InternalFeature {
                     }
                 } catch (InstantiationException | IllegalAccessException | InvocationTargetException ex) {
                     throw VMError.shouldNotReachHere("Failed to reflectively construct a runtime Module object.", ex);
+                }
+                if (isolated != null) {
+                    isolated.registerModule(runtimeModule, loader, hostedModuleName);
                 }
                 runtimeModules.putIfAbsent(loader, new HashMap<>());
                 runtimeModules.get(loader).put(hostedModuleName, runtimeModule);
@@ -1209,7 +1340,7 @@ public class ModuleLayerFeature implements InternalFeature {
                 Module m = getOrCreateRuntimeModuleForHostedModule(loader, name, descriptor, access, nativeAccess);
                 if (!descriptor.equals(m.getDescriptor())) {
                     moduleDescriptorField.set(m, descriptor);
-                    access.rescanField(m, moduleDescriptorField, scanReason);
+                    rescanRuntimeField(access, m, moduleDescriptorField);
                 }
                 patchModuleLayerField(access, m, runtimeModuleLayer);
                 nameToModule.put(name, m);
@@ -1224,11 +1355,13 @@ public class ModuleLayerFeature implements InternalFeature {
                 }
             }
 
-            for (Map.Entry<BuiltinClassLoader, Map<String, ModuleReference>> entry : builtinLoaderNameToModule.entrySet()) {
-                patchBuiltinClassLoaderNameToModuleField(access, entry.getKey(), entry.getValue());
-            }
-            if (patchPackageToModule) {
-                patchBuiltinClassLoaderPackageToModuleField(access, builtinLoaderPackageToModule);
+            if (isolated == null) {
+                for (Map.Entry<BuiltinClassLoader, Map<String, ModuleReference>> entry : builtinLoaderNameToModule.entrySet()) {
+                    patchBuiltinClassLoaderNameToModuleField(access, entry.getKey(), entry.getValue());
+                }
+                if (patchPackageToModule) {
+                    patchBuiltinClassLoaderPackageToModuleField(access, builtinLoaderPackageToModule);
+                }
             }
 
             /*
@@ -1254,7 +1387,7 @@ public class ModuleLayerFeature implements InternalFeature {
                     reads.add(allUnnamedModule);
                 }
                 moduleReadsField.set(m, reads);
-                access.rescanField(m, moduleReadsField, scanReason);
+                rescanRuntimeField(access, m, moduleReadsField);
 
                 if (!descriptor.isOpen() && !descriptor.isAutomatic()) {
                     if (descriptor.opens().isEmpty()) {
@@ -1341,7 +1474,9 @@ public class ModuleLayerFeature implements InternalFeature {
                         rescan(access, exportedPackages, m, moduleExportedPackagesField);
                     }
                 }
-                access.rescanObject(m, scanReason);
+                if (isolated == null) {
+                    access.rescanObject(m, scanReason);
+                }
             }
 
             return nameToModule;
@@ -1379,7 +1514,7 @@ public class ModuleLayerFeature implements InternalFeature {
             if (ImageLayerBuildingSupport.buildingImageLayer()) {
                 access.rescanObject(packages, scanReason);
             } else {
-                access.rescanField(m, modulePackagesField, scanReason);
+                rescanRuntimeField(access, m, modulePackagesField);
             }
         }
 
@@ -1409,7 +1544,7 @@ public class ModuleLayerFeature implements InternalFeature {
             Set<Module> reads = oldReads == null ? new HashSet<>(1) : new HashSet<>(oldReads); // noEconomicSet(streaming)
             reads.add(other == null ? allUnnamedModule : other);
             moduleReadsField.set(module, reads);
-            accessImpl.rescanField(module, moduleReadsField, scanReason);
+            rescanRuntimeField(accessImpl, module, moduleReadsField);
         }
 
         @SuppressWarnings("unchecked")
@@ -1466,7 +1601,7 @@ public class ModuleLayerFeature implements InternalFeature {
             if (ImageLayerBuildingSupport.buildingImageLayer()) {
                 accessImpl.rescanObject(encodedFieldValue, scanReason);
             } else {
-                accessImpl.rescanField(module, field, scanReason);
+                rescanRuntimeField(accessImpl, module, field);
             }
         }
 
@@ -1523,7 +1658,7 @@ public class ModuleLayerFeature implements InternalFeature {
 
         void patchModuleLayerField(AnalysisAccessBase accessImpl, Module module, ModuleLayer runtimeBootLayer) throws IllegalAccessException {
             moduleLayerField.set(module, runtimeBootLayer);
-            accessImpl.rescanField(module, moduleLayerField, scanReason);
+            rescanRuntimeField(accessImpl, module, moduleLayerField);
         }
 
         void patchModuleLoaderField(Module module, ClassLoader loader) throws IllegalAccessException {
@@ -1537,17 +1672,17 @@ public class ModuleLayerFeature implements InternalFeature {
         void patchModuleLayerNameToModuleField(AnalysisAccessBase accessImpl, ModuleLayer moduleLayer, Map<String, Module> nameToModule) throws IllegalAccessException {
             Map<String, Module> runtimeNameToModule = shouldCompactModuleMetadata() ? Map.copyOf(nameToModule) : nameToModule;
             moduleLayerNameToModuleField.set(moduleLayer, runtimeNameToModule);
-            accessImpl.rescanField(moduleLayer, moduleLayerNameToModuleField, scanReason);
+            rescanRuntimeField(accessImpl, moduleLayer, moduleLayerNameToModuleField);
         }
 
         void patchModuleLayerParentsField(AnalysisAccessBase accessImpl, ModuleLayer moduleLayer, List<ModuleLayer> parents) throws IllegalAccessException {
             moduleLayerParentsField.set(moduleLayer, parents);
-            accessImpl.rescanField(moduleLayer, moduleLayerParentsField, scanReason);
+            rescanRuntimeField(accessImpl, moduleLayer, moduleLayerParentsField);
         }
 
         void patchModuleLayerServicesCatalogField(AnalysisAccessBase accessImpl, ModuleLayer moduleLayer, ServicesCatalog servicesCatalog) throws IllegalAccessException {
             moduleLayerServicesCatalogField.set(moduleLayer, servicesCatalog);
-            accessImpl.rescanField(moduleLayer, moduleLayerServicesCatalogField, scanReason);
+            rescanRuntimeField(accessImpl, moduleLayer, moduleLayerServicesCatalogField);
         }
 
         @SuppressWarnings("unchecked")
@@ -1566,7 +1701,7 @@ public class ModuleLayerFeature implements InternalFeature {
                      */
                     accessImpl.rescanObject(builtinLoaderNameToModule, scanReason);
                 } else {
-                    accessImpl.rescanField(loader, builtinClassLoaderNameToModuleField, scanReason);
+                    rescanRuntimeField(accessImpl, loader, builtinClassLoaderNameToModuleField);
                 }
             }
         }
@@ -1684,151 +1819,30 @@ public class ModuleLayerFeature implements InternalFeature {
             assert moduleEnableNativeAccessField != null : "Only available on JDK19+";
             try {
                 moduleEnableNativeAccessField.set(module, true);
-                access.rescanField(module, moduleEnableNativeAccessField, scanReason);
+                rescanRuntimeField(access, module, moduleEnableNativeAccessField);
             } catch (IllegalAccessException e) {
                 throw VMError.shouldNotReachHere("Failed to reflectively set Module.enableNativeAccess.", e);
             }
         }
 
-        /// Redact file-backed module reference locations so hosted directories do not leak into the
-        /// image heap. Module references can capture hosted paths such as
-        /// `file:///home/user/dir/foo.jar` while non-file locations, including JRT locations, are
-        /// preserved.
-        ///
-        /// Examples of redactions performed here:
-        ///
-        /// - [String]: `/home/user/dir/foo.jar` becomes `/REDACTED/foo.module` when the module name
-        /// is known, or `/REDACTED` otherwise.
-        /// - [URI]: `file:///home/user/dir/foo.jar` becomes `file:///REDACTED/foo.module` when the
-        /// module name is known, or `file:///REDACTED` otherwise.
-        /// - [URL]: `file:/home/user/dir/foo.jar` becomes `file:/REDACTED/foo.module` when the
-        /// module name is known, or `file:/REDACTED` otherwise.
-        /// - [JarFile]: the field is cleared to `null` because a [JarFile] object cannot be safely
-        /// redacted while preserving its type.
-        ///
-        /// See [com.oracle.svm.hosted.image.DisallowedImageHeapObjectFeature] for more details on
-        /// what substrings are detected during the image build.
-        static final class ResetModuleReferenceLocation implements FieldValueTransformer {
-
-            final URI redactedFileURI;
-            final Map<URI, String> moduleNameByLocation;
-            final Map<String, String> moduleNameByPath;
-
-            private ResetModuleReferenceLocation(Collection<ModuleReference> moduleReferences) {
-                moduleNameByLocation = new HashMap<>();
-                moduleNameByPath = new HashMap<>();
-                for (ModuleReference moduleReference : moduleReferences) {
-                    moduleReference.location().ifPresent(location -> {
-                        if ("file".equalsIgnoreCase(location.getScheme())) {
-                            String moduleName = moduleReference.descriptor().name();
-                            moduleNameByLocation.put(location, moduleName);
-                            moduleNameByPath.put(Path.of(location).toString(), moduleName);
-                        }
-                    });
-                }
-                redactedFileURI = URI.create("file:///REDACTED");
-            }
-
-            @Override
-            public Object transform(Object receiver, Object originalValue) {
-                if (originalValue == null) {
-                    return originalValue;
-                }
-                if (originalValue instanceof String path) {
-                    return getRedactedFileURI(findModuleName(receiver, path, null)).getPath();
-                }
-                FileLocationKind locationKind = FileLocationKind.of(originalValue);
-                if (locationKind != null) {
-                    URI originalURI = asFileURI(locationKind, originalValue);
-                    if (originalURI == null) {
-                        return originalValue;
-                    }
-                    return locationKind.redact(getRedactedFileURI(findModuleName(receiver, null, originalURI)), originalValue);
-                }
-                if (originalValue instanceof JarFile) {
-                    /*
-                     * A JarFile is a ZipFile and is normally rejected by the image-heap
-                     * disallowed-object check because it wraps native state and file descriptors.
-                     * This transformer is registered for specific JDK module-layer fields, and the
-                     * only JarFile value it handles is
-                     * jdk.internal.module.ModuleReferences.JarModuleReader#jf. That field is
-                     * location-sensitive module-reader cache state: it cannot be carried into the
-                     * image heap, and it cannot be safely redacted while preserving its type. Clear
-                     * it here so baked-in JarModuleReader instances can later restore it from the
-                     * runtime module path before jar-backed module resource access.
-                     */
-                    return null;
-                }
-                throw VMError.shouldNotReachHere("File based location '%s' of unexpected type %s", originalValue.toString(), originalValue.getClass());
-            }
-
-            private URI getRedactedFileURI(String moduleName) {
-                return moduleName == null ? redactedFileURI : URI.create("file:///REDACTED/" + moduleName);
-            }
-
-            private String findModuleName(Object receiver, String originalPath, URI originalURI) {
-                if (receiver instanceof ModuleReference moduleReference) {
-                    return moduleReference.descriptor().name();
-                }
-                if (originalPath != null) {
-                    String moduleName = moduleNameByPath.get(originalPath);
-                    if (moduleName != null) {
-                        return moduleName;
-                    }
-                }
-                return originalURI == null ? null : moduleNameByLocation.get(originalURI);
-            }
-
-            private static URI asFileURI(FileLocationKind locationKind, Object value) {
-                try {
-                    URI uri = locationKind.asURI(value);
-                    return "file".equalsIgnoreCase(uri.getScheme()) ? uri : null;
-                } catch (IllegalArgumentException | URISyntaxException e) {
-                    return null;
+        /**
+         * Send only the file locations and module names to the guest. The guest transformer can
+         * then inspect its own module references and preserve non-file objects by identity.
+         */
+        private static @GuestType(FieldValueTransformer.class) JavaConstant createModuleReferenceLocationTransformer(Collection<ModuleReference> moduleReferences) {
+            List<String> names = new ArrayList<>();
+            List<String> locations = new ArrayList<>();
+            for (ModuleReference reference : moduleReferences) {
+                URI location = reference.location().orElse(null);
+                if (location != null && "file".equalsIgnoreCase(location.getScheme())) {
+                    names.add(reference.descriptor().name());
+                    locations.add(location.toString());
                 }
             }
 
-            private enum FileLocationKind {
-                URI_VALUE {
-                    @Override
-                    URI asURI(Object value) {
-                        return (URI) value;
-                    }
-
-                    @Override
-                    Object redact(URI redactedURI, Object originalValue) {
-                        return redactedURI;
-                    }
-                },
-                URL_VALUE {
-                    @Override
-                    URI asURI(Object value) throws URISyntaxException {
-                        return ((URL) value).toURI();
-                    }
-
-                    @Override
-                    Object redact(URI redactedURI, Object originalValue) {
-                        try {
-                            return redactedURI.toURL();
-                        } catch (MalformedURLException e) {
-                            throw VMError.shouldNotReachHere("Failed to create redacted URL for " + originalValue, e);
-                        }
-                    }
-                };
-
-                abstract URI asURI(Object value) throws URISyntaxException;
-
-                abstract Object redact(URI redactedURI, Object originalValue);
-
-                static FileLocationKind of(Object value) {
-                    if (value instanceof URI) {
-                        return URI_VALUE;
-                    } else if (value instanceof URL) {
-                        return URL_VALUE;
-                    }
-                    return null;
-                }
-            }
+            GuestAccess guest = GuestAccess.get();
+            var create = guest.lookupMethod(guest.lookupType(ResetModuleReferenceLocation.class), "create", String[].class, String[].class);
+            return guest.invokeStatic(create, guest.asGuestStringArray(names.toArray(String[]::new)), guest.asGuestStringArray(locations.toArray(String[]::new)));
         }
     }
 

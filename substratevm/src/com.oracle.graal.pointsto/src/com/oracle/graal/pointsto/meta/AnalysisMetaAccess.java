@@ -33,6 +33,7 @@ import java.util.Optional;
 
 import com.oracle.graal.pointsto.heap.TypedConstant;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -77,8 +78,8 @@ public class AnalysisMetaAccess extends UniverseMetaAccess {
         if (result != null) {
             return Optional.of(result);
         }
-        result = getUniverse().optionalLookup(getWrapped().lookupJavaType(clazz));
-        return Optional.ofNullable(result);
+        var type = GuestAccess.get().optionalLookupType(clazz);
+        return type == null ? Optional.empty() : Optional.ofNullable(getUniverse().optionalLookup(type));
     }
 
     @Override

@@ -33,16 +33,16 @@ import java.nio.charset.UnsupportedCharsetException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.ListResourceBundle;
 import java.util.Locale;
-import java.util.Map;
 import java.util.MissingResourceException;
+import java.util.Objects;
 import java.util.ResourceBundle;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.spi.LocaleServiceProvider;
 import java.util.spi.ResourceBundleControlProvider;
@@ -53,6 +53,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
+import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.ClassLoaderSupport;
 import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.annotate.Substitute;
@@ -62,15 +63,17 @@ import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.localization.BundleContentSubstitutedLocalizationSupport;
 import com.oracle.svm.core.jdk.localization.DefaultCharsetSingleton;
 import com.oracle.svm.core.jdk.localization.LocalizationSupport;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.MethodRefUtils;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.AfterRegistrationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
-import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.ImageClassLoader;
+import com.oracle.svm.hosted.ResourcesFeature;
 import com.oracle.svm.hosted.imagelayer.SVMImageSingletonWriter;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -88,8 +91,11 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.LocaleUtil;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.nodes.ValueNode;
@@ -100,13 +106,11 @@ import jdk.graal.compiler.options.OptionStability;
 import jdk.graal.compiler.options.OptionType;
 import jdk.graal.compiler.vmaccess.VMAccess;
 import jdk.internal.access.SharedSecrets;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import sun.util.locale.provider.LocaleProviderAdapter;
-import sun.util.locale.provider.ResourceBundleBasedAdapter;
-import sun.util.resources.LocaleData;
-import sun.util.resources.ParallelListResourceBundle;
 
 /**
  * LocalizationFeature is the core class of SVM localization support. It contains all the options
@@ -147,6 +151,9 @@ public class LocalizationFeature implements InternalFeature {
     protected EconomicSet<Locale> allLocales;
 
     protected LocalizationSupport support;
+
+    /** The runtime tables live in the VM which owns the image heap. */
+    private JavaConstant runtimeSupport;
 
     private Function<String, Class<?>> findClassByName;
 
@@ -280,6 +287,15 @@ public class LocalizationFeature implements InternalFeature {
             ImageSingletons.add(LocalizationSupport.class, support);
         }
 
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var install = guest.lookupMethod(guest.lookupType(LocalizationSupport.class), "install", String[].class, String.class, boolean.class, boolean.class);
+            String[] tags = Arrays.stream(support.allLocales).map(Locale::toLanguageTag).toArray(String[]::new);
+            runtimeSupport = guest.invokeStatic(install, guest.asGuestStringArray(tags), guest.asGuestString(defaultCharset.name()),
+                            JavaConstant.forBoolean(substituteLoadLookup), JavaConstant.forBoolean(ImageLayerBuildingSupport.lastImageBuild()));
+        } else {
+            runtimeSupport = guest.getSnippetReflection().forObject(support);
+        }
         addCharsets();
         this.imageClassLoader = ((AfterRegistrationAccessImpl) access).getImageClassLoader();
     }
@@ -353,23 +369,13 @@ public class LocalizationFeature implements InternalFeature {
         addResourceBundles();
         if (substituteLoadLookup) {
             /* Directly constructed bundles need no explicit resource bundle registration. */
-            a.registerSubtypeReachabilityHandler((callbackAccess, bundleClass) -> {
-                if (!Modifier.isAbstract(bundleClass.getModifiers())) {
-                    var bundleType = ((DuringAnalysisAccessImpl) callbackAccess).getMetaAccess().lookupJavaType(bundleClass);
-                    if (priorRegisteredBundleTypeIds.contains(bundleType.getId())) {
-                        /* Prepared contents or an unprepared getter from a prior layer already serve this class. */
-                        return;
-                    }
+            access.registerSubtypeReachabilityHandler((_, subtype) -> {
+                AnalysisType bundleType = (AnalysisType) subtype;
+                if (!Modifier.isAbstract(bundleType.getModifiers()) && !priorRegisteredBundleTypeIds.contains(bundleType.getId())) {
                     // A prepared subclass can make its uninstantiated superclass reachable.
-                    bundleType.registerInstantiatedCallback(_ -> {
-                        try {
-                            ((BundleContentSubstitutedLocalizationSupport) support).prepareUnpreparedBundle(bundleClass, this::createBundleGetter);
-                        } catch (ReflectiveOperationException e) {
-                            throw VMError.shouldNotReachHere(e);
-                        }
-                    });
+                    bundleType.registerInstantiatedCallback(_ -> prepareBundleGetter(bundleType));
                 }
-            }, ListResourceBundle.class);
+            }, GuestAccess.get().lookupType(ListResourceBundle.class));
         }
         /*
          * Static @Stable fields initialized in static initializers of build-time initialized
@@ -394,15 +400,23 @@ public class LocalizationFeature implements InternalFeature {
     @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
         if (substituteLoadLookup) {
-            MethodRef[] getters = ((BundleContentSubstitutedLocalizationSupport) support).finishBundleGetters();
-            access.registerAsImmutable(getters);
+            GuestAccess guest = GuestAccess.get();
+            var finish = guest.lookupMethod(guest.lookupType(BundleContentSubstitutedLocalizationSupport.class), "finishBundleGetters");
+            ((FeatureImpl.CompilationAccessImpl) access).registerAsImmutable(guest.invoke(finish, runtimeSupport));
         }
     }
 
-    private MethodRef createBundleGetter(Method method) {
-        var getter = analysisAccess.getMetaAccess().lookupJavaMethod(method);
-        analysisAccess.registerAsRoot(getter, true, "Invoked non-virtually for an unprepared resource bundle");
-        return MethodRefUtils.create(getter);
+    private void prepareBundleGetter(AnalysisType type) {
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType owner = guest.lookupType(BundleContentSubstitutedLocalizationSupport.class);
+        JavaConstant clazz = JVMCIReflectionUtil.asReflectionConstant(guest, type);
+        JavaConstant method = guest.invoke(guest.lookupMethod(owner, "findUnpreparedBundleGetter", Class.class), runtimeSupport, clazz);
+        if (method.isNonNull()) {
+            var getter = analysisAccess.getUniverse().lookup(guest.asResolvedJavaMethod(method));
+            analysisAccess.registerAsRoot(getter, true, "Invoked non-virtually for an unprepared resource bundle");
+            var install = guest.lookupMethod(owner, "installBundleGetter", Class.class, MethodRef.class);
+            guest.invoke(install, runtimeSupport, clazz, MethodRefSupport.asGuestReference(MethodRefUtils.create(getter)));
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -455,64 +469,23 @@ public class LocalizationFeature implements InternalFeature {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void addCharset(Charset charset) {
-        Map<String, Charset> charsets = ImageSingletons.lookup(LocalizationFeature.class).support.charsets;
-        charsets.put(charset.name().toLowerCase(Locale.ROOT), charset);
-        for (String name : charset.aliases()) {
-            charsets.put(name.toLowerCase(Locale.ROOT), charset);
-        }
-
-        /* Eagerly initialize all the tables necessary for decoding / encoding. */
-        charset.newDecoder();
-        if (charset.canEncode()) {
-            charset.newEncoder();
+        LocalizationFeature feature = ImageSingletons.lookup(LocalizationFeature.class);
+        feature.support.addCharset(charset);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var add = guest.lookupMethod(guest.lookupType(LocalizationSupport.class), "addCharsetByName", String.class);
+            guest.invoke(add, feature.runtimeSupport, guest.asGuestString(charset.name()));
         }
     }
 
-    /* List of getters to query `LocaleData` for resource bundles. */
-    private static final List<BiFunction<LocaleData, Locale, ResourceBundle>> localeDataBundleGetters = List.of(
-                    LocaleData::getCalendarData,
-                    LocaleData::getCurrencyNames,
-                    LocaleData::getLocaleNames,
-                    LocaleData::getTimeZoneNames,
-                    LocaleData::getBreakIteratorInfo,
-                    LocaleData::getBreakIteratorResources,
-                    LocaleData::getCollationData,
-                    LocaleData::getDateFormatData,
-                    LocaleData::getNumberFormatData);
-
     @Platforms(Platform.HOSTED_ONLY.class)
     protected void addResourceBundles() {
-        /*
-         * The lookup of localized objects may require the use of more than one
-         * `LocaleProviderAdapter`, so we need resource bundles from all of them.
-         */
-        LocaleProviderAdapter.getAdapterPreference().stream()
-                        .map(LocaleProviderAdapter::forType)
-                        .filter(ResourceBundleBasedAdapter.class::isInstance)
-                        .map(ResourceBundleBasedAdapter.class::cast)
-                        .map(ResourceBundleBasedAdapter::getLocaleData)
-                        .forEach(localeData -> {
-                            for (var locale : allLocales) {
-                                for (var localeDataBundleGetter : localeDataBundleGetters) {
-                                    ResourceBundle bundle;
-                                    try {
-                                        bundle = localeDataBundleGetter.apply(localeData, locale);
-                                    } catch (MissingResourceException e) {
-                                        /*
-                                         * Locale data bundle class names do not contain underscores
-                                         */
-                                        String baseName = e.getClassName().split("_")[0];
-                                        prepareNegativeBundle(AccessCondition.unconditional(), baseName, locale, true);
-                                        continue; /* No bundle for this `locale`. */
-                                    }
-                                    if (bundle instanceof ParallelListResourceBundle) {
-                                        /* Make sure the `bundle` content is complete. */
-                                        localeData.setSupplementary((ParallelListResourceBundle) bundle);
-                                    }
-                                    prepareJDKBundle(bundle, locale);
-                                }
-                            }
-                        });
+        support.forEachJDKBundle(this::prepareJDKBundle, (baseName, locale) -> prepareNegativeBundle(AccessCondition.unconditional(), baseName, locale, true));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated() && substituteLoadLookup) {
+            var prepare = guest.lookupMethod(guest.lookupType(BundleContentSubstitutedLocalizationSupport.class), "prepareLocaleData");
+            guest.invoke(prepare, runtimeSupport);
+        }
 
         if (!substituteLoadLookup) {
             /*
@@ -565,6 +538,7 @@ public class LocalizationFeature implements InternalFeature {
         trace("Adding class based resource bundle: " + className + " " + bundleClass);
         support.registerRequiredReflectionAndResourcesForBundle(basename, Set.of(), false);
         support.prepareClassResourceBundle(basename, bundleClass);
+        prepareAdditionalBundle(bundleClass, bundleClass.getName(), true);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -605,10 +579,87 @@ public class LocalizationFeature implements InternalFeature {
         }
     }
 
+    private void registerBundleLookup(AccessCondition condition, String baseName, boolean preserved) {
+        support.registerBundleLookup(condition, baseName, preserved);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var register = guest.lookupMethod(guest.lookupType(LocalizationSupport.class), "registerBundleLookup", Class.class, boolean.class, String.class, boolean.class);
+            guest.invoke(register, runtimeSupport, JVMCIReflectionUtil.asReflectionConstant(guest, JVMCIAccessCondition.getType(condition)),
+                            JavaConstant.forBoolean(JVMCIAccessCondition.isRuntimeChecked(condition)), guest.asGuestString(baseName), JavaConstant.forBoolean(preserved));
+        }
+    }
+
+    private void prepareAdditionalBundle(Class<?> clazz, String name, boolean delayed) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated() && substituteLoadLookup) {
+            prepareAdditionalBundle(guest.lookupType(clazz), name, delayed);
+        }
+    }
+
+    private void prepareAdditionalBundle(ResolvedJavaType type, String name, boolean delayed) {
+        GuestAccess guest = GuestAccess.get();
+        var register = guest.lookupMethod(guest.lookupType(BundleContentSubstitutedLocalizationSupport.class), "prepareAdditionalBundle", Class.class, String.class, boolean.class);
+        guest.invoke(register, runtimeSupport, JVMCIReflectionUtil.asReflectionConstant(guest, type), name == null ? JavaConstant.NULL_POINTER : guest.asGuestString(name),
+                        JavaConstant.forBoolean(delayed));
+    }
+
+    /**
+     * Loading a class-based bundle runs application code. Only platform and builder modules can
+     * use the builder's ResourceBundle lookup. For the application, register the class lookup
+     * and properties fallback for every candidate locale in the VM that owns the bundle.
+     */
+    private boolean prepareGuestBundle(AccessCondition condition, String baseName, Iterable<Locale> wantedLocales, boolean preserved) {
+        int separator = baseName.indexOf(':');
+        String name = baseName.substring(separator + 1).replace('/', '.');
+        String moduleName;
+        if (separator >= 0) {
+            moduleName = baseName.substring(0, separator);
+            if (!imageClassLoader.isGuestApplicationModule(moduleName)) {
+                return false;
+            }
+        } else {
+            String packageName = name.substring(0, Math.max(0, name.lastIndexOf('.')));
+            if (ImageSingletons.lookup(ClassLoaderSupport.class).getPackageToModules().containsKey(packageName)) {
+                return false;
+            }
+            moduleName = imageClassLoader.guestModuleForPackage(packageName).orElse(null);
+        }
+
+        registerBundleLookup(condition, baseName, preserved);
+        var reflection = JVMCIRegistrationSupport.forReflection();
+        var bundleType = GuestAccess.get().lookupType(ResourceBundle.class);
+        support.registerRequiredReflectionAndResourcesForBundle(name, Set.of(), false);
+        Set<String> candidates = new LinkedHashSet<>();
+        for (Locale locale : wantedLocales) {
+            for (Locale candidate : support.control.getCandidateLocales(name, locale)) {
+                candidates.add(support.control.toBundleName(name, candidate));
+            }
+        }
+        for (String candidate : candidates) {
+            reflection.registerClassLookup(condition, preserved, candidate);
+            ResolvedJavaType type = GuestClassQueries.typeForName(candidate).get();
+            if (type != null && Objects.equals(moduleName, JVMCIReflectionUtil.getModule(type).getName()) && bundleType.isAssignableFrom(type)) {
+                ResolvedJavaMethod constructor = GuestClassQueries.declaredConstructor(type);
+                if (constructor != null) {
+                    reflection.register(condition, preserved, constructor);
+                    if (substituteLoadLookup) {
+                        prepareAdditionalBundle(type, candidate, true);
+                    }
+                }
+            }
+            String path = support.control.toResourceName(candidate, "properties");
+            ResourcesFeature.registerModuleResource(condition, preserved, moduleName, path, "Added for PropertyResourceBundle: " + name);
+        }
+        return true;
+    }
+
     private void prepareBundleInternal(AccessCondition condition, String baseName, Iterable<Locale> wantedLocales, boolean preserved) {
+        if (GuestAccess.get().isFullyIsolated() && prepareGuestBundle(condition, baseName, wantedLocales, preserved)) {
+            return;
+        }
         boolean somethingFound = false;
         for (Locale locale : wantedLocales) {
-            support.registerBundleLookup(condition, baseName, preserved);
+            registerBundleLookup(condition, baseName, preserved);
             List<ResourceBundle> resourceBundle;
             try {
                 resourceBundle = ImageSingletons.lookup(ClassLoaderSupport.class).getResourceBundle(baseName, locale);
@@ -634,6 +685,7 @@ public class LocalizationFeature implements InternalFeature {
                 trace("Found non-compliant class-based bundle " + clazz);
                 try {
                     support.prepareNonCompliant(clazz);
+                    prepareAdditionalBundle(clazz, null, true);
                     somethingFound = true;
                 } catch (ReflectiveOperationException e) {
                     /*
@@ -663,7 +715,7 @@ public class LocalizationFeature implements InternalFeature {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     protected void prepareNegativeBundle(AccessCondition condition, String baseName, Locale locale, boolean jdkBundle) {
-        support.registerBundleLookup(condition, baseName);
+        registerBundleLookup(condition, baseName, false);
         support.registerRequiredReflectionAndResourcesForBundleAndLocale(baseName, locale, jdkBundle);
     }
 
@@ -683,6 +735,9 @@ public class LocalizationFeature implements InternalFeature {
         for (ResourceBundle cur = bundle; cur != null; cur = SharedSecrets.getJavaUtilResourceBundleAccess().getParent(cur)) {
             /* Register all bundles with their corresponding locales */
             support.prepareBundle(bundleName, cur, this.imageClassLoader::findModule, cur.getLocale(), jdkBundle);
+            if (!jdkBundle) {
+                prepareAdditionalBundle(cur.getClass(), support.control.toBundleName(bundleName, cur.getLocale()), false);
+            }
         }
 
         /*
@@ -690,6 +745,9 @@ public class LocalizationFeature implements InternalFeature {
          * specific than the actual bundle locale
          */
         support.prepareBundle(bundleName, bundle, this.imageClassLoader::findModule, locale, jdkBundle);
+        if (!jdkBundle) {
+            prepareAdditionalBundle(bundle.getClass(), support.control.toBundleName(bundleName, locale), false);
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

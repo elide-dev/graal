@@ -53,7 +53,6 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.LinkAtBuildTimeSupport;
 import com.oracle.svm.hosted.reflect.proxy.ProxyRenamingSubstitutionProcessor;
-import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -428,25 +427,37 @@ public class ClassInitializationSupport implements JVMCIRuntimeClassInitializati
         classInitializationConfiguration.insert(className, InitKind.BUILD_TIME, reason, true);
     }
 
-    static boolean isClassListedInStringOption(AccumulatingLocatableMultiOptionValue.Strings option, Class<?> clazz) {
-        return option.values().contains(clazz.getName());
-    }
-
-    private static boolean isObjectInstantiationForClassTracked(Class<?> clazz) {
-        return TraceObjectInstantiation.hasBeenSet() && isClassListedInStringOption(TraceObjectInstantiation.getValue(), clazz);
-    }
-
     public String objectInstantiationTraceMessage(Object obj, String prefix, Function<String, String> action) {
+        String name = obj.getClass().getName();
+        boolean proxyOrLambda = name.contains(LambdaUtils.LAMBDA_CLASS_NAME_SUBSTRING) || Proxy.isProxyClass(obj.getClass());
+        return objectInstantiationTraceMessage(obj, name, proxyOrLambda, prefix, action);
+    }
+
+    public String objectInstantiationTraceMessage(JavaConstant instance, String prefix, Function<String, String> action) {
+        ResolvedJavaType type = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(instance);
+        return objectInstantiationTraceMessage(instance, type, isProxyOrLambda(type), prefix, action);
+    }
+
+    String objectInstantiationTraceMessage(JavaConstant instance, ResolvedJavaType type, boolean proxyOrLambda, String prefix, Function<String, String> action) {
+        // ClassInitializationTracking currently records allocations in the builder VM only.
+        GuestAccess guest = GuestAccess.get();
+        Object trackedObject = guest.isFullyIsolated() ? null : guest.asHostObject(Object.class, instance);
+        return objectInstantiationTraceMessage(trackedObject, type.toClassName(), proxyOrLambda, prefix, action);
+    }
+
+    private static String objectInstantiationTraceMessage(Object obj, String className, boolean proxyOrLambda, String prefix, Function<String, String> action) {
         Map<Object, StackTraceElement[]> instantiatedObjects = ClassInitializationTracking.instantiatedObjects;
-        if (isProxyOrLambda(obj)) {
+        if (proxyOrLambda) {
             return prefix + "If these objects should not be stored in the image heap, please try to infer from the source code how the culprit object got instantiated." + System.lineSeparator();
-        } else if (!isObjectInstantiationForClassTracked(obj.getClass())) {
+        } else if (!TraceObjectInstantiation.hasBeenSet() || !TraceObjectInstantiation.getValue().values().contains(className)) {
             return prefix + "If these objects should not be stored in the image heap, you can use " +
-                            SubstrateOptionsParser.commandArgument(TraceObjectInstantiation, obj.getClass().getName(), true, true) +
+                            SubstrateOptionsParser.commandArgument(TraceObjectInstantiation, className, true, true) +
                             "to find classes that instantiate these objects. " +
                             "Once you found such a class, you can mark it explicitly for run time initialization with " +
                             SubstrateOptionsParser.commandArgument(ClassInitializationOptions.ClassInitialization, "<culprit>", "initialize-at-run-time", true, true) +
                             "to prevent the instantiation of the object." + System.lineSeparator();
+        } else if (obj == null) {
+            return prefix + "Instantiation traces are unavailable for isolated guest objects." + System.lineSeparator();
         } else if (instantiatedObjects.containsKey(obj)) {
             String culprit = null;
             StackTraceElement[] trace = instantiatedObjects.get(obj);
@@ -469,8 +480,8 @@ public class ClassInitializationSupport implements JVMCIRuntimeClassInitializati
         }
     }
 
-    static boolean isProxyOrLambda(Object obj) {
-        return obj.getClass().getName().contains(LambdaUtils.LAMBDA_CLASS_NAME_SUBSTRING) || Proxy.isProxyClass(obj.getClass());
+    static boolean isProxyOrLambda(ResolvedJavaType type) {
+        return LambdaUtils.isLambdaType(type) || ProxyRenamingSubstitutionProcessor.isProxyType(type);
     }
 
     static String getTraceString(StackTraceElement[] trace) {
@@ -574,7 +585,7 @@ public class ClassInitializationSupport implements JVMCIRuntimeClassInitializati
         }
         superResult = superResult.max(processInterfaces(type, memoize));
 
-        if (superResult == InitKind.BUILD_TIME && (ProxyRenamingSubstitutionProcessor.isProxyType(type) || LambdaUtils.isLambdaType(type))) {
+        if (superResult == InitKind.BUILD_TIME && isProxyOrLambda(type)) {
             /*
              * To simplify class initialization configuration for proxy and lambda types,
              * registering all of their implemented interfaces as "initialize at build time" is

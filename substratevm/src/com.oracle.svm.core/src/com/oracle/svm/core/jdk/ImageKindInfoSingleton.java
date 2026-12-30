@@ -33,6 +33,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * This singleton contains the value of the property corresponding to
@@ -53,7 +54,7 @@ public class ImageKindInfoSingleton {
          * The property needs to be set for build time access because the substitutions accessing
          * this singleton are only used at run time.
          */
-        System.setProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY, imageKindInfoProperty);
+        GuestAccess.get().setBuildTimeProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY, imageKindInfoProperty);
         this.imageKindInfoProperty = imageKindInfoProperty;
     }
 

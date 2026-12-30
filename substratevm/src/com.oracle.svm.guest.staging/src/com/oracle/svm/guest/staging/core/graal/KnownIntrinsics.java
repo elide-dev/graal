@@ -37,6 +37,9 @@ import com.oracle.svm.shared.NeverInline;
  */
 public class KnownIntrinsics {
 
+    /** Marks the true branch of a condition as the fast path for the compiler. */
+    public static native boolean fastPath(boolean condition);
+
     /**
      * Returns the value of the heap base.
      */
@@ -167,6 +170,12 @@ public class KnownIntrinsics {
     public static native Object unvalidatedNewArray(Class<?> componentType, int length) throws NegativeArraySizeException;
 
     /**
+     * Allocates a pod of a dynamically determined class. The caller must supply the matching
+     * array length and reference map of a valid pod, as when cloning an existing pod.
+     */
+    public static native Object unvalidatedNewPodInstance(Class<?> runtimeClass, int arrayLength, byte[] referenceMap);
+
+    /**
      * Reads the length of an array or hybrid object's array part. The caller must ensure that the
      * object is non-null and has an array-like layout.
      */
@@ -176,4 +185,9 @@ public class KnownIntrinsics {
      * Returns the hub of the given object.
      */
     public static native DynamicHub readHub(Object obj);
+
+    /**
+     * Loads the code pointer for a virtual or interface call from the receiver's hub.
+     */
+    public static native CodePointer loadMethodByIndex(Object hub, int vtableIndex, int interfaceID);
 }

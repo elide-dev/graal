@@ -27,7 +27,6 @@ package com.oracle.svm.core.graal.snippets;
 import static com.oracle.svm.core.graal.nodes.WriteCodeBaseNode.writeCurrentVMCodeBase;
 import static com.oracle.svm.core.graal.nodes.WriteCurrentVMThreadNode.writeCurrentVMThread;
 import static com.oracle.svm.core.graal.nodes.WriteHeapBaseNode.writeCurrentVMHeapBase;
-import static com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess.Access.NO_ALLOCATION;
 import static com.oracle.svm.shared.NeverInline.CALLER_CATCHES_IMPLICIT_EXCEPTIONS;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
@@ -36,22 +35,21 @@ import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideE
 import java.util.Map;
 
 import org.graalvm.nativeimage.CurrentIsolate;
-import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.IsolateThread;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.StackValue;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.c.type.CCharPointer;
-import org.graalvm.nativeimage.c.type.CLongPointer;
 import org.graalvm.nativeimage.c.type.WordPointer;
+import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
 import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.CPUFeatureAccess;
 import com.oracle.svm.core.IsolateListenerSupport;
@@ -59,7 +57,6 @@ import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateSegfaultHandler;
-import com.oracle.svm.core.c.BooleanPointer;
 import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.core.c.function.CEntryPointNativeFunctions;
 import com.oracle.svm.core.c.locale.LocaleSupport;
@@ -69,7 +66,6 @@ import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.nodes.CEntryPointEnterNode;
 import com.oracle.svm.core.graal.nodes.CEntryPointLeaveNode;
 import com.oracle.svm.core.graal.nodes.CEntryPointUtilityNode;
-import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.PhysicalMemory;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.heap.ReferenceHandlerThread;
@@ -85,8 +81,6 @@ import com.oracle.svm.core.os.VirtualMemoryProvider;
 import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.IsolateThreadCache;
 import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
@@ -95,27 +89,33 @@ import com.oracle.svm.core.thread.ThreadStatusTransition;
 import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.thread.VMThreads.SafepointBehavior;
-import com.oracle.svm.guest.staging.ArgsSupport;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.guest.staging.IsolateArguments;
-import com.oracle.svm.guest.staging.JavaMainSupport;
 import com.oracle.svm.guest.staging.SubstrateGuestOptions;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.function.CEntryPointActions;
 import com.oracle.svm.guest.staging.c.function.CEntryPointCreateIsolateParameters;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
-import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.c.BooleanPointer;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.snippets.CEntryPointRuntimeCalls;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
-import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
+import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.guest.staging.option.RuntimeOptionParser;
-import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
+import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.shared.util.VMError;
 
@@ -148,37 +148,102 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
 
     private static final Unsafe UNSAFE = Unsafe.getUnsafe();
 
-    public static final SubstrateForeignCallDescriptor CREATE_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "createIsolate",
+    public static final SubstrateForeignCallDescriptor CREATE_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "createIsolate",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor INITIALIZE_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "initializeIsolate",
+    public static final SubstrateForeignCallDescriptor INITIALIZE_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "initializeIsolate",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor ATTACH_THREAD = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "attachThread",
+    public static final SubstrateForeignCallDescriptor ATTACH_THREAD = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "attachThread",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor ATTACH_NEWLY_STARTED_THREAD = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "attachNewlyStartedThread",
+    public static final SubstrateForeignCallDescriptor ATTACH_NEWLY_STARTED_THREAD = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "attachNewlyStartedThread",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor ENSURE_JAVA_THREAD = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "ensureJavaThread",
+    public static final SubstrateForeignCallDescriptor ENSURE_JAVA_THREAD = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "ensureJavaThread",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor PROTECT_YELLOW_ZONE = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "protectYellowZone",
-                    HAS_SIDE_EFFECT, LocationIdentity.any());
-
-    public static final SubstrateForeignCallDescriptor ENTER_BY_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "enterByIsolate",
+    public static final SubstrateForeignCallDescriptor PROTECT_YELLOW_ZONE = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "protectYellowZone",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
 
-    public static final SubstrateForeignCallDescriptor DETACH_CURRENT_THREAD = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "detachCurrentThread",
+    public static final SubstrateForeignCallDescriptor ENTER_BY_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "enterByIsolate",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
 
-    public static final SubstrateForeignCallDescriptor REPORT_EXCEPTION = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "reportException",
+    public static final SubstrateForeignCallDescriptor DETACH_CURRENT_THREAD = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "detachCurrentThread",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor TEAR_DOWN_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "tearDownIsolate",
+
+    public static final SubstrateForeignCallDescriptor REPORT_EXCEPTION = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "reportException",
                     HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor IS_ATTACHED = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "isAttached", HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor FAIL_FATALLY = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "failFatally", HAS_SIDE_EFFECT, LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor VERIFY_ISOLATE_THREAD = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "verifyIsolateThread", HAS_SIDE_EFFECT,
+    public static final SubstrateForeignCallDescriptor TEAR_DOWN_ISOLATE = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "tearDownIsolate",
+                    HAS_SIDE_EFFECT, LocationIdentity.any());
+    public static final SubstrateForeignCallDescriptor IS_ATTACHED = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "isAttached", HAS_SIDE_EFFECT, LocationIdentity.any());
+    public static final SubstrateForeignCallDescriptor FAIL_FATALLY = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "failFatally", HAS_SIDE_EFFECT, LocationIdentity.any());
+    public static final SubstrateForeignCallDescriptor VERIFY_ISOLATE_THREAD = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "verifyIsolateThread", HAS_SIDE_EFFECT,
                     LocationIdentity.any());
-    public static final SubstrateForeignCallDescriptor INIT_CODE_BASE = SnippetRuntime.findForeignCall(CEntryPointSnippets.class, "initCodeBase", HAS_SIDE_EFFECT, LocationIdentity.any());
+    public static final SubstrateForeignCallDescriptor INIT_CODE_BASE = SnippetRuntime.findForeignCall(CEntryPointRuntimeCalls.class, "initCodeBase", HAS_SIDE_EFFECT, LocationIdentity.any());
 
     public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = {CREATE_ISOLATE, INITIALIZE_ISOLATE, ATTACH_THREAD, ATTACH_NEWLY_STARTED_THREAD, ENSURE_JAVA_THREAD, PROTECT_YELLOW_ZONE,
                     ENTER_BY_ISOLATE, DETACH_CURRENT_THREAD, REPORT_EXCEPTION, TEAR_DOWN_ISOLATE, IS_ATTACHED, FAIL_FATALLY, VERIFY_ISOLATE_THREAD, INIT_CODE_BASE};
+
+    @Fold
+    static ForeignCallDescriptor createIsolateDescriptor() {
+        return CREATE_ISOLATE;
+    }
+
+    @Fold
+    static ForeignCallDescriptor initializeIsolateDescriptor() {
+        return INITIALIZE_ISOLATE;
+    }
+
+    @Fold
+    static ForeignCallDescriptor attachThreadDescriptor() {
+        return ATTACH_THREAD;
+    }
+
+    @Fold
+    static ForeignCallDescriptor attachNewlyStartedThreadDescriptor() {
+        return ATTACH_NEWLY_STARTED_THREAD;
+    }
+
+    @Fold
+    static ForeignCallDescriptor ensureJavaThreadDescriptor() {
+        return ENSURE_JAVA_THREAD;
+    }
+
+    @Fold
+    static ForeignCallDescriptor protectYellowZoneDescriptor() {
+        return PROTECT_YELLOW_ZONE;
+    }
+
+    @Fold
+    static ForeignCallDescriptor enterByIsolateDescriptor() {
+        return ENTER_BY_ISOLATE;
+    }
+
+    @Fold
+    static ForeignCallDescriptor detachCurrentThreadDescriptor() {
+        return DETACH_CURRENT_THREAD;
+    }
+
+    @Fold
+    static ForeignCallDescriptor reportExceptionDescriptor() {
+        return REPORT_EXCEPTION;
+    }
+
+    @Fold
+    static ForeignCallDescriptor tearDownIsolateDescriptor() {
+        return TEAR_DOWN_ISOLATE;
+    }
+
+    @Fold
+    static ForeignCallDescriptor isAttachedDescriptor() {
+        return IS_ATTACHED;
+    }
+
+    @Fold
+    static ForeignCallDescriptor failFatallyDescriptor() {
+        return FAIL_FATALLY;
+    }
+
+    @Fold
+    static ForeignCallDescriptor verifyIsolateThreadDescriptor() {
+        return VERIFY_ISOLATE_THREAD;
+    }
 
     @NodeIntrinsic(value = ForeignCallNode.class)
     public static native int runtimeCall(@ConstantNodeParameter ForeignCallDescriptor descriptor, CEntryPointCreateIsolateParameters parameters);
@@ -225,27 +290,6 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
     }
 
     /**
-     * Initializes the code base register, which accesses the heap using the heap base register. To
-     * prevent the compiler from moving reads from this method to before the heap base register is
-     * initialized in a caller, this method is a foreign call target that does not get inlined.
-     */
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @Uninterruptible(reason = "Thread state not yet set up.")
-    private static void initCodeBase() {
-        CodePointer codeBase;
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            /* Layered ImageSingleton handling is not ready yet at this point. */
-            Pointer initialLayerSection = ImageLayerSection.getInitialLayerSection().get();
-            int codeStartEntry = ImageLayerSection.getEntryOffset(ImageLayerSection.SectionEntries.CODE_START);
-            codeBase = initialLayerSection.readWord(codeStartEntry);
-        } else {
-            ImageCodeInfo imageCodeInfo = MultiLayeredImageSingleton.getForLayer(ImageCodeInfo.class, MultiLayeredImageSingleton.INITIAL_LAYER_NUMBER);
-            codeBase = imageCodeInfo.getCodeStart();
-        }
-        writeCurrentVMCodeBase(codeBase);
-    }
-
-    /**
      * Use {@link #initBaseRegisters} instead. Calling this method is not necessary unless
      * heap-relative addressing is needed before the heap is fully set up.
      */
@@ -266,13 +310,28 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
         }
     }
 
+    @Fold
+    static FastThreadLocalWord<Isolate> isolateThreadLocal() {
+        return VMThreads.IsolateTL;
+    }
+
+    @Fold
+    static FastThreadLocalWord<Pointer> codeBaseThreadLocal() {
+        return VMThreads.CodeBaseTL;
+    }
+
+    @Fold
+    static boolean useRelativeCodePointers() {
+        return SubstrateOptions.useRelativeCodePointers();
+    }
+
     /** Initializes the reserved registers from an initialized isolate thread without a foreign call. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static void initReservedRegisters(IsolateThread thread) {
         writeCurrentVMThread(thread);
-        setHeapBase(Isolates.getHeapBase(VMThreads.IsolateTL.get(thread)));
-        if (SubstrateOptions.useRelativeCodePointers()) {
-            writeCurrentVMCodeBase(VMThreads.CodeBaseTL.get(thread));
+        setHeapBase(CEntryPointRuntimeCalls.getHeapBase(isolateThreadLocal().get(thread)));
+        if (useRelativeCodePointers()) {
+            writeCurrentVMCodeBase(codeBaseThreadLocal().get(thread));
         }
     }
 
@@ -289,87 +348,13 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
     public static int createIsolateSnippet(CEntryPointCreateIsolateParameters parameters) {
         writeCurrentVMThread(Word.nullPointer());
 
-        int result = runtimeCall(CREATE_ISOLATE, parameters);
+        int result = runtimeCall(createIsolateDescriptor(), parameters);
         if (result != CEntryPointErrors.NO_ERROR) {
             return result;
         }
 
         ThreadStatusTransition.fromNativeToJava(false);
-        return runtimeCallInitializeIsolate(INITIALIZE_ISOLATE, parameters);
-    }
-
-    /**
-     * After parsing the isolate arguments in {@link IsolateArgumentParser#parse} the
-     * {@code providedParameters} should no longer be used. Instead {@link IsolateArguments}
-     * contains the correct values.
-     * <p>
-     * This method is called via the {@code runtimeCall} in {@link #createIsolateSnippet}.
-     */
-    @Uninterruptible(reason = "Thread state not yet set up.")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int createIsolate(CEntryPointCreateIsolateParameters providedParameters) {
-        /*
-         * Check if the CPU provides all features that were used during the image build. This must
-         * be checked before any other code is executed.
-         */
-        if (CPUFeatureAccess.singleton().verifyHostSupportsArchitectureEarly() != 0) {
-            return CEntryPointErrors.CPU_FEATURE_CHECK_FAILED;
-        }
-
-        /* Check if the run-time page size is compatible with the build-time page size. */
-        UnsignedWord runtimePageSize = VirtualMemoryProvider.get().getGranularity();
-        UnsignedWord imagePageSize = Word.unsigned(SubstrateOptions.getPageSize());
-        UnsignedWord minimumPageSize = Word.unsigned(SubstrateOptions.MINIMUM_PAGE_SIZE);
-        boolean validPageSize = UnsignedUtils.isAMultiple(imagePageSize, runtimePageSize) && UnsignedUtils.isAMultiple(runtimePageSize, minimumPageSize);
-        if (!validPageSize) {
-            return CEntryPointErrors.PAGE_SIZE_CHECK_FAILED;
-        }
-
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            /*
-             * Prepare early runtime state needed by image layers. Layer-forward CGlobalData must
-             * not be read before this point because the preparation may patch its symbol
-             * references.
-             */
-            ImageLayerRuntimeSupport.singleton().patchForwardSymbolReferences();
-        }
-
-        /* Initialize process-wide state such as the locale support. */
-        EarlyProcessWideState.initialize();
-
-        /* Parse isolate arguments. */
-        CEntryPointCreateIsolateParameters parameters = providedParameters;
-        if (parameters.isNull() || parameters.version() < 1) {
-            parameters = StackValue.get(CEntryPointCreateIsolateParameters.class);
-            parameters.setReservedSpaceSize(Word.zero());
-            parameters.setVersion(1);
-        }
-
-        IsolateArguments arguments = StackValue.get(IsolateArguments.class);
-        UnmanagedMemoryUtil.fill((Pointer) arguments, SizeOf.unsigned(IsolateArguments.class), (byte) 0);
-        CLongPointer parsedArgs = StackValue.get(IsolateArgumentParser.getParsedArgsSize());
-        arguments.setParsedArgs(parsedArgs);
-
-        IsolateArgumentParser.parse(parameters, arguments);
-
-        /* Create the isolate and map the image heap. */
-        WordPointer isolatePtr = StackValue.get(WordPointer.class);
-        int error = Isolates.create(isolatePtr, arguments);
-        if (error != CEntryPointErrors.NO_ERROR) {
-            IsolateArgumentParser.tearDown(arguments);
-            return error;
-        }
-
-        /* Initialize all base registers. */
-        Isolate isolate = isolatePtr.read();
-        initBaseRegisters(Isolates.getHeapBase(isolate));
-
-        /* Finish isolate creation and attach the current thread. */
-        error = createIsolate0(isolate, arguments);
-        if (error != CEntryPointErrors.NO_ERROR) {
-            IsolateArgumentParser.tearDown(arguments);
-        }
-        return error;
+        return runtimeCallInitializeIsolate(initializeIsolateDescriptor(), parameters);
     }
 
     @Uninterruptible(reason = "Thread state not yet set up.")
@@ -424,26 +409,6 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean isIsolateInitialized() {
         return isolateInitialized;
-    }
-
-    /// Initializes the isolate and tears it down on failure.
-    @Uninterruptible(reason = "Thread state is not set up after leaveTearDownIsolate().")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int initializeIsolate(CEntryPointCreateIsolateParameters parameters) {
-        int result = initializeIsolateInterruptibly(parameters);
-        if (result != CEntryPointErrors.NO_ERROR) {
-            if (Isolates.isCurrentFirst()) {
-                /*
-                 * Publish an unfinished initialization's failure before teardown discards the image
-                 * heap. Failures after successful process initialization must preserve SUCCESSFUL.
-                 */
-                UNSAFE.compareAndSetInt(null, FIRST_ISOLATE_INIT_STATE.get().rawValue(), FirstIsolateInitStates.IN_PROGRESS, FirstIsolateInitStates.FAILED);
-            }
-            CEntryPointActions.leaveTearDownIsolate();
-            /* Keep the return directly after teardown for CEntryPointLeaveNode validation. */
-            return result;
-        }
-        return result;
     }
 
     @Uninterruptible(reason = "Used as a transition between uninterruptible and interruptible code", calleeMustBe = false)
@@ -521,50 +486,9 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
          * After starting all the necessary threads, we can finally execute complex JDK code or code
          * that allocates a significant amount of memory.
          */
-        RuntimeOptionValues.singleton().copyBuildTimeValuesToCache();
-        IsolateArgumentParser.singleton().copyToRuntimeOptions();
-
-        if (parameters.isNonNull() && parameters.version() >= 3 && parameters.getArgv().isNonNull()) {
-            boolean forJavaMainCall = false;
-            boolean ignoreUnrecognized = false;
-            if (parameters.version() >= 4) {
-                ignoreUnrecognized = parameters.getIgnoreUnrecognizedArgs();
-                forJavaMainCall = parameters.getForJavaMainCall();
-            }
-
-            String[] initialArgs = ArgsSupport.convertCToJavaArgs(parameters.getArgc(), parameters.getArgv());
-            ArgsSupport.singleton().setInitialArgs(initialArgs);
-            try {
-                if (forJavaMainCall) {
-                    if (ImageSingletons.contains(JavaMainSupport.class)) {
-                        JavaMainSupport javaMainSupport = ImageSingletons.lookup(JavaMainSupport.class);
-                        javaMainSupport.mainArgs = RuntimeOptionParser.parseAndConsumeJavaMainOptions(initialArgs, ignoreUnrecognized);
-                    } else {
-                        throw VMError.shouldNotReachHereAtRuntime();
-                    }
-                } else {
-                    String[] remainingArgs = RuntimeOptionParser.parseAndConsumeAllOptions(initialArgs, ignoreUnrecognized);
-                    if (!ignoreUnrecognized && remainingArgs.length != 0) {
-                        if (SubstrateOptions.StrictRuntimeJavaOptions.getValue()) {
-                            Log.logStream().println("Error: Unrecognized option: " + remainingArgs[0]);
-                            return CEntryPointErrors.ARGUMENT_PARSING_FAILED;
-                        } else {
-                            /*
-                             * GR-73367: Failing here would be disruptive to existing/legacy code.
-                             *
-                             * (Note: such options are passed as args to a Java main method above)
-                             */
-                        }
-                    }
-                }
-            } catch (IllegalArgumentException e) {
-                Log.logStream().println("Error: " + e.getMessage());
-                if (forJavaMainCall) {
-                    System.exit(1);
-                } else {
-                    return CEntryPointErrors.ARGUMENT_PARSING_FAILED;
-                }
-            }
+        int result = CEntryPointRuntimeCalls.parseRuntimeOptions(parameters, SubstrateOptions.StrictRuntimeJavaOptions.getValue());
+        if (result != CEntryPointErrors.NO_ERROR) {
+            return result;
         }
 
         if (!PlatformNativeLibrarySupport.singleton().initializeLibrariesDuringIsolateInit()) {
@@ -612,7 +536,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
         writeCurrentVMThread(Word.nullPointer());
 
         BooleanPointer wasAlreadyAttachedPtr = UnsafeStackValue.getShared(SizeOf.get(BooleanPointer.class));
-        int error = runtimeCall(ATTACH_THREAD, isolate, wasAlreadyAttachedPtr);
+        int error = runtimeCall(attachThreadDescriptor(), isolate, wasAlreadyAttachedPtr);
         if (error != CEntryPointErrors.NO_ERROR) {
             return error;
         }
@@ -621,7 +545,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
 
         boolean wasAlreadyAttached = wasAlreadyAttachedPtr.read();
         if (ensureJavaThread) {
-            error = runtimeCall(ENSURE_JAVA_THREAD, wasAlreadyAttached);
+            error = runtimeCall(ensureJavaThreadDescriptor(), wasAlreadyAttached);
             if (error != CEntryPointErrors.NO_ERROR) {
                 /* Error handling already detached and freed the IsolateThread. */
                 return error;
@@ -634,7 +558,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
              * overflow checks and recurring callback execution. Now that the thread is fully set up,
              * protect the yellow zone again.
              */
-            runtimeCall(PROTECT_YELLOW_ZONE);
+            runtimeCall(protectYellowZoneDescriptor());
         }
         return CEntryPointErrors.NO_ERROR;
     }
@@ -643,7 +567,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
     public static int attachNewlyStartedThreadSnippet(IsolateThread thread) {
         writeCurrentVMThread(Word.nullPointer());
 
-        int error = runtimeCall(ATTACH_NEWLY_STARTED_THREAD, thread);
+        int error = runtimeCall(attachNewlyStartedThreadDescriptor(), thread);
         if (error != CEntryPointErrors.NO_ERROR) {
             return error;
         }
@@ -653,19 +577,13 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
     }
 
     @Uninterruptible(reason = "Thread state not yet set up.")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int attachThread(Isolate isolate, BooleanPointer wasAlreadyAttachedPtr) {
-        return enterAttachThread0(isolate, true, false, wasAlreadyAttachedPtr);
-    }
-
-    @Uninterruptible(reason = "Thread state not yet set up.")
     private static int enterAttachThread0(Isolate isolate, boolean allowAttach, boolean inCrashHandler, BooleanPointer wasAlreadyAttachedPtr) {
         int error = Isolates.checkIsolate(isolate);
         if (error != CEntryPointErrors.NO_ERROR) {
             return error;
         }
 
-        initBaseRegisters(Isolates.getHeapBase(isolate));
+        initBaseRegisters(CEntryPointRuntimeCalls.getHeapBase(isolate));
         return enterAttachThread1(isolate, allowAttach, inCrashHandler, wasAlreadyAttachedPtr);
     }
 
@@ -689,28 +607,11 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
             return attachUnattachedThread(isolate);
         } else {
             writeCurrentVMThread(thread);
-            if (runtimeAssertionsEnabled() || SubstrateOptions.CheckIsolateThreadAtEntry.getValue()) {
-                verifyIsolateThread(thread, true);
+            if (verifyThreadAtEntry()) {
+                CEntryPointRuntimeCalls.verifyIsolateThread(thread, true);
             }
         }
         return CEntryPointErrors.NO_ERROR;
-    }
-
-    @Uninterruptible(reason = "Thread state not yet set up.")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int attachNewlyStartedThread(IsolateThread thread) {
-        if (thread.isNull()) {
-            return CEntryPointErrors.NULL_ARGUMENT;
-        }
-
-        Isolate isolate = VMThreads.IsolateTL.get(thread);
-        int error = Isolates.checkIsolate(isolate);
-        if (error != CEntryPointErrors.NO_ERROR) {
-            return error;
-        }
-
-        initReservedRegisters(thread);
-        return enterAttachNewlyStartedThread1();
     }
 
     @Uninterruptible(reason = "Thread state not set up yet.")
@@ -749,7 +650,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
 
     @Uninterruptible(reason = "Thread state not yet set up.")
     public static void initializeIsolateThreadForCrashHandler(Isolate isolate, IsolateThread thread) {
-        initBaseRegisters(Isolates.getHeapBase(isolate));
+        initBaseRegisters(CEntryPointRuntimeCalls.getHeapBase(isolate));
         writeCurrentVMThread(thread);
         initializeIsolateThreadForCrashHandler0(isolate, thread);
     }
@@ -766,64 +667,235 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
         StackOverflowCheck.singleton().disableStackOverflowChecksForFatalError();
     }
 
-    @Uninterruptible(reason = "Thread is no longer attached in error case.", calleeMustBe = false)
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int ensureJavaThread(boolean wasAlreadyAttached) {
-        if (PlatformThreads.isCurrentAssigned()) {
-            /*
-             * A nested native callback may enter with an almost exhausted stack. Avoid calling
-             * interruptible thread initialization code when the Thread object already exists:
-             * even a no-op call could fail its stack overflow check and detach this thread.
-             */
-            return CEntryPointErrors.NO_ERROR;
-        }
-        VMError.guarantee(!wasAlreadyAttached, "thread was already attached but does not have a Thread object and we would assign one");
-
-        try {
-            PlatformThreads.ensureCurrentThreadHasThreadObject(null, null, true);
-            return CEntryPointErrors.NO_ERROR;
-        } catch (Throwable e) {
-            int result = CEntryPointErrors.UNCAUGHT_EXCEPTION;
-            if (e instanceof OutOfMemoryError) {
-                result = CEntryPointErrors.ALLOCATION_FAILED;
-            }
-            CEntryPointActions.leaveDetachThread();
-            return result;
-        }
-    }
-
-    @Uninterruptible(reason = "Thread is not fully set up yet.")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int protectYellowZone() {
-        StackOverflowCheck.singleton().protectYellowZone();
-        return CEntryPointErrors.NO_ERROR;
-    }
-
     @Snippet(allowMissingProbabilities = true)
     public static int detachCurrentThreadSnippet() {
-        return runtimeCall(DETACH_CURRENT_THREAD);
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @Uninterruptible(reason = "Thread state going away.")
-    private static int detachCurrentThread() {
-        try {
-            VMThreads.singleton().detachCurrentThread();
-        } catch (Throwable t) {
-            return CEntryPointErrors.UNCAUGHT_EXCEPTION;
-        }
-        return CEntryPointErrors.NO_ERROR;
+        return runtimeCall(detachCurrentThreadDescriptor());
     }
 
     @Snippet(allowMissingProbabilities = true)
     public static int tearDownIsolateSnippet() {
-        return runtimeCall(TEAR_DOWN_ISOLATE);
+        return runtimeCall(tearDownIsolateDescriptor());
     }
 
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @Uninterruptible(reason = "Tear-down in progress - may still execute interruptible Java code in the beginning.")
-    private static int tearDownIsolate() {
-        try {
+    @Uninterruptible(reason = "Tear-down in progress - still safe to execute interruptible Java code.", callerMustBe = true, calleeMustBe = false)
+    private static void initiateTearDownIsolateInterruptibly() {
+        RuntimeSupport.executeTearDownHooks();
+        PlatformThreads.tearDownOtherThreads();
+        /*
+         * At this point, only the current thread, the VM operation thread, and the reference
+         * handler thread are still running.
+         */
+        if (ReferenceHandler.useDedicatedThread()) {
+            ReferenceHandlerThread.initiateStop();
+        }
+
+        VMThreads.singleton().threadExit();
+        /* After threadExit(), only uninterruptible code may be executed. */
+    }
+
+    @Snippet(allowMissingProbabilities = true)
+    public static int enterByIsolateSnippet(Isolate isolate) {
+        writeCurrentVMThread(Word.nullPointer());
+
+        int result = runtimeCall(enterByIsolateDescriptor(), isolate);
+        if (result == CEntryPointErrors.NO_ERROR && ThreadStatusTransition.isStatusNativeOrSafepoint()) {
+            ThreadStatusTransition.fromNativeToJava(false);
+        }
+        return result;
+    }
+
+    @Snippet(allowMissingProbabilities = true)
+    public static int enterSnippet(IsolateThread thread) {
+        if (thread.isNull()) {
+            return CEntryPointErrors.NULL_ARGUMENT;
+        }
+
+        initReservedRegisters(thread);
+
+        if (verifyThreadAtEntry()) {
+            /*
+             * Verification must happen before the thread state transition. It acquires the
+             * ThreadsLock, so the thread must still be invisible to the safepoint master.
+             */
+            runtimeCallVerifyThread(verifyIsolateThreadDescriptor(), thread, false);
+        }
+        ThreadStatusTransition.fromNativeToJava(false);
+        return CEntryPointErrors.NO_ERROR;
+    }
+
+    @Fold
+    static boolean verifyThreadAtEntry() {
+        return AssertionsSupport.singleton().desiredAssertionStatus(CEntryPointSnippets.class) || SubstrateOptions.CheckIsolateThreadAtEntry.getValue();
+    }
+
+    @Snippet(allowMissingProbabilities = true)
+    public static int reportExceptionSnippet(Throwable exception) {
+        return runtimeCall(reportExceptionDescriptor(), exception);
+    }
+
+    @Snippet(allowMissingProbabilities = true)
+    public static int returnFromJavaToCSnippet() {
+        ThreadStatusTransition.fromJavaToNative();
+        return CEntryPointErrors.NO_ERROR;
+    }
+
+    @Snippet(allowMissingProbabilities = true)
+    public static boolean isAttachedSnippet(Isolate isolate) {
+        return runtimeCallIsAttached(isAttachedDescriptor(), isolate);
+    }
+
+    @Uninterruptible(reason = "Thread state not yet set up.")
+    @NeverInline("Base registers are set in caller, prevent reads from floating before that.")
+    private static boolean isAttached0() {
+        return VMThreads.isInitialized() && VMThreads.singleton().findIsolateThreadToEnterCurrentOSThread(false).isNonNull();
+    }
+
+    @Snippet(allowMissingProbabilities = true)
+    public static void failFatallySnippet(int code, CCharPointer message) {
+        runtimeCallFailFatally(failFatallyDescriptor(), code, message);
+    }
+
+    /**
+     * Supplies the runtime dependencies of {@link CEntryPointRuntimeCalls} until the isolate and
+     * threading implementations can move to guest staging. The pre-isolate adapters are inlined
+     * into their foreign call targets so they need no heap access. Calls that depend on the new
+     * base registers remain behind the existing {@link NeverInline} boundaries.
+     */
+    @Platforms(InternalPlatform.NATIVE_ONLY.class)
+    @AutomaticallyRegisteredImageSingleton(CEntryPointRuntimeCalls.Support.class)
+    @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
+    public static final class RuntimeSupportImpl implements CEntryPointRuntimeCalls.Support {
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Thread state not yet set up.", callerMustBe = true)
+        public void initCodeBase() {
+            CodePointer codeBase;
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                /* Layered ImageSingleton handling is not ready yet at this point. */
+                Pointer initialLayerSection = ImageLayerSection.getInitialLayerSection().get();
+                int codeStartEntry = ImageLayerSection.getEntryOffset(ImageLayerSection.SectionEntries.CODE_START);
+                codeBase = initialLayerSection.readWord(codeStartEntry);
+            } else {
+                ImageCodeInfo imageCodeInfo = MultiLayeredImageSingleton.getForLayer(ImageCodeInfo.class, MultiLayeredImageSingleton.INITIAL_LAYER_NUMBER);
+                codeBase = imageCodeInfo.getCodeStart();
+            }
+            writeCurrentVMCodeBase(codeBase);
+        }
+
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Thread state not yet set up.", callerMustBe = true)
+        public int initializeProcess() {
+            /*
+             * Check if the CPU provides all features that were used during the image build. This must
+             * be checked before any other code is executed.
+             */
+            if (CPUFeatureAccess.singleton().verifyHostSupportsArchitectureEarly() != 0) {
+                return CEntryPointErrors.CPU_FEATURE_CHECK_FAILED;
+            }
+
+            /* Check if the run-time page size is compatible with the build-time page size. */
+            UnsignedWord runtimePageSize = VirtualMemoryProvider.get().getGranularity();
+            UnsignedWord imagePageSize = Word.unsigned(SubstrateOptions.getPageSize());
+            UnsignedWord minimumPageSize = Word.unsigned(SubstrateOptions.MINIMUM_PAGE_SIZE);
+            boolean validPageSize = UnsignedUtils.isAMultiple(imagePageSize, runtimePageSize) && UnsignedUtils.isAMultiple(runtimePageSize, minimumPageSize);
+            if (!validPageSize) {
+                return CEntryPointErrors.PAGE_SIZE_CHECK_FAILED;
+            }
+
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                /*
+                 * Prepare early runtime state needed by image layers. Layer-forward CGlobalData must
+                 * not be read before this point because the preparation may patch its symbol
+                 * references.
+                 */
+                ImageLayerRuntimeSupport.singleton().patchForwardSymbolReferences();
+            }
+
+            /* Initialize process-wide state such as the locale support. */
+            EarlyProcessWideState.initialize();
+            return CEntryPointErrors.NO_ERROR;
+        }
+
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Thread state not yet set up.", callerMustBe = true)
+        public int createAndAttachIsolate(IsolateArguments arguments) {
+            /* Create the isolate and map the image heap. */
+            WordPointer isolatePtr = StackValue.get(WordPointer.class);
+            int error = Isolates.create(isolatePtr, arguments);
+            if (error != CEntryPointErrors.NO_ERROR) {
+                return error;
+            }
+
+            /* Initialize all base registers. */
+            Isolate isolate = isolatePtr.read();
+            initBaseRegisters(CEntryPointRuntimeCalls.getHeapBase(isolate));
+
+            /* Finish isolate creation and attach the current thread. */
+            return createIsolate0(isolate, arguments);
+        }
+
+        @Override
+        @AlwaysInline("Keep initialization failure handling in the caller before teardown.")
+        @Uninterruptible(reason = "Return directly to the caller before it leaves the isolate on failure.", callerMustBe = true)
+        public int initializeIsolate(CEntryPointCreateIsolateParameters parameters) {
+            int result = initializeIsolateInterruptibly(parameters);
+            if (result != CEntryPointErrors.NO_ERROR && Isolates.isCurrentFirst()) {
+                /*
+                 * Publish an unfinished initialization's failure before teardown discards the image
+                 * heap. Failures after successful process initialization must preserve SUCCESSFUL.
+                 */
+                UNSAFE.compareAndSetInt(null, FIRST_ISOLATE_INIT_STATE.get().rawValue(), FirstIsolateInitStates.IN_PROGRESS, FirstIsolateInitStates.FAILED);
+            }
+            return result;
+        }
+
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Thread state not yet set up.", callerMustBe = true)
+        public int enterAttachThread(Isolate isolate, boolean allowAttach, BooleanPointer wasAlreadyAttachedPtr) {
+            return enterAttachThread0(isolate, allowAttach, false, wasAlreadyAttachedPtr);
+        }
+
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Thread state not yet set up.", callerMustBe = true)
+        public int attachNewlyStartedThread(IsolateThread thread) {
+            Isolate isolate = VMThreads.IsolateTL.get(thread);
+            int error = Isolates.checkIsolate(isolate);
+            if (error != CEntryPointErrors.NO_ERROR) {
+                return error;
+            }
+
+            initReservedRegisters(thread);
+            return enterAttachNewlyStartedThread1();
+        }
+
+        @Override
+        @Uninterruptible(reason = "A nested callback must not overflow the stack before checking its existing thread.")
+        public boolean isCurrentThreadAssigned() {
+            return PlatformThreads.isCurrentAssigned();
+        }
+
+        @Override
+        @AlwaysInline("Preserve the stack check at thread assignment.")
+        @Uninterruptible(reason = "A newly attached thread can allocate its Java thread object before returning to the caller.", callerMustBe = true, calleeMustBe = false)
+        public void assignJavaThread() {
+            PlatformThreads.ensureCurrentThreadHasThreadObject(null, null, true);
+        }
+
+        @Override
+        @AlwaysInline("Return directly to native code after detaching.")
+        @Uninterruptible(reason = "Thread state going away.", callerMustBe = true)
+        public void detachCurrentThread() {
+            VMThreads.singleton().detachCurrentThread();
+        }
+
+        @Override
+        @AlwaysInline("The image heap is unmapped before the foreign call returns.")
+        @Uninterruptible(reason = "Tear-down in progress - may still execute interruptible Java code in the beginning.", callerMustBe = true)
+        public int tearDownIsolate() {
             /* Execute interruptible code. */
             initiateTearDownIsolateInterruptibly();
 
@@ -871,198 +943,44 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
             /* Free the last thread. */
             VMThreads.singleton().freeCurrentIsolateThread();
             return CEntryPointErrors.NO_ERROR;
-        } catch (Throwable t) {
-            return CEntryPointErrors.UNCAUGHT_EXCEPTION;
-        }
-    }
-
-    @Uninterruptible(reason = "Tear-down in progress - still safe to execute interruptible Java code.", callerMustBe = true, calleeMustBe = false)
-    private static void initiateTearDownIsolateInterruptibly() {
-        RuntimeSupport.executeTearDownHooks();
-        PlatformThreads.tearDownOtherThreads();
-        /*
-         * At this point, only the current thread, the VM operation thread, and the reference
-         * handler thread are still running.
-         */
-        if (ReferenceHandler.useDedicatedThread()) {
-            ReferenceHandlerThread.initiateStop();
         }
 
-        VMThreads.singleton().threadExit();
-        /* After threadExit(), only uninterruptible code may be executed. */
-    }
-
-    @Snippet(allowMissingProbabilities = true)
-    public static int enterByIsolateSnippet(Isolate isolate) {
-        writeCurrentVMThread(Word.nullPointer());
-
-        int result = runtimeCall(ENTER_BY_ISOLATE, isolate);
-        if (result == CEntryPointErrors.NO_ERROR && VMThreads.StatusSupport.isStatusNativeOrSafepoint()) {
-            ThreadStatusTransition.fromNativeToJava(false);
-        }
-        return result;
-    }
-
-    @Uninterruptible(reason = "Thread state not set up yet")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static int enterByIsolate(Isolate isolate) {
-        int error = Isolates.checkIsolate(isolate);
-        if (error != CEntryPointErrors.NO_ERROR) {
-            return error;
+        @Override
+        @Uninterruptible(reason = "Thread state not yet set up.")
+        public boolean verifyIsCurrentThread(IsolateThread thread) {
+            return VMThreads.singleton().verifyIsCurrentThread(thread);
         }
 
-        initBaseRegisters(Isolates.getHeapBase(isolate));
-        return enterByIsolate0();
-    }
-
-    @Uninterruptible(reason = "Thread state not set up yet.")
-    @NeverInline("Base registers are set in caller, prevent reads from floating before that.")
-    private static int enterByIsolate0() {
-        if (!VMThreads.isInitialized()) {
-            return CEntryPointErrors.UNINITIALIZED_ISOLATE;
+        @Override
+        @Uninterruptible(reason = "Thread state not yet set up.")
+        public boolean isThreadAttached(IsolateThread thread) {
+            return VMThreads.isAttached(thread);
         }
 
-        IsolateThread thread = VMThreads.singleton().findIsolateThreadToEnterCurrentOSThread(false);
-        if (thread.isNull()) {
-            return CEntryPointErrors.UNATTACHED_THREAD;
+        @Override
+        @Uninterruptible(reason = "Fatal exception reporting must prevent safepoints before any interruptible call.", callerMustBe = true)
+        public void preventSafepoints() {
+            SafepointBehavior.preventSafepoints();
         }
 
-        writeCurrentVMThread(thread);
-        if (runtimeAssertionsEnabled() || SubstrateOptions.CheckIsolateThreadAtEntry.getValue()) {
-            verifyIsolateThread(thread, true);
-        }
-        return CEntryPointErrors.NO_ERROR;
-    }
-
-    @Snippet(allowMissingProbabilities = true)
-    public static int enterSnippet(IsolateThread thread) {
-        if (thread.isNull()) {
-            return CEntryPointErrors.NULL_ARGUMENT;
-        }
-
-        initReservedRegisters(thread);
-
-        if (runtimeAssertionsEnabled() || SubstrateOptions.CheckIsolateThreadAtEntry.getValue()) {
-            /*
-             * Verification must happen before the thread state transition. It acquires the
-             * ThreadsLock, so the thread must still be invisible to the safepoint master.
-             */
-            runtimeCallVerifyThread(VERIFY_ISOLATE_THREAD, thread, false);
-        }
-        ThreadStatusTransition.fromNativeToJava(false);
-        return CEntryPointErrors.NO_ERROR;
-    }
-
-    @Fold
-    static boolean runtimeAssertionsEnabled() {
-        return AssertionsSupport.singleton().desiredAssertionStatus(CEntryPointSnippets.class);
-    }
-
-    /**
-     * Verify that the {@link IsolateThread} provided by the user is correct, i.e., the same
-     * {@link IsolateThread} that would be used by a C entry point providing only the
-     * {@link Isolate}. This is a slow check and therefore only done when assertions are enabled.
-     */
-    @Uninterruptible(reason = "Thread state not set up yet")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static void verifyIsolateThread(IsolateThread thread, boolean foundInThreadList) {
-        VMError.guarantee(CurrentIsolate.getCurrentThread() == thread, "Threads must match for the call below");
-        if (!VMThreads.singleton().verifyIsCurrentThread(thread)) {
-            if (foundInThreadList) {
-                /*-
-                 * The IsolateThread that we found in the thread list doesn't belong to the current
-                 * thread. This can for example happen in the following scenario:
-                 * - thread A exits while it is still attached to isolate X
-                 * - thread B starts after thread A already exited
-                 * - thread B reuses the OS thread identifier of thread A
-                 * - thread B attaches to isolate X
-                 * - thread B finds the IsolateThread of thread A (matching OS thread identifier)
-                 */
-                throw VMError.shouldNotReachHere("Mismatch between the current OS thread and its cached IsolateThread. " +
-                                "This error can occur if a thread terminated while it was still attached to an isolate. " +
-                                "Please ensure that threads detach from all isolates before they terminate.");
-            } else {
-                throw VMError.shouldNotReachHere("A call from native code to Java code provided a JNI environment or IsolateThread that is either corrupt or belongs to a different OS thread. " +
-                                "The JNI environment / IsolateThread is a thread-local data structure and must not be shared between threads.");
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Thread state not yet set up.", callerMustBe = true)
+        public boolean isAttached(Isolate isolate) {
+            if (Isolates.checkIsolate(isolate) != CEntryPointErrors.NO_ERROR) {
+                return false;
             }
-        } else if (!VMThreads.isAttached(thread)) {
-            if (foundInThreadList) {
-                throw VMError.shouldNotReachHere("Found a detached thread in the thread list.");
-            } else {
-                throw VMError.shouldNotReachHere("A call from native code to Java code provided a JNI environment or IsolateThread that is either corrupt or belongs to a detached thread. " +
-                                "The JNI environment / IsolateThread is a thread-local data structure and must not be shared between threads.");
-            }
-        }
-    }
 
-    @Snippet(allowMissingProbabilities = true)
-    public static int reportExceptionSnippet(Throwable exception) {
-        return runtimeCall(REPORT_EXCEPTION, exception);
-    }
-
-    @Uninterruptible(reason = "Avoid StackOverflowError and safepoints until they are disabled permanently", calleeMustBe = false)
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    @RestrictHeapAccess(access = NO_ALLOCATION, reason = "Must not allocate in fatal error handling.")
-    private static int reportException(Throwable exception) {
-        SafepointBehavior.preventSafepoints();
-        StackOverflowCheck.singleton().disableStackOverflowChecksForFatalError();
-
-        reportExceptionInterruptibly(exception);
-        return CEntryPointErrors.UNSPECIFIED; // unreachable
-    }
-
-    private static void reportExceptionInterruptibly(Throwable exception) {
-        logException(exception);
-        throw VMError.shouldNotReachHere("Unhandled exception");
-    }
-
-    @RestrictHeapAccess(access = NO_ALLOCATION, reason = "Must not allocate in fatal error handling.")
-    private static void logException(Throwable exception) {
-        try {
-            Log.log().string("Unhandled exception: ");
-            Log.log().exception(exception).newline().newline();
-        } catch (Throwable ex) {
-            /* Logging failed, so there is nothing we can do anymore to log. */
-        }
-    }
-
-    @Snippet(allowMissingProbabilities = true)
-    public static int returnFromJavaToCSnippet() {
-        ThreadStatusTransition.fromJavaToNative();
-        return CEntryPointErrors.NO_ERROR;
-    }
-
-    @Snippet(allowMissingProbabilities = true)
-    public static boolean isAttachedSnippet(Isolate isolate) {
-        return runtimeCallIsAttached(IS_ATTACHED, isolate);
-    }
-
-    @Uninterruptible(reason = "Thread state not yet set up.")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static boolean isAttached(Isolate isolate) {
-        if (Isolates.checkIsolate(isolate) != CEntryPointErrors.NO_ERROR) {
-            return false;
+            initBaseRegisters(CEntryPointRuntimeCalls.getHeapBase(isolate));
+            return isAttached0();
         }
 
-        initBaseRegisters(Isolates.getHeapBase(isolate));
-        return isAttached0();
-    }
-
-    @Uninterruptible(reason = "Thread state not yet set up.")
-    @NeverInline("Base registers are set in caller, prevent reads from floating before that.")
-    private static boolean isAttached0() {
-        return VMThreads.isInitialized() && VMThreads.singleton().findIsolateThreadToEnterCurrentOSThread(false).isNonNull();
-    }
-
-    @Snippet(allowMissingProbabilities = true)
-    public static void failFatallySnippet(int code, CCharPointer message) {
-        runtimeCallFailFatally(FAIL_FATALLY, code, message);
-    }
-
-    @Uninterruptible(reason = "Unknown thread state.")
-    @SubstrateForeignCallTarget(stubCallingConvention = false)
-    private static void failFatally(int code, CCharPointer message) {
-        VMThreads.singleton().failFatally(code, message);
+        @Override
+        @AlwaysInline("The caller may have no heap base for a service receiver.")
+        @Uninterruptible(reason = "Unknown thread state.", callerMustBe = true)
+        public void failFatally(int code, CCharPointer message) {
+            VMThreads.singleton().failFatally(code, message);
+        }
     }
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {

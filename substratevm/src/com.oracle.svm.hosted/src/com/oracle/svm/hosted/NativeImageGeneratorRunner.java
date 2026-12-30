@@ -27,6 +27,7 @@ package com.oracle.svm.hosted;
 import java.io.File;
 import java.io.IOException;
 import java.lang.module.ModuleFinder;
+import java.lang.module.ModuleReference;
 import java.lang.module.ResolvedModule;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,16 +61,17 @@ import com.oracle.graal.pointsto.util.ParallelExecutionException;
 import com.oracle.graal.pointsto.util.Timer;
 import com.oracle.graal.pointsto.util.Timer.StopTimer;
 import com.oracle.graal.pointsto.util.TimerCollection;
-import com.oracle.svm.core.JavaMainWrapper;
 import com.oracle.svm.core.NativeImageClassLoaderOptions;
 import com.oracle.svm.core.OS;
+import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.util.ExitStatus;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.util.UserError.UserException;
-import com.oracle.svm.guest.staging.JavaMainWrapperStub;
+import com.oracle.svm.guest.staging.JavaMainWrapper;
+import com.oracle.svm.guest.staging.option.RuntimeBootModuleLayerOptions;
 import com.oracle.svm.hosted.code.CEntryPointData;
 import com.oracle.svm.hosted.image.AbstractImage.NativeImageKind;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
@@ -200,6 +202,12 @@ public class NativeImageGeneratorRunner {
             reportFatalError(err);
             exitStatus = ExitStatus.BUILDER_ERROR.getValue();
         } finally {
+            try {
+                GuestAccess.closeIfInitialized();
+            } catch (Throwable err) {
+                reportFatalError(err);
+                exitStatus = ExitStatus.BUILDER_ERROR.getValue();
+            }
             uninstallNativeImageClassLoader();
             Thread.currentThread().setContextClassLoader(applicationClassLoader);
             if (timerTask != null) {
@@ -314,19 +322,57 @@ public class NativeImageGeneratorRunner {
         }
     }
 
-    private static VMAccess getVmAccess(VMAccess.Builder builder, String[] classpath, String[] originalModulePath, OptionValues options) {
+    private record VMAccessSetup(VMAccess access, ModuleReference runtimeBytecodes) {
+    }
+
+    private static VMAccessSetup getVmAccess(VMAccess.Builder builder, String[] classpath, String[] modulepath, ModuleFinder guestModules, OptionValues options) {
         boolean jvmciGuestEnabled = SubstrateOptions.EnableJVMCIGuest.getValue(options);
 
-        final String[] modulepath = filterModulePath(originalModulePath, jvmciGuestEnabled, builder.isFullyIsolated());
-
+        ModuleReference runtimeBytecodes = null;
         builder.classPath(List.of(classpath));
-        builder.modulePath(List.of(modulepath));
+        List<String> vmModulePath = new ArrayList<>(List.of(modulepath));
+        if (builder.isFullyIsolated()) {
+            /*
+             * The compiler parses snippet bytecodes with guest JVMCI. Expose just these classes
+             * to VMAccess under their original module name for qualified exports. Keep them off
+             * the application module path and out of feature and service discovery.
+             */
+            Module module = NativeImageGeneratorRunner.class.getModule();
+            if (module.getLayer() == null) {
+                throw UserError.abort("The isolated guest requires the Native Image builder to run as a named module.");
+            }
+            if (guestModules.find(module.getName()).isPresent()) {
+                throw UserError.abort("Module %s is reserved for Native Image snippet bytecodes in the isolated guest. Remove it from the application module path.", module.getName());
+            }
+            ResolvedModule resolved = module.getLayer().configuration().findModule(module.getName()).orElseThrow();
+            var location = resolved.reference().location().filter(uri -> "file".equals(uri.getScheme())).orElseThrow(
+                            () -> UserError.abort("The isolated guest requires a file-backed Native Image builder module."));
+            Path snippets = Path.of(location).resolveSibling("guest").resolve("svm-snippets.jar");
+            if (!Files.isRegularFile(snippets)) {
+                throw UserError.abort("Missing Native Image snippet bytecodes for the isolated guest at %s", snippets);
+            }
+            runtimeBytecodes = ModuleFinder.of(snippets).find(module.getName()).orElseThrow(
+                            () -> UserError.abort("Missing module %s in Native Image runtime bytecodes at %s", module.getName(), snippets));
+            vmModulePath.addFirst(snippets.toString());
+            builder.addModule(module.getName());
+            if (!jvmciGuestEnabled) {
+                /*
+                 * The metadata referenced from hub fields implements SharedType. Keep this
+                 * dependency of snippet bytecodes private, even when the image does not use JVMCI.
+                 */
+                Path shared = Path.of(location).resolveSibling("svm-jvmci-shared.jar");
+                if (!Files.isRegularFile(shared)) {
+                    throw UserError.abort("Missing Native Image JVMCI contracts for the isolated guest at %s", shared);
+                }
+                vmModulePath.addFirst(shared.toString());
+                builder.addModule("org.graalvm.nativeimage.jvmci.shared");
+            }
+        }
+        builder.modulePath(vmModulePath);
 
         // Make all modules on the image module path be root modules
         // so that their enclosed types can be looked up via VMAccess.
-        ModuleFinder.of(Stream.of(modulepath).map(Path::of).toArray(Path[]::new))//
-                        .findAll()//
-                        .forEach(ref -> builder.addModule(ref.descriptor().name()));
+        guestModules.findAll().forEach(ref -> builder.addModule(ref.descriptor().name()));
 
         if (builder.isFullyIsolated()) {
             /*
@@ -335,24 +381,113 @@ public class NativeImageGeneratorRunner {
              * execution context.
              */
             builder.systemProperty(ImageInfo.PROPERTY_IMAGE_CODE_KEY, ImageInfo.PROPERTY_IMAGE_CODE_VALUE_BUILDTIME);
+            SharedConstants.forEachMethodHandleProperty((name, value) -> builder.systemProperty(name, System.getProperty(name, value)));
 
-            // Propagate --add-exports into the Espresso guest.
+            // Keep the VM-specific exports separate from the grants requested for the image.
             // GR-73131 will make this non-Espresso specific.
-            List<String> addExports = NativeImageClassLoaderOptions.AddExports.getValue(options).values();
+            List<String> addExports = new ArrayList<>(NativeImageClassLoaderOptions.AddExports.getValue(options).values());
+            /*
+             * Libraries can use JavaArgs in native-image.properties to access guest runtime
+             * classes during initialization. Replay only explicit exports from guest modules to
+             * classpath code. Builder and JDK internals stay private, as do these grants at run time.
+             */
+            for (var grant : NativeImageClassLoaderSupport.builderPackageGrants(RuntimeBootModuleLayerOptions.ADD_EXPORTS_PROPERTY_PREFIX)) {
+                String source = grant.source().getName();
+                if (HostedModuleSupport.STANDARD_GUEST_MODULES.contains(source) && NativeImageClassLoaderSupport.ALL_UNNAMED.equals(grant.targetName())) {
+                    addExports.add(source + "/" + grant.packageName() + "=" + grant.targetName());
+                }
+            }
+            // InvocationHandler.invokeDefault dispatches default SDK registry methods in this module.
+            addExports.add("org.graalvm.nativeimage/org.graalvm.nativeimage.impl=jdk.graal.compiler.espresso.vmaccess.guest");
             addExports.add("java.base/jdk.internal.access=org.graalvm.nativeimage.guest.staging");
+            // The guest reflection accessors implement the JDK's MethodAccessor and ConstructorAccessor.
+            addExports.add("java.base/jdk.internal.reflect=org.graalvm.nativeimage.guest.staging");
+            // DynamicHub implements Class's generic and annotation queries in the guest.
+            addExports.add("java.base/sun.reflect.annotation=org.graalvm.nativeimage.guest.staging");
+            addExports.add("java.base/sun.reflect.generics.factory=org.graalvm.nativeimage.guest.staging");
+            addExports.add("java.base/sun.reflect.generics.repository=org.graalvm.nativeimage.guest.staging");
+            // ProtectionDomainSupport uses the JDK's permission constant.
+            addExports.add("java.base/sun.security.util=org.graalvm.nativeimage.guest.staging");
             // Constructing the guest NMT counters initializes UninterruptibleUtils.AtomicLong.
             addExports.add("java.base/jdk.internal.misc=org.graalvm.nativeimage.guest.staging");
             addExports.add("java.base/jdk.internal.module=org.graalvm.nativeimage.shared");
+            // The guest synthesizes the runtime layer and its class-loader value maps.
+            addExports.add("java.base/jdk.internal.loader=org.graalvm.nativeimage.guest.staging");
+            addExports.add("java.base/jdk.internal.module=org.graalvm.nativeimage.guest.staging");
+            // The guest JNI entry points access Unsafe during initialization.
+            addExports.add("java.base/jdk.internal.misc=org.graalvm.nativeimage.builder");
+            // The annotation parser substitution decodes the image's annotation metadata.
+            addExports.add("java.base/sun.reflect.annotation=org.graalvm.nativeimage.builder");
+            // ProviderConfig uses Debug and the runtime provider factory calls the built-in constructors.
+            addExports.add("java.base/sun.security.util=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.security.provider=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.security.rsa=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.security.ssl=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/com.sun.crypto.provider=org.graalvm.nativeimage.builder");
+            // The method handle substitutions use JDK field accessors and conversions.
+            addExports.add("java.base/jdk.internal.reflect=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.invoke.util=org.graalvm.nativeimage.builder");
+            // Inspect the owning VM's common cleaner and foreign memory sessions for the image heap.
+            addExports.add("java.base/jdk.internal.ref=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.abi=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.layout=org.graalvm.nativeimage.builder");
+            // The runtime linker substitutions call the platform's JDK call arrangers.
+            addExports.add("java.base/jdk.internal.foreign.abi.x64=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.abi.x64.sysv=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.abi.x64.windows=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.abi.aarch64=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.abi.aarch64.linux=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/jdk.internal.foreign.abi.aarch64.macos=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.nio.ch=org.graalvm.nativeimage.builder");
+            // ResourceURLConnection extends the JDK URL handler base class.
+            addExports.add("java.base/sun.net.www=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.net.www.protocol.file=org.graalvm.nativeimage.builder");
+            // JRTSupport supplies resource wrappers for the JDK loader.
+            addExports.add("java.base/jdk.internal.loader=org.graalvm.nativeimage.builder");
+            // Guest locale data comes from the JDK providers and their resource bundle parents.
+            addExports.add("java.base/jdk.internal.access=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.util.locale.provider=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.util.resources=org.graalvm.nativeimage.builder");
+            // Runtime string concatenation calls DecimalDigits and ArraysSupport.
+            addExports.add("java.base/jdk.internal.util=org.graalvm.nativeimage.builder");
+            // Snippets use JVMCI constants and the target architecture's CPU feature enum.
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.code=org.graalvm.nativeimage.builder");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.amd64=org.graalvm.nativeimage.builder");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.aarch64=org.graalvm.nativeimage.builder");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.riscv64=org.graalvm.nativeimage.builder");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.meta=org.graalvm.nativeimage.builder");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.code=org.graalvm.nativeimage.jvmci.shared");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.meta=org.graalvm.nativeimage.jvmci.shared");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=org.graalvm.nativeimage.builder");
             builder.vmOption("java.AddExports=" + String.join(File.pathSeparator, addExports));
 
-            if (jvmciGuestEnabled) {
-                // Guest version of -XX:+EnableJVMCI that is currently passed by
-                // the driver to the builder VM as part of the "graal compiler flags".
-                // See `mx_substratevm.py:compute_graal_compiler_flags_map`
-                builder.vmOption("java.EnableJVMCI=true");
+            var opens = NativeImageClassLoaderOptions.AddOpens.getValue(options).values();
+            if (!opens.isEmpty()) {
+                builder.vmOption("java.AddOpens=" + String.join(File.pathSeparator, opens));
             }
+            var reads = NativeImageClassLoaderOptions.AddReads.getValue(options).values();
+            if (!reads.isEmpty()) {
+                builder.vmOption("java.AddReads=" + String.join(File.pathSeparator, reads));
+            }
+            List<String> nativeAccess = new ArrayList<>(NativeImageClassLoaderOptions.EnableNativeAccess.getValue(options).values());
+            // The private runtime module also owns the platform code that loads built-in libraries.
+            // Mirror the builder's own grant without changing the application's requested grants.
+            Module builderModule = NativeImageGeneratorRunner.class.getModule();
+            if (builderModule.isNativeAccessEnabled() && !nativeAccess.contains(builderModule.getName())) {
+                nativeAccess.add(builderModule.getName());
+            }
+            if (!nativeAccess.isEmpty()) {
+                builder.vmOption("java.EnableNativeAccess=" + String.join(File.pathSeparator, nativeAccess));
+            }
+
+            /*
+             * Snippet node initializers use GraalServices in the build VM. This is independent
+             * of whether the application requests JVMCI modules in the runtime image.
+             */
+            builder.vmOption("java.EnableJVMCI=true");
         }
-        return builder.build();
+        return new VMAccessSetup(builder.build(), runtimeBytecodes);
     }
 
     private static String[] filterModulePath(String[] originalModulePath, boolean jvmciGuestEnabled, boolean isFullyIsolated) {
@@ -394,26 +529,44 @@ public class NativeImageGeneratorRunner {
     public static ImageClassLoader installNativeImageClassLoader(String[] classpath, String[] modulepath, List<String> arguments) {
         NativeImageSystemClassLoader nativeImageSystemClassLoader = NativeImageSystemClassLoader.singleton();
         VMAccess.Builder vmAccessBuilder = GuestAccess.getVmAccessBuilder();
-        final String[] guestModulePath;
+        final String[] builderImageModulePath;
         final Predicate<OptionDescriptors> builderOptionFilter;
         if (vmAccessBuilder.isFullyIsolated()) {
+            /*
+             * Pass only explicit application properties. Copying the builder's property map would
+             * expose its private VM options and overwrite the guest's own VM and JDK properties.
+             */
+            arguments.removeIf(arg -> {
+                if (!arg.startsWith(SubstrateOptions.IMAGE_PROPERTY_PREFIX)) {
+                    return false;
+                }
+                String[] property = arg.substring(SubstrateOptions.IMAGE_PROPERTY_PREFIX.length()).split("=", 2);
+                vmAccessBuilder.systemProperty(property[0], property.length == 1 ? "" : property[1]);
+                return true;
+            });
             // no need for guest modules in the native image class loader if isolated
-            guestModulePath = new String[0];
+            builderImageModulePath = new String[0];
             builderOptionFilter = od -> {
                 Module optionModule = od.getClass().getModule();
-                if (!optionModule.isNamed()) {
-                    return true;
-                }
-                String moduleName = optionModule.getName();
-                return HostedModuleSupport.GUEST_MODULES.stream().noneMatch(moduleName::equals);
+                /*
+                 * Staging and shared descriptors define options consumed by the builder as well
+                 * as by the runtime. Use the builder's module identities for parsing. The guest
+                 * will resolve the corresponding keys in its own module layer.
+                 */
+                return !optionModule.isNamed() || optionModule == JavaMainWrapper.class.getModule() || optionModule == HostedOptionKey.class.getModule() ||
+                                !HostedModuleSupport.GUEST_MODULES.contains(optionModule.getName());
             };
         } else {
-            guestModulePath = modulepath;
+            builderImageModulePath = modulepath;
             builderOptionFilter = null;
         }
-        NativeImageClassLoaderSupport nativeImageClassLoaderSupport = new NativeImageClassLoaderSupport(nativeImageSystemClassLoader.defaultSystemClassLoader, classpath, guestModulePath);
+        NativeImageClassLoaderSupport nativeImageClassLoaderSupport = new NativeImageClassLoaderSupport(nativeImageSystemClassLoader.defaultSystemClassLoader, classpath, builderImageModulePath);
         nativeImageClassLoaderSupport.setupHostedOptionParser(arguments, builderOptionFilter);
-        VMAccess vmAccess = getVmAccess(vmAccessBuilder, classpath, modulepath, nativeImageClassLoaderSupport.getParsedHostedOptions());
+        OptionValues options = nativeImageClassLoaderSupport.getParsedHostedOptions();
+        String[] guestModulePath = filterModulePath(modulepath, SubstrateOptions.EnableJVMCIGuest.getValue(options), vmAccessBuilder.isFullyIsolated());
+        ModuleFinder guestModules = ModuleFinder.of(Stream.of(guestModulePath).map(Path::of).toArray(Path[]::new));
+        VMAccessSetup setup = getVmAccess(vmAccessBuilder, classpath, guestModulePath, guestModules, options);
+        VMAccess vmAccess = setup.access();
         GuestAccess.plantConfiguration(vmAccess);
         nativeImageClassLoaderSupport.setAnnotationExtractor(GuestAnnotationAccess.initializeBackends());
         nativeImageClassLoaderSupport.setupLibGraalClassLoader();
@@ -449,7 +602,7 @@ public class NativeImageGeneratorRunner {
 
         checkCommonPool(nativeImageClassLoader);
 
-        return new ImageClassLoader(NativeImageGenerator.getTargetPlatform(nativeImageClassLoader), nativeImageClassLoaderSupport);
+        return new ImageClassLoader(NativeImageGenerator.getTargetPlatform(nativeImageClassLoader), nativeImageClassLoaderSupport, guestModules, setup.runtimeBytecodes());
     }
 
     /**
@@ -737,20 +890,10 @@ public class NativeImageGeneratorRunner {
         return new MainEntryPoint(mainEntryMethod, () -> CEntryPointData.create(mainEntryMethod, imageKind.mainEntryPointName));
     }
 
-    /**
-     * Returns the native-image C entry point that wraps application Java main invocation.
-     * <p>
-     * Fully isolated Terminus builds resolve this entry point from the guest context and use the
-     * intentionally inert {@link JavaMainWrapperStub}. Normal builds use
-     * {@link JavaMainWrapper#run(int, CCharPointerPointer)}. GR-72850 tracks a single Java main
-     * wrapper path for both cases.
-     */
+    /** Returns the Java launcher entry point in the guest context. */
     protected ResolvedJavaMethod getMainEntryMethod(@SuppressWarnings("unused") ImageClassLoader classLoader) throws NoSuchMethodException {
         GuestAccess access = GuestAccess.get();
-        if (access.isFullyIsolated()) {
-            return access.lookupMethod(access.lookupType(JavaMainWrapperStub.class), "run", int.class, CCharPointerPointer.class);
-        }
-        return access.lookupMethod(JavaMainWrapper.class.getDeclaredMethod("run", int.class, CCharPointerPointer.class));
+        return access.lookupMethod(access.lookupType(JavaMainWrapper.class), "run", int.class, CCharPointerPointer.class);
     }
 
     public static boolean verifyValidJavaVersionAndPlatform() {

@@ -58,7 +58,9 @@ import org.graalvm.nativeimage.impl.InternalPlatform;
 import com.oracle.svm.core.GCRelatedMXBeans;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.image.DisallowedImageHeapObjects;
 import com.oracle.svm.core.jfr.HasJfrSupport;
+import com.oracle.svm.core.thread.ThreadListenerSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.core.thread.ThreadListener;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
@@ -68,10 +70,9 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.HostModuleUtil;
-import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.sun.jmx.mbeanserver.MXBeanLookup;
 
 /**
@@ -111,8 +112,6 @@ import com.sun.jmx.mbeanserver.MXBeanLookup;
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class ManagementSupport implements ThreadListener {
-    private static final Class<? extends PlatformManagedObject> FLIGHT_RECORDER_MX_BEAN_CLASS = getFlightRecorderMXBeanClass();
-
     private final MXBeans mxBeans = new MXBeans();
     private final SubstrateThreadMXBean threadMXBean;
 
@@ -122,7 +121,18 @@ public final class ManagementSupport implements ThreadListener {
     private MBeanServer platformMBeanServer;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public ManagementSupport(SubstrateRuntimeMXBean runtimeMXBean, SubstrateThreadMXBean threadMXBean) {
+    public static void install() {
+        SubstrateRuntimeMXBean runtimeMXBean = new SubstrateRuntimeMXBean();
+        ImageSingletons.add(SubstrateRuntimeMXBean.class, runtimeMXBean);
+        SubstrateThreadMXBean threadMXBean = new SubstrateThreadMXBean();
+        ImageSingletons.add(SubstrateThreadMXBean.class, threadMXBean);
+        ManagementSupport support = new ManagementSupport(runtimeMXBean, threadMXBean);
+        ImageSingletons.add(ManagementSupport.class, support);
+        ThreadListenerSupport.get().register(support);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private ManagementSupport(SubstrateRuntimeMXBean runtimeMXBean, SubstrateThreadMXBean threadMXBean) {
         SubstrateClassLoadingMXBean classLoadingMXBean = new SubstrateClassLoadingMXBean();
         SubstrateCompilationMXBean compilationMXBean = new SubstrateCompilationMXBean();
         this.threadMXBean = threadMXBean;
@@ -135,8 +145,11 @@ public final class ManagementSupport implements ThreadListener {
 
         /* Register MXBean suppliers for beans that need a more complex logic. */
         mxBeans.addSingleton(getOsMXBeanInterface(), (PlatformManagedObjectSupplier) this::getOsMXBean);
-        if (FLIGHT_RECORDER_MX_BEAN_CLASS != null) {
-            mxBeans.addSingleton(FLIGHT_RECORDER_MX_BEAN_CLASS, (PlatformManagedObjectSupplier) this::getFlightRecorderMXBean);
+        // Each VM resolves its own optional management interface and creates its own supplier.
+        if (JdkManagementJfrModulePresent.isPresent()) {
+            @SuppressWarnings("unchecked")
+            var flightRecorderInterface = (Class<? extends PlatformManagedObject>) ReflectionUtil.lookupClass(false, "jdk.management.jfr.FlightRecorderMXBean", null);
+            mxBeans.addSingleton(flightRecorderInterface, (PlatformManagedObjectSupplier) this::getFlightRecorderMXBean);
         }
     }
 
@@ -221,21 +234,7 @@ public final class ManagementSupport implements ThreadListener {
             return false;
         }
 
-        for (Class<? extends PlatformManagedObject> clazz : ManagementFactory.getPlatformManagementInterfaces()) {
-            if (clazz.isInstance(object) && ManagementFactory.getPlatformMXBeans(clazz).contains(object)) {
-                /*
-                 * Object is provided by the hosting HotSpot VM. It must not be reachable in the
-                 * image heap, because it is for the wrong VM.
-                 */
-                return true;
-            }
-        }
-
-        /*
-         * Object provided neither by our registry nor by the hosting HotSpot VM, i.e., it is
-         * provided by the application. This is allowed.
-         */
-        return false;
+        return DisallowedImageHeapObjects.isManagementFactoryBean(object);
     }
 
     public synchronized MBeanServer getPlatformMBeanServer() {
@@ -314,21 +313,6 @@ public final class ManagementSupport implements ThreadListener {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    @SuppressWarnings("unchecked")
-    private static Class<? extends PlatformManagedObject> getFlightRecorderMXBeanClass() {
-        var jfrModule = JVMCIReflectionUtil.bootModuleLayer().findModule("jdk.management.jfr");
-        if (jfrModule.isPresent()) {
-            HostModuleUtil.addReads(ManagementSupport.class, jfrModule.get());
-            try {
-                return (Class<? extends PlatformManagedObject>) Class.forName("jdk.management.jfr.FlightRecorderMXBean", false, Object.class.getClassLoader());
-            } catch (ClassNotFoundException ex) {
-                throw VMError.shouldNotReachHere(ex);
-            }
-        }
-        return null;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
     private static Class<? extends PlatformManagedObject> getOsMXBeanInterface() {
         if (Platform.includedIn(InternalPlatform.PLATFORM_JNI.class)) {
             return Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)
@@ -349,7 +333,11 @@ public final class ManagementSupport implements ThreadListener {
     public static class JdkManagementJfrModulePresent implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return FLIGHT_RECORDER_MX_BEAN_CLASS != null;
+            return isPresent();
+        }
+
+        static boolean isPresent() {
+            return ModuleLayer.boot().findModule("jdk.management.jfr").isPresent();
         }
     }
 

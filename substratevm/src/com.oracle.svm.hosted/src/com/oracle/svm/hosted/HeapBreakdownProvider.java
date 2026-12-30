@@ -24,11 +24,11 @@
  */
 package com.oracle.svm.hosted;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +48,6 @@ import com.oracle.svm.core.jdk.resources.ResourceStorageEntryBase;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.FeatureImpl.BeforeImageWriteAccessImpl;
 import com.oracle.svm.hosted.ProgressReporter.LinkStrategy;
 import com.oracle.svm.hosted.ProgressReporterJsonHelper.ImageDetailKey;
@@ -56,15 +55,21 @@ import com.oracle.svm.hosted.image.NativeImageHeap.ObjectInfo;
 import com.oracle.svm.hosted.meta.HostedClass;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
-import com.oracle.svm.shared.util.ReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class HeapBreakdownProvider {
     private static final String BYTE_ARRAY_PREFIX = "byte[] for ";
-    private static final Field STRING_VALUE = ReflectionUtil.lookupField(String.class, "value");
+    private Map<byte[], JavaConstant> guestResourceContents;
+
+    /** Use the same arrays that were published in the guest when accounting for resource data. */
+    void setGuestResourceContents(Map<byte[], JavaConstant> contents) {
+        guestResourceContents = contents;
+    }
 
     protected ImageHeapPartition[] allImageHeapPartitions;
     private int graphEncodingByteLength = -1;
@@ -113,12 +118,15 @@ public class HeapBreakdownProvider {
 
         Map<HostedClass, HeapBreakdownEntry> classToDataMap = new HashMap<>();
         HostedType byteArrayType = metaAccess.lookupJavaType(byte[].class);
-        Map<byte[], ObjectInfo> currentLayerByteArrays = new IdentityHashMap<>();
+        HostedType stringType = metaAccess.lookupJavaType(String.class);
+        GuestAccess guest = GuestAccess.get();
+        var stringValue = JVMCIReflectionUtil.getUniqueDeclaredField(guest.elements.java_lang_String, "value");
+        var reflection = guest.getProviders().getConstantReflection();
+        Map<JavaConstant, ObjectInfo> currentLayerByteArrays = new HashMap<>();
         Set<ObjectInfo> usedByteArrays = Collections.newSetFromMap(new IdentityHashMap<>());
 
         long totalObjectSize = 0;
-        List<byte[]> stringByteArrays = new ArrayList<>();
-        Set<byte[]> seenStringByteArrays = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<JavaConstant> stringByteArrays = new HashSet<>();
         for (ObjectInfo o : access.getImage().getHeap().getObjects()) {
             if (o.getConstant().isWrittenInPreviousLayer()) {
                 continue;
@@ -128,21 +136,16 @@ public class HeapBreakdownProvider {
             HeapBreakdownEntry heapBreakdownEntry = classToDataMap.computeIfAbsent(o.getClazz(), HeapBreakdownEntry::of);
             heapBreakdownEntry.add(objectSize);
             heapBreakdownEntry.addPartition(o.getPartition(), allImageHeapPartitions);
-            if (o.getClazz().equals(byteArrayType)) {
-                Object object = o.getObject();
-                if (object instanceof byte[] bytes) {
-                    currentLayerByteArrays.put(bytes, o);
-                }
-            }
-            if (o.getObject() instanceof String string) {
-                byte[] bytes = getInternalByteArray(string);
-                /* Ensure every byte[] is counted only once. */
-                if (seenStringByteArrays.add(bytes)) {
-                    stringByteArrays.add(bytes);
+            // Materializing a guest byte[] in the builder would lose its identity and shared uses.
+            if (o.getConstant().isBackedByHostedObject()) {
+                JavaConstant value = o.getConstant().getHostedObject();
+                if (o.getClazz().equals(byteArrayType)) {
+                    currentLayerByteArrays.put(value, o);
+                } else if (o.getClazz().equals(stringType)) {
+                    stringByteArrays.add(reflection.readFieldValue(stringValue, value));
                 }
             }
         }
-        seenStringByteArrays.clear();
 
         /* Prepare to break down byte[] data in more detail. */
         HeapBreakdownEntry byteArrayEntry = classToDataMap.remove(byteArrayType);
@@ -179,7 +182,7 @@ public class HeapBreakdownProvider {
         }
         ProgressReporter reporter = ProgressReporter.singleton();
         long resourcesByteArraySize = 0;
-        List<byte[]> resourceByteArrays = new ArrayList<>();
+        List<JavaConstant> resourceByteArrays = new ArrayList<>();
         /*
          * GR-57350: The first part of this condition can be removed once resources are adapted for
          * Layered Images.
@@ -191,7 +194,7 @@ public class HeapBreakdownProvider {
                     for (byte[] resource : resourceList.getValueUnconditionally().getData()) {
                         long resourceByteArraySize = ObjectLayoutCompilerSupport.getArraySize(objectLayout, JavaKind.Byte, resource.length, true);
                         resourcesByteArraySize += resourceByteArraySize;
-                        resourceByteArrays.add(resource);
+                        resourceByteArrays.add(guestResourceContents == null ? guest.getSnippetReflection().forObject(resource) : guestResourceContents.get(resource));
                     }
                 }
             }
@@ -215,10 +218,10 @@ public class HeapBreakdownProvider {
         setBreakdownEntries(entries);
     }
 
-    private static ByteArrayUsage consumeByteArrays(Map<byte[], ObjectInfo> currentLayerByteArrays, Set<ObjectInfo> usedByteArrays, List<byte[]> byteArrays) {
+    private static ByteArrayUsage consumeByteArrays(Map<JavaConstant, ObjectInfo> currentLayerByteArrays, Set<ObjectInfo> usedByteArrays, Iterable<JavaConstant> byteArrays) {
         long byteSize = 0;
         int count = 0;
-        for (byte[] array : byteArrays) {
+        for (JavaConstant array : byteArrays) {
             ObjectInfo objectInfo = currentLayerByteArrays.get(array);
             if (objectInfo != null && usedByteArrays.add(objectInfo)) {
                 byteSize += objectInfo.getSize();
@@ -243,14 +246,6 @@ public class HeapBreakdownProvider {
     }
 
     private record ByteArrayUsage(long byteSize, int count) {
-    }
-
-    private static byte[] getInternalByteArray(String string) {
-        try {
-            return ((byte[]) STRING_VALUE.get(string));
-        } catch (ReflectiveOperationException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
     }
 
     public abstract static class HeapBreakdownEntry {

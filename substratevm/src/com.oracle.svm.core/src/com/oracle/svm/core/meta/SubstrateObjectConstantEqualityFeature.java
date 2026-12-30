@@ -26,6 +26,7 @@ package com.oracle.svm.core.meta;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -46,6 +47,7 @@ final class SubstrateObjectConstantEqualityFeature implements InternalFeature {
     public void duringSetup(DuringSetupAccess access) {
         if (!ImageSingletons.contains(ObjectConstantEquality.class)) {
             ImageSingletons.add(ObjectConstantEquality.class, new SubstrateObjectConstantEquality());
+            GuestImageSingletonSupport.installRuntimeInstance(SubstrateObjectConstantEquality.class, ObjectConstantEquality.class);
         }
     }
 }

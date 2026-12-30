@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.heap;
 
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -38,9 +37,12 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.HeapDumpSupport;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.heap.dump.HProfType;
 import com.oracle.svm.core.heap.dump.HeapDumpMetadata;
 import com.oracle.svm.core.heap.dump.HeapDumpStartupHook;
@@ -51,8 +53,6 @@ import com.oracle.svm.core.heap.dump.HeapDumping;
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.hub.DynamicHubUtils;
-import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.util.ByteArrayReader;
@@ -68,11 +68,13 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks.LayeredSingletonInstantiator;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.util.TypeConversion;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
 /**
@@ -104,32 +106,37 @@ public class HeapDumpFeature implements InternalFeature {
             ImageSingletons.add(HeapDumpSupport.class, heapDumpSupport);
             ImageSingletons.add(HeapDumping.class, heapDumpSupport);
             ImageSingletons.add(HeapDumpMetadata.class, new HeapDumpMetadata());
+            GuestImageSingletonSupport.installRuntimeInstance(HeapDumpSupportImpl.class, HeapDumpSupport.class, HeapDumping.class);
+            GuestImageSingletonSupport.installRuntimeInstance(HeapDumpMetadata.class, HeapDumpMetadata.class);
         }
         ImageSingletons.add(HeapDumpMetadata.HeapDumpEncodedData.class, new HeapDumpMetadata.HeapDumpEncodedData());
+        GuestImageSingletonSupport.installRuntimeInstance(HeapDumpMetadata.HeapDumpEncodedData.class, HeapDumpMetadata.HeapDumpEncodedData.class);
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         /* Heap dumping on signal and on OutOfMemoryError are opt-in features. */
         if (VMInspectionOptions.hasHeapDumpSupport() && ImageLayerBuildingSupport.firstImageBuild()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new HeapDumpStartupHook());
-            RuntimeSupport.getRuntimeSupport().addTearDownHook(new HeapDumpTeardownHook());
+            GuestRuntimeHooks.addStartupHook(HeapDumpStartupHook.class);
+            GuestRuntimeHooks.addTearDownHook(HeapDumpTeardownHook.class);
         }
     }
 
     @Override
     public void afterAnalysis(AfterAnalysisAccess access) {
-        Field dataField = ReflectionUtil.lookupField(HeapDumpMetadata.HeapDumpEncodedData.class, "data");
-        isDataFieldReachable = access.isReachable(dataField);
+        ResolvedJavaField dataField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(HeapDumpMetadata.HeapDumpEncodedData.class), "data");
+        isDataFieldReachable = ((JVMCIFeatureAccess.AfterAnalysisAccess) access).isReachable(dataField);
     }
 
     @Override
     public void afterCompilation(Feature.AfterCompilationAccess access) {
         if (isDataFieldReachable) {
             AfterCompilationAccessImpl accessImpl = (AfterCompilationAccessImpl) access;
-            byte[] metadata = encodeMetadata(accessImpl.getTypes());
-            HeapDumpMetadata.HeapDumpEncodedData.setData(metadata);
-            access.registerAsImmutable(metadata);
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant metadata = guest.getSnippetReflection().forObject(encodeMetadata(accessImpl.getTypes()));
+            var setData = guest.lookupMethod(guest.lookupType(HeapDumpMetadata.HeapDumpEncodedData.class), "setData", byte[].class);
+            guest.invokeStatic(setData, metadata);
+            accessImpl.registerAsImmutable(metadata);
         }
     }
 
@@ -176,7 +183,7 @@ public class HeapDumpFeature implements InternalFeature {
         SymbolEncoder symbolEncoder = SymbolEncoder.singleton();
         for (SharedType type : types) {
             if (type.isInstanceClass()) {
-                int typeId = DynamicHubUtils.getHub(type).getTypeID();
+                int typeId = type.getTypeID();
                 if (typeId <= prevLayersMaxTypeId) {
                     /* This type's information has been installed in a prior layer. */
                     continue;

@@ -33,13 +33,12 @@ import org.graalvm.nativeimage.ProcessProperties;
 import org.graalvm.nativeimage.impl.HeapDumpSupport;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.TimeUtils;
 
-import jdk.graal.compiler.api.replacements.Fold;
-
 public abstract class HeapDumping implements HeapDumpSupport {
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static HeapDumping singleton() {
         return ImageSingletons.lookup(HeapDumping.class);
     }

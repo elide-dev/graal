@@ -24,21 +24,24 @@
  */
 package com.oracle.svm.core.thread;
 
-import java.lang.reflect.Field;
 import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
-import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
+import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateControlFlowIntegrityFeature;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
+import com.oracle.svm.core.graal.nodes.NewStoredContinuationNode;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuationAllocation;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
-import com.oracle.svm.core.heap.StoredContinuationAccess;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.shared.singletons.ImageSingletonLoader;
@@ -49,8 +52,21 @@ import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
+
+import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInlineOnlyInvocationPlugin;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
+import jdk.graal.compiler.nodes.java.ArrayLengthNode;
+import jdk.graal.compiler.phases.util.Providers;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = ContinuationsFeature.LayeredCallbacks.class)
 @AutomaticallyRegisteredFeature
@@ -78,15 +94,19 @@ public class ContinuationsFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         VMError.guarantee(supported == null);
 
-        /* If continuations are not supported, "virtual" threads are bound to platform threads. */
+        GuestAccess guest = GuestAccess.get();
+        boolean guestSupportsContinuations = false;
         if (SubstrateOptions.VMContinuations.getValue()) {
-            boolean hostSupport = jdk.internal.vm.ContinuationSupport.isSupported();
-            if (!hostSupport) {
-                if (SubstrateOptions.VMContinuations.hasBeenSet()) {
-                    throw UserError.abort("Continuation support has been explicitly enabled with option %s but is not available in the host VM", SubstrateOptions.VMContinuations.getName());
-                }
-            }
-            supported = hostSupport && !DeoptimizationSupport.enabled() && !SubstrateOptions.useLLVMBackend() && SubstrateControlFlowIntegrity.singleton().continuationsSupported();
+            var query = guest.lookupMethod(guest.lookupType(jdk.internal.vm.ContinuationSupport.class), "isSupported");
+            guestSupportsContinuations = guest.invokeStatic(query).asBoolean();
+            /*
+             * An isolated guest may only provide bound virtual threads. The image has its own
+             * implementation of continuations and need not inherit this limitation.
+             */
+            boolean available = guest.isFullyIsolated() || guestSupportsContinuations;
+            UserError.guarantee(available || !SubstrateOptions.VMContinuations.hasBeenSet(),
+                            "Continuation support has been explicitly enabled with option %s but is not available in the host VM", SubstrateOptions.VMContinuations.getName());
+            supported = available && !DeoptimizationSupport.enabled() && !SubstrateOptions.useLLVMBackend() && SubstrateControlFlowIntegrity.singleton().continuationsSupported();
             UserError.guarantee(supported || !SubstrateOptions.VMContinuations.hasBeenSet(),
                             "Continuation support has been explicitly enabled with option %s but is not available " +
                                             "because of the runtime compilation, LLVM backend, or control flow integrity features.",
@@ -94,14 +114,14 @@ public class ContinuationsFeature implements InternalFeature {
         } else {
             supported = false;
         }
-        if (!supported) {
+        if (!supported || !guestSupportsContinuations) {
             /*
-             * Thread.ofVirtual() creates bound virtual threads, but VirtualThread code can also
-             * become reachable via the Preserve option or reflection. Ensure that calls at runtime
-             * fail in the Continuation initializer.
+             * The JDK initializer checks ContinuationSupport.isSupported(). Run it after the
+             * substitution takes effect so that the image can use its own implementation. If
+             * support is disabled, the initializer will reject direct uses of Continuation.
              */
             JVMCIRuntimeClassInitializationSupport rci = JVMCIRuntimeClassInitializationSupport.singleton();
-            rci.initializeAtRunTime("jdk.internal.vm.Continuation", "Host continuations are not supported");
+            rci.initializeAtRunTime("jdk.internal.vm.Continuation", "Continuation support differs between the guest and the image or is disabled");
         }
 
         if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
@@ -110,30 +130,55 @@ public class ContinuationsFeature implements InternalFeature {
     }
 
     @Override
+    public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
+        Registration registration = new Registration(plugins.getInvocationPlugins(), StoredContinuationAllocation.class);
+        registration.register(new RequiredInlineOnlyInvocationPlugin("allocateWords", int.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod method, Receiver receiver, ValueNode wordCount) {
+                var metaAccess = b.getMetaAccess();
+                b.addPush(JavaKind.Object, new NewStoredContinuationNode(metaAccess.lookupJavaType(StoredContinuation.class), metaAccess.lookupJavaType(Word.class), wordCount));
+                return true;
+            }
+        });
+        registration.register(new RequiredInlineOnlyInvocationPlugin("arrayLength", StoredContinuation.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod method, Receiver receiver, ValueNode continuation) {
+                return ArrayLengthNode.intrinsify(b, continuation);
+            }
+        });
+    }
+
+    @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (isSupported()) {
             if (!ImageSingletons.contains(ContinuationSupport.class) && ImageLayerBuildingSupport.firstImageBuild()) {
                 ImageSingletons.add(ContinuationSupport.class, new ContinuationSupport());
+                GuestImageSingletonSupport.installRuntimeInstance(ContinuationSupport.class, ContinuationSupport.class);
             }
 
-            Field ipField = ReflectionUtil.lookupField(StoredContinuation.class, "ip");
-            access.registerAsAccessed(ipField);
-            Field originalCarrierSPField = ReflectionUtil.lookupField(StoredContinuation.class, "originalCarrierSP");
-            access.registerAsAccessed(originalCarrierSPField);
-
-            access.registerReachabilityHandler(_ -> access.registerAsInHeap(StoredContinuation.class),
-                            ReflectionUtil.lookupMethod(StoredContinuationAccess.class, "allocate", int.class));
+            var jvmci = (JVMCIFeatureAccess.BeforeAnalysisAccess) access;
+            var metaAccess = jvmci.getMetaAccess();
+            var continuation = metaAccess.lookupJavaType(StoredContinuation.class);
+            jvmci.registerAsAccessed(JVMCIReflectionUtil.getUniqueDeclaredField(continuation, "ip"));
+            jvmci.registerAsAccessed(JVMCIReflectionUtil.getUniqueDeclaredField(continuation, "originalCarrierSP"));
+            jvmci.registerJVMCIReachabilityHandler(_ -> jvmci.registerAsInHeap(continuation),
+                            JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, StoredContinuationAllocation.class, "allocate", int.class));
         } else {
-            access.registerReachabilityHandler(_ -> VMError.shouldNotReachHere("Virtual threads internals are reachable but support is not available or active."), StoredContinuationAccess.class);
+            access.registerReachabilityHandler(_ -> VMError.shouldNotReachHere("Virtual threads internals are reachable but support is not available or active."), StoredContinuationAllocation.class);
         }
     }
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
         if (isSupported() && ImageLayerBuildingSupport.firstImageBuild()) {
-            Field ipField = ReflectionUtil.lookupField(StoredContinuation.class, "ip");
-            long offset = access.objectFieldOffset(ipField);
+            var jvmci = (JVMCIFeatureAccess.BeforeCompilationAccess) access;
+            long offset = jvmci.objectFieldOffset(JVMCIReflectionUtil.getUniqueDeclaredField(jvmci.getMetaAccess(), StoredContinuation.class, "ip"));
             ContinuationSupport.singleton().setIPOffset(offset);
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                var setter = guest.lookupMethod(guest.lookupType(ContinuationSupport.class), "setIPOffset", long.class);
+                guest.invoke(setter, GuestImageSingletonSupport.lookup(ContinuationSupport.class), JavaConstant.forLong(offset));
+            }
         }
     }
 

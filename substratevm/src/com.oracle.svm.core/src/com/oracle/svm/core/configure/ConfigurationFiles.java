@@ -214,7 +214,14 @@ public final class ConfigurationFiles {
         return files;
     }
 
-    public static List<URL> findConfigurationResources(String fileName, ClassLoader classLoader) {
+    @FunctionalInterface
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public interface ResourceLookup {
+        Enumeration<URL> getResources(String name) throws IOException;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static List<URL> findConfigurationResources(String fileName, ResourceLookup lookup) {
         List<URL> resources = new ArrayList<>();
         for (String root : Options.ConfigurationResourceRoots.getValue().values()) {
             /*
@@ -228,7 +235,7 @@ public final class ConfigurationFiles {
             try {
                 String lockPath = relativeRoot.isEmpty() ? ConfigurationFile.LOCK_FILE_NAME
                                 : (relativeRoot + '/' + ConfigurationFile.LOCK_FILE_NAME);
-                Enumeration<URL> resource = classLoader.getResources(lockPath);
+                Enumeration<URL> resource = lookup.getResources(lockPath);
                 if (resource != null && resource.hasMoreElements()) {
                     throw foundLockFile("Configuration resource root '" + root + "'");
                 }
@@ -236,7 +243,7 @@ public final class ConfigurationFiles {
             }
             String relativePath = relativeRoot.isEmpty() ? fileName : (relativeRoot + '/' + fileName);
             try {
-                for (Enumeration<URL> e = classLoader.getResources(relativePath); e.hasMoreElements();) {
+                for (Enumeration<URL> e = lookup.getResources(relativePath); e.hasMoreElements();) {
                     resources.add(e.nextElement());
                 }
             } catch (IOException e) {

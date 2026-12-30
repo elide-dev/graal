@@ -24,13 +24,14 @@
  */
 package com.oracle.svm.hosted.image;
 
-import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.code.InstantReferenceAdjuster;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.util.GuestAccess;
 
+import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 
 public class HostedInstantReferenceAdjuster extends InstantReferenceAdjuster {
@@ -44,6 +45,7 @@ public class HostedInstantReferenceAdjuster extends InstantReferenceAdjuster {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     @Platforms(Platform.HOSTED_ONLY.class)
     protected Object getObject(JavaConstant constant) {
-        return snippetReflection.asObject(Object.class, constant);
+        /* Isolated code info retains constants for verification and later guest installation. */
+        return GuestAccess.get().isFullyIsolated() ? constant : snippetReflection.asObject(Object.class, constant);
     }
 }

@@ -159,21 +159,17 @@ public class ClassInitializationFeature implements InternalFeature {
     }
 
     @SuppressWarnings("unused")
-    public void checkImageHeapInstance(Object obj) {
+    public void checkImageHeapInstance(JavaConstant instance) {
         /*
          * Note that initializeAtBuildTime also memoizes the class as InitKind.BUILD_TIME, which
          * means that the user cannot later manually register it as RERUN or RUN_TIME.
          */
-        /*
-         * GR-73164: Reachable-object validation still materializes the guest constant as a builder
-         * object. Remove this conversion when that path becomes constant-native.
-         */
-        ResolvedJavaType guestType = obj == null ? null : GuestAccess.get().lookupType(obj.getClass());
-        if (guestType != null && !classInitializationSupport.maybeInitializeAtBuildTime(guestType)) {
-            String typeName = obj.getClass().getTypeName();
+        ResolvedJavaType guestType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(instance);
+        if (!classInitializationSupport.maybeInitializeAtBuildTime(guestType)) {
+            String typeName = JVMCIReflectionUtil.getTypeName(guestType);
             String proxyLambdaInterfaceCSV = null;
             String proxyLambdaInterfaceList = null;
-            boolean proxyOrLambda = ClassInitializationSupport.isProxyOrLambda(obj);
+            boolean proxyOrLambda = ClassInitializationSupport.isProxyOrLambda(guestType);
             if (proxyOrLambda) {
                 proxyLambdaInterfaceCSV = StreamSupport.stream(ClassInitializationSupport.allInterfaces(guestType).spliterator(), false)
                                 .map(JVMCIReflectionUtil::getTypeName)
@@ -200,7 +196,7 @@ public class ClassInitializationFeature implements InternalFeature {
                                                             "initialize-at-build-time", true, true),
                                             proxyOrLambda ? proxyLambdaInterfaceList : "'" + typeName + "'");
 
-            msg += classInitializationSupport.objectInstantiationTraceMessage(obj, "2) ", culprit -> {
+            msg += classInitializationSupport.objectInstantiationTraceMessage(instance, guestType, proxyOrLambda, "2) ", culprit -> {
                 if (culprit == null) {
                     return "If it is not intended that objects of type '" + typeName + "' are persisted in the image heap, examine the stack trace and use " +
                                     SubstrateOptionsParser.commandArgument(ClassInitializationOptions.ClassInitialization, "<culprit>", "initialize-at-run-time", true, true) +

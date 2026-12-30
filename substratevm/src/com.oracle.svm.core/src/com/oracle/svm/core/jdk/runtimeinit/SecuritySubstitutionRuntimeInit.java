@@ -38,6 +38,7 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.jdk.LayeredSecurityProvidersSupport;
 import com.oracle.svm.core.jdk.RuntimeSecurityProvidersSupport;
 import com.oracle.svm.core.jdk.SecurityProvidersInitializedAtRunTime;
+import com.oracle.svm.guest.staging.core.jdk.RuntimeSecurityProviderConfiguration;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
@@ -59,7 +60,7 @@ final class Target_java_security_Security_SecPropLoader {
      */
     @Substitute
     private static void loadMaster() {
-        Target_java_security_Security.props = RuntimeSecurityProvidersSupport.singleton().getSavedInitialSecurityProperties();
+        Target_java_security_Security.props = RuntimeSecurityProviderConfiguration.singleton().getSavedInitialSecurityProperties();
     }
 }
 
@@ -160,7 +161,7 @@ final class Target_sun_security_jca_ProviderConfig {
             }
             // Create providers which are in java.base directly
             if (LayeredSecurityProvidersSupport.isBuiltInProvider(provName)) {
-                provider = RuntimeSecurityProvidersSupport.singleton().loadBuiltInProvider(provName, debug);
+                provider = RuntimeSecurityProvidersSupport.loadBuiltInProvider(provName, debug);
             } else {
                 if (isLoading) {
                     /*

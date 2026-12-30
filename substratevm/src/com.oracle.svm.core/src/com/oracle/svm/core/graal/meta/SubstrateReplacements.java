@@ -64,6 +64,7 @@ import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugOptions;
 import jdk.graal.compiler.graph.NodeSourcePosition;
+import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.GraphEncoder;
 import jdk.graal.compiler.nodes.Invoke;
@@ -89,6 +90,7 @@ import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
 import jdk.graal.compiler.replacements.ConstantBindingParameterPlugin;
 import jdk.graal.compiler.replacements.PEGraphDecoder;
 import jdk.graal.compiler.replacements.ReplacementsImpl;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.graal.compiler.replacements.SnippetTemplateRegistry;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.code.TargetDescription;
@@ -280,6 +282,13 @@ public class SubstrateReplacements extends ReplacementsImpl {
             };
 
             graphDecoder.decode(method);
+
+            // Delayed plugins must consume builder metadata before the snippet is transplanted.
+            if (args != null) {
+                for (ConstantNode node : result.getNodes().filter(ConstantNode.class)) {
+                    VMError.guarantee(!(node.getValue() instanceof SnippetObjectConstant) || node.hasNoUsages(), "Compiler constant escaped decoding of %s: %s", method, node);
+                }
+            }
 
             assert result.verify();
             return result;

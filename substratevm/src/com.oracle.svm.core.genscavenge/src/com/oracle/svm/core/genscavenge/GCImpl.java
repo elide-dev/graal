@@ -46,6 +46,7 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
@@ -55,15 +56,15 @@ import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 import com.oracle.svm.core.code.RuntimeCodeInstallation;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
 import com.oracle.svm.core.genscavenge.BasicCollectionPolicies.NeverCollect;
 import com.oracle.svm.core.genscavenge.HeapAccounting.HeapSizes;
-import com.oracle.svm.core.genscavenge.HeapChunk.Header;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.heap.AbstractPinnedObjectSupport;
 import com.oracle.svm.core.heap.CodeReferenceMapDecoder;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.heap.GC;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.core.heap.NoAllocationVerifier;
@@ -80,13 +81,11 @@ import com.oracle.svm.core.heap.UninterruptibleObjectReferenceVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
-import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jfr.JfrGCWhen;
 import com.oracle.svm.core.jfr.JfrTicks;
 import com.oracle.svm.core.jfr.events.AllocationRequiringGCEvent;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
@@ -106,9 +105,11 @@ import com.oracle.svm.guest.staging.hub.HubType;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
@@ -151,7 +152,7 @@ public final class GCImpl implements GC {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     GCImpl() {
-        if (ImageLayerBuildingSupport.firstImageBuild()) {
+        if (BuilderImageLayerBuildingSupport.firstImageBuild()) {
             RuntimeSupport.getRuntimeSupport().addTearDownHook(_ -> printGCSummary());
         }
     }
@@ -559,7 +560,7 @@ public final class GCImpl implements GC {
         return AssertionsSupport.singleton().desiredAssertionStatus(GCImpl.class);
     }
 
-    @Fold
+    @GuestFold
     public static GCImpl getGCImpl() {
         GCImpl gcImpl = HeapImpl.getGCImpl();
         assert gcImpl != null;
@@ -1241,7 +1242,7 @@ public final class GCImpl implements GC {
         return TimeUtils.millisSinceNanos(start);
     }
 
-    @Fold
+    @GuestFold
     public static GCAccounting getAccounting() {
         return GCImpl.getGCImpl().accounting;
     }
@@ -1257,7 +1258,7 @@ public final class GCImpl implements GC {
         return getPolicy() instanceof NeverCollect;
     }
 
-    @Fold
+    @GuestFold
     GreyToBlackObjectVisitor getGreyToBlackObjectVisitor() {
         return greyToBlackObjectVisitor;
     }
@@ -1305,11 +1306,11 @@ public final class GCImpl implements GC {
              * NullPointerExceptions fatal errors. This ensures that we fail early at the place
              * where the fatal error reporting can still dump the full stack trace.
              */
-            ImplicitExceptions.activateImplicitExceptionsAreFatal();
+            ImplicitExceptionRuntimeCalls.activateImplicitExceptionsAreFatal();
             try {
                 HeapImpl.getGCImpl().collectOperation(data);
             } finally {
-                ImplicitExceptions.deactivateImplicitExceptionsAreFatal();
+                ImplicitExceptionRuntimeCalls.deactivateImplicitExceptionsAreFatal();
             }
         }
 

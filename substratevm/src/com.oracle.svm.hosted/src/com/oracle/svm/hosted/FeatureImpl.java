@@ -63,6 +63,7 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.graal.pointsto.heap.ImageHeapInstance;
 import com.oracle.graal.pointsto.heap.ImageHeapScanner;
 import com.oracle.graal.pointsto.infrastructure.SubstitutionProcessor;
 import com.oracle.graal.pointsto.meta.AnalysisElement;
@@ -109,6 +110,7 @@ import com.oracle.svm.hosted.reflect.ReflectionDataBuilder;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
+import com.oracle.svm.shared.BuildPhaseProvider.AfterHeapLayout;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
@@ -217,11 +219,7 @@ public class FeatureImpl {
 
         @Override
         public ResolvedJavaType findTypeByName(String className) {
-            Class<?> clazz = findClassByName(className);
-            if (clazz == null) {
-                return null;
-            }
-            return getMetaAccess().lookupJavaType(clazz);
+            return imageClassLoader.guestTypes.findType(className).get();
         }
 
         @Override
@@ -327,12 +325,10 @@ public class FeatureImpl {
 
         @Override
         public AnalysisType findTypeByName(String className) {
-            Class<?> clazz = findClassByName(className);
-            if (clazz == null) {
-                return null;
-            }
+            /* A service type may be visible only in the guest or only in the builder. */
+            ResolvedJavaType type = imageClassLoader.guestTypes.findType(className).get();
             try {
-                return getMetaAccess().lookupJavaType(clazz);
+                return type == null ? null : getUniverse().lookup(type);
             } catch (AnalysisError.TypeNotFoundError e) {
                 // Type not found during analysis
                 return null;
@@ -361,7 +357,8 @@ public class FeatureImpl {
 
         /* Scalar reachability queries only inspect existing analysis elements and the snapshot. */
         public boolean isReachable(Class<?> clazz) {
-            return isReachable(getMetaAccess().getWrapped().lookupJavaType(clazz));
+            ResolvedJavaType type = GuestAccess.get().optionalLookupType(clazz);
+            return type != null && isReachable(type);
         }
 
         public boolean isReachable(ResolvedJavaType type) {
@@ -378,7 +375,7 @@ public class FeatureImpl {
         }
 
         public boolean isReachable(Field field) {
-            return isReachable(getMetaAccess().getWrapped().lookupJavaField(field));
+            return GuestAccess.get().optionalLookupType(field.getDeclaringClass()) != null && isReachable(getMetaAccess().getWrapped().lookupJavaField(field));
         }
 
         public boolean isReachable(ResolvedJavaField field) {
@@ -395,7 +392,7 @@ public class FeatureImpl {
         }
 
         public boolean isReachable(Executable method) {
-            return isReachable(getMetaAccess().getWrapped().lookupJavaMethod(method));
+            return GuestAccess.get().optionalLookupType(method.getDeclaringClass()) != null && isReachable(getMetaAccess().getWrapped().lookupJavaMethod(method));
         }
 
         public boolean isReachable(ResolvedJavaMethod method) {
@@ -565,6 +562,45 @@ public class FeatureImpl {
         public void registerObjectReplacer(Function<Object, Object> replacer) {
             // GR-78997: migrate builder-side clients to JVMCI or guest features.
             getUniverse().registerObjectReplacer(new LegacyObjectReplacerAdapter(replacer, getUniverse().getHostedValuesProvider()));
+        }
+
+        /**
+         * Limits a legacy object replacer to the guest types it handles. An unrelated guest
+         * object must never be materialized just to perform a builder-side instanceof test.
+         * GR-78997 tracks replacing the remaining handlers with guest or constant-based ones.
+         */
+        public void registerTypedObjectReplacer(Function<Object, Object> replacer, Class<?>... types) {
+            VMError.guarantee(types.length > 0, "A typed object replacer needs at least one type");
+            GuestAccess guest = GuestAccess.get();
+            if (!guest.isFullyIsolated()) {
+                registerObjectReplacer(replacer);
+                return;
+            }
+            List<ResolvedJavaType> filters = new ArrayList<>(types.length);
+            for (Class<?> type : types) {
+                // Some internal implementations are still only present in the builder.
+                ResolvedJavaType filter = guest.lookupType(type.getName());
+                if (filter != null) {
+                    filters.add(filter);
+                }
+            }
+            if (filters.isEmpty()) {
+                return;
+            }
+            LegacyObjectReplacerAdapter adapter = new LegacyObjectReplacerAdapter(replacer, getUniverse().getHostedValuesProvider());
+            SVMHost hostVM = getHostVM();
+            /* Each heap scan visits the same types many times. Test each guest type once. */
+            var accepted = new ConcurrentHashMap<ResolvedJavaType, Boolean>();
+            Function<ResolvedJavaType, Boolean> matches = type -> filters.stream().anyMatch(filter -> filter.isAssignableFrom(type));
+            registerJVMCIObjectReplacer(source -> {
+                if (!hostVM.isRelocatedPointer(source)) {
+                    ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(source);
+                    if (accepted.computeIfAbsent(type, matches)) {
+                        return adapter.apply(source);
+                    }
+                }
+                return source;
+            });
         }
 
         /**
@@ -1509,6 +1545,32 @@ public class FeatureImpl {
 
         public ImageHeapLayoutInfo getHeapLayout() {
             return heapLayout;
+        }
+
+        @Override
+        public void initializeLayoutFields(JavaConstant receiver, Function<String, JavaConstant> valueForField) {
+            // Layout is complete. No new object may enter the sealed heap through a late field.
+            ImageHeapInstance instance = (ImageHeapInstance) heap.aUniverse.lookup(receiver);
+            VMError.guarantee(heap.getConstantInfo(instance) != null, "Missing layout object %s", instance);
+            ResolvedJavaType afterLayout = GuestAccess.get().lookupType(AfterHeapLayout.class);
+            for (ResolvedJavaField resolved : instance.getType().getInstanceFields(true)) {
+                AnalysisField field = (AnalysisField) resolved;
+                if (!field.isRead()) {
+                    continue;
+                }
+                var objectField = UnknownObjectFieldGuestValue.get(field);
+                var primitiveField = UnknownPrimitiveFieldGuestValue.get(field);
+                VMError.guarantee(objectField != null && afterLayout.equals(objectField.availability()) ||
+                                primitiveField != null && afterLayout.equals(primitiveField.availability()), "Not a heap layout field: %s", field);
+                JavaConstant value = valueForField.apply(field.getName());
+                VMError.guarantee(value.getJavaKind() == field.getStorageKind(), "Wrong layout value kind for %s", field);
+                if (objectField != null) {
+                    VMError.guarantee(value.isNull() ? objectField.canBeNull()
+                                    : value instanceof ImageHeapConstant ref && field.getType().isAssignableFrom(ref.getType()) && heap.getConstantInfo(ref) != null,
+                                    "Invalid object reference in layout field %s", field);
+                }
+                instance.setFieldValue(field, value);
+            }
         }
     }
 

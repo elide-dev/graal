@@ -31,7 +31,6 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.CalleeSavedRegisters;
 import com.oracle.svm.core.ReservedRegisters;
-import com.oracle.svm.core.code.CodeInfoEncoder.Encoders;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
@@ -246,7 +245,7 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
         virtualObjects = null;
         sourceMethodId = 0;
         sourceMethod = null;
-        sourceMethodSignature = Encoders.INVALID_METHOD_SIGNATURE;
+        sourceMethodSignature = INVALID_METHOD_SIGNATURE;
     }
 
     /**
@@ -405,7 +404,8 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     protected void fillSourceFieldsIfMissing() {
-        if (sourceMethodId != 0 && sourceClass == Encoders.INVALID_CLASS) {
+        /* While encoding, the method itself owns the declaring type and the other fields are set. */
+        if (sourceMethodId != 0 && sourceClass == INVALID_CLASS && (!SubstrateUtil.HOSTED || sourceMethod == null)) {
             CodeInfoDecoder.fillSourceFields(this);
         }
     }
@@ -413,8 +413,8 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     @SuppressFBWarnings(value = "ES_COMPARING_STRINGS_WITH_EQ", justification = "Identity comparison against sentinel string value")
     void setSourceFields(Class<?> clazz, String methodName, String signature, int flags) {
-        assert sourceClass == Encoders.INVALID_CLASS && sourceMethodName == Encoders.INVALID_METHOD_NAME && sourceMethodSignature == Encoders.INVALID_METHOD_SIGNATURE &&
-                        sourceMethodFlags == Encoders.INVALID_METHOD_MODIFIERS;
+        assert sourceClass == INVALID_CLASS && sourceMethodName == INVALID_METHOD_NAME && sourceMethodSignature == INVALID_METHOD_SIGNATURE &&
+                        sourceMethodFlags == INVALID_METHOD_MODIFIERS;
         this.sourceClass = clazz;
         this.sourceMethodName = methodName;
         this.sourceMethodSignature = signature;

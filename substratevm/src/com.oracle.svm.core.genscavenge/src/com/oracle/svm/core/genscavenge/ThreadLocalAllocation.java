@@ -33,22 +33,17 @@ import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.StackValue;
-import org.graalvm.nativeimage.c.struct.RawField;
-import org.graalvm.nativeimage.c.struct.RawFieldOffset;
-import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.c.struct.SizeOf;
-import org.graalvm.nativeimage.c.struct.UniqueLocationIdentity;
-import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.c.BooleanPointer;
+import com.oracle.svm.guest.staging.core.c.BooleanPointer;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.TlabDescriptor;
 import com.oracle.svm.shared.config.ObjectLayout;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.core.genscavenge.graal.GenScavengeAllocationSupport;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatArrayNode;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatObjectNode;
@@ -118,52 +113,6 @@ import jdk.graal.compiler.replacements.AllocationSnippets.FillContent;
  * corresponding updates when it changes.
  */
 public final class ThreadLocalAllocation {
-    @RawStructure
-    public interface Descriptor extends PointerBase {
-
-        @RawField
-        Word getAlignedAllocationStart(LocationIdentity topIdentity);
-
-        @RawField
-        void setAlignedAllocationStart(Pointer start, LocationIdentity topIdentity);
-
-        /**
-         * List of unaligned chunks which have been allocated by the current thread (since the last
-         * collection, typically).
-         */
-        @RawField
-        @UniqueLocationIdentity
-        UnalignedHeader getUnalignedChunk();
-
-        @RawField
-        @UniqueLocationIdentity
-        void setUnalignedChunk(UnalignedHeader chunk);
-
-        @RawField
-        Word getAllocationTop(LocationIdentity topIdentity);
-
-        @RawField
-        void setAllocationTop(Pointer top, LocationIdentity topIdentity);
-
-        @RawFieldOffset
-        static int offsetOfAllocationTop() {
-            // replaced
-            throw VMError.shouldNotReachHereAtRuntime(); // ExcludeFromJacocoGeneratedReport
-        }
-
-        @RawField
-        Word getAllocationEnd(LocationIdentity endIdentity);
-
-        @RawField
-        void setAllocationEnd(Pointer end, LocationIdentity endIdentity);
-
-        @RawFieldOffset
-        static int offsetOfAllocationEnd() {
-            // replaced
-            throw VMError.shouldNotReachHereAtRuntime(); // ExcludeFromJacocoGeneratedReport
-        }
-    }
-
     /*
      * Stores the number of bytes that this thread allocated in the past in aligned chunks on the
      * Java heap. This excludes allocations that were done in the latest not yet retired TLAB.
@@ -180,7 +129,7 @@ public final class ThreadLocalAllocation {
      * Don't read this value directly, use the {@link Uninterruptible} accessor methods instead.
      * This is necessary to avoid races between the GC and code that accesses or modifies the TLAB.
      */
-    private static final FastThreadLocalBytes<Descriptor> regularTLAB = FastThreadLocalFactory.createBytes(ThreadLocalAllocation::getTlabDescriptorSize, "ThreadLocalAllocation.regularTLAB")
+    private static final FastThreadLocalBytes<TlabDescriptor> regularTLAB = FastThreadLocalFactory.createBytes(ThreadLocalAllocation::getTlabDescriptorSize, "ThreadLocalAllocation.regularTLAB")
                     .setMaxOffset(FastThreadLocal.BYTE_OFFSET);
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -189,21 +138,22 @@ public final class ThreadLocalAllocation {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private static int getTlabDescriptorSize() {
-        return SizeOf.get(Descriptor.class);
+        return SizeOf.get(TlabDescriptor.class);
     }
 
-    public static Word getTlabAddress() {
-        Pointer tlabAddress = (Pointer) regularTLAB.getAddress();
-        return (Word) tlabAddress;
+    /** The compiler uses this key to emit a load of the current thread's TLAB address. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static FastThreadLocalBytes<TlabDescriptor> getTlabThreadLocal() {
+        return regularTLAB;
     }
 
     @Uninterruptible(reason = "Accesses TLAB", callerMustBe = true)
-    public static Descriptor getTlab(IsolateThread vmThread) {
+    public static TlabDescriptor getTlab(IsolateThread vmThread) {
         return regularTLAB.getAddress(vmThread);
     }
 
     @Uninterruptible(reason = "Accesses TLAB", callerMustBe = true)
-    static Descriptor getTlab() {
+    static TlabDescriptor getTlab() {
         return regularTLAB.getAddress();
     }
 
@@ -336,7 +286,7 @@ public final class ThreadLocalAllocation {
             }
 
             boolean needsZeroing = !HeapChunkProvider.areUnalignedChunksZeroed();
-            UnalignedHeapChunk.UnalignedHeader newTlabChunk = HeapImpl.getChunkProvider().produceUnalignedChunk(size);
+            UnalignedHeader newTlabChunk = HeapImpl.getChunkProvider().produceUnalignedChunk(size);
             if (HasJfrSupport.get()) {
                 jfrTlabSize = HeapChunk.getSize(newTlabChunk);
             }
@@ -417,7 +367,7 @@ public final class ThreadLocalAllocation {
 
     @Uninterruptible(reason = "Holds uninitialized memory, modifies TLAB")
     private static Object allocateLargeArrayLikeObjectInNewTlab(DynamicHub hub, int length, UnsignedWord size, UnalignedHeader newTlabChunk, boolean needsZeroing, byte[] podReferenceMap) {
-        ThreadLocalAllocation.Descriptor tlab = getTlab();
+        TlabDescriptor tlab = getTlab();
 
         HeapChunk.setNext(newTlabChunk, tlab.getUnalignedChunk());
         tlab.setUnalignedChunk(newTlabChunk);
@@ -452,7 +402,7 @@ public final class ThreadLocalAllocation {
     }
 
     @Uninterruptible(reason = "Returns uninitialized memory, modifies TLAB", callerMustBe = true)
-    private static Pointer allocateRawMemoryInTlab(UnsignedWord size, Descriptor tlab) {
+    private static Pointer allocateRawMemoryInTlab(UnsignedWord size, TlabDescriptor tlab) {
         assert fitsInTlab(tlab, size) : "Not enough TLAB space for allocation";
 
         // The (uninterruptible) caller has ensured that we have a TLAB.
@@ -462,7 +412,7 @@ public final class ThreadLocalAllocation {
     }
 
     @Uninterruptible(reason = "Accesses TLAB")
-    private static boolean fitsInTlab(Descriptor tlab, UnsignedWord size) {
+    private static boolean fitsInTlab(TlabDescriptor tlab, UnsignedWord size) {
         Pointer top = tlab.getAllocationTop(TLAB_TOP_IDENTITY);
         Pointer end = tlab.getAllocationEnd(TLAB_END_IDENTITY);
         assert top.belowOrEqual(end);
@@ -493,7 +443,7 @@ public final class ThreadLocalAllocation {
 
     @Uninterruptible(reason = "Accesses TLAB")
     private static UnsignedWord getTlabSize() {
-        Descriptor tlab = getTlab();
+        TlabDescriptor tlab = getTlab();
         UnsignedWord allocationEnd = tlab.getAllocationEnd(TLAB_END_IDENTITY);
         UnsignedWord allocationStart = tlab.getAlignedAllocationStart(TLAB_START_IDENTITY);
 

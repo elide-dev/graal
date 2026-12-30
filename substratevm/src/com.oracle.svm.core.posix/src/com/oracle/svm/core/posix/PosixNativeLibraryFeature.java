@@ -34,6 +34,7 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.annotate.Alias;
@@ -74,6 +75,7 @@ final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
 
     static void initialize() {
         ImageSingletons.add(PlatformNativeLibrarySupport.class, new PosixNativeLibrarySupport());
+        GuestImageSingletonSupport.installRuntimeInstance(PosixNativeLibrarySupport.class, PlatformNativeLibrarySupport.class);
     }
 
     @Override

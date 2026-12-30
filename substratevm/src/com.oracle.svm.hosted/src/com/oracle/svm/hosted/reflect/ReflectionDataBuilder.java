@@ -43,17 +43,9 @@ import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.ALL_SI
 import static org.graalvm.nativeimage.dynamicaccess.AccessCondition.unconditional;
 
 import java.lang.annotation.AnnotationFormatError;
+import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
-import java.lang.reflect.GenericArrayType;
-import java.lang.reflect.MalformedParameterizedTypeException;
-import java.lang.reflect.Method;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Proxy;
-import java.lang.reflect.RecordComponent;
-import java.lang.reflect.Type;
-import java.lang.reflect.TypeVariable;
-import java.lang.reflect.WildcardType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -63,7 +55,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -73,7 +64,6 @@ import java.util.stream.Collectors;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.hosted.RuntimeProxyCreation;
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
@@ -95,13 +85,15 @@ import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.hosted.ClassLoaderFeature;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
 import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.LinkAtBuildTimeSupport;
 import com.oracle.svm.hosted.SVMHost;
+import com.oracle.svm.hosted.classloading.ClassRegistryFeature;
+import com.oracle.svm.hosted.reflect.GuestClassQueries.GuestLinkageError;
+import com.oracle.svm.hosted.reflect.proxy.ProxyRegistry;
 import com.oracle.svm.hosted.substitute.SubstitutionReflectivityFilter;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
@@ -122,7 +114,10 @@ import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
+import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.TypeResult;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.annotation.ElementTypeMismatch;
@@ -130,6 +125,7 @@ import jdk.graal.compiler.annotation.EnumElement;
 import jdk.graal.compiler.annotation.MissingType;
 import jdk.graal.compiler.annotation.TypeAnnotationValue;
 import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -174,12 +170,11 @@ import sun.reflect.annotation.TypeNotPresentExceptionProxy;
 ///   the actual field or method represented by the element as reachable, and trigger the creation of the necessary
 ///   accessors (e.g. SubstrateMethodAccessor).
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
-public class ReflectionDataBuilder extends ConditionalConfigurationRegistry implements RuntimeReflectionSupport, ReflectionHostedSupport {
+public class ReflectionDataBuilder extends ConditionalConfigurationRegistry implements RuntimeReflectionSupport, ReflectionHostedSupport, JVMCIRegistrationSupport.Reflection {
     private AnalysisMetaAccess metaAccess;
     private BeforeAnalysisAccessImpl analysisAccess;
     private LayeredReflectionDataBuilder layeredReflectionDataBuilder;
     private SubstitutionReflectivityFilter reflectivityFilter;
-    private ClassAccess classAccess;
 
     // Metadata maps
     private Map<AnalysisType, TypeData> types = new ConcurrentHashMap<>();
@@ -187,8 +182,8 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     private Map<AnalysisMethod, ElementData> methods = new ConcurrentHashMap<>();
     private Set<String> negativeClassLookups = ConcurrentHashMap.newKeySet();
 
-    // Intermediate bookkeeping
-    private Map<Type, Set<Integer>> processedTypes = new ConcurrentHashMap<>();
+    private JavaConstant genericSignatureTypes;
+    private ResolvedJavaMethod collectGenericSignatureTypes;
 
     // Annotations handling
     private Map<Annotated, AnnotationValue[]> filteredAnnotations = new ConcurrentHashMap<>();
@@ -198,7 +193,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     private boolean runtimeMetadataEncodingComplete = false;
     private boolean retainReflectionFieldsAfterRuntimeMetadataEncoding = false;
     private LayeredReflectionDataSnapshot layeredReflectionDataSnapshot = null;
-    private Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> reflectionFieldsAfterRuntimeMetadataEncoding = null;
+    private Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<ResolvedJavaField>>> reflectionFieldsAfterRuntimeMetadataEncoding = null;
 
     // Reason tracking for manually triggered rescans
     private final ScanReason scanReason = new OtherReason("Manual rescan triggered from " + ReflectionDataBuilder.class);
@@ -227,7 +222,10 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     void init(AnalysisMetaAccess analysisMetaAccess, AnalysisUniverse analysisUniverse) {
         guaranteeRuntimeMetadataEncodingNotComplete();
         this.metaAccess = analysisMetaAccess;
-        classAccess = new ClassAccess(analysisMetaAccess);
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType collector = guest.lookupType("com.oracle.svm.guest.hosted.reflect.GenericSignatureTypes");
+        genericSignatureTypes = JVMCIReflectionUtil.newInstance(collector);
+        collectGenericSignatureTypes = guest.lookupMethod(collector, "collect", AnnotatedElement.class);
         setUniverse(analysisUniverse);
         setHostVM((SVMHost) analysisUniverse.hostVM());
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
@@ -245,7 +243,13 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     public void register(AccessCondition condition, boolean preserved, Class<?> clazz) {
         abortIfSealed();
         Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "reflection"));
-        registerClass(condition, ACCESSED, GuestAccess.get().lookupType(clazz), preserved);
+        register(condition, preserved, GuestAccess.get().lookupType(clazz));
+    }
+
+    @Override
+    public void register(AccessCondition condition, boolean preserved, ResolvedJavaType type) {
+        abortIfSealed();
+        registerClass(condition, ACCESSED, Objects.requireNonNull(type), preserved);
     }
 
     private void registerAllClasses(AnalysisType type) {
@@ -285,8 +289,9 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         registerUnsafeAllocation(condition, preserved, GuestAccess.get().lookupType(clazz));
     }
 
-    /* GR-72061: Add to new JVMCI internal reflection API */
+    @Override
     public void registerUnsafeAllocation(AccessCondition condition, boolean preserved, ResolvedJavaType type) {
+        abortIfSealed();
         guaranteeRuntimeMetadataEncodingNotComplete();
         if (type.isArray() || type.isInterface() || type.isAbstract()) {
             return;
@@ -378,8 +383,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         if (PredefinedClassesSupport.isPredefined(type)) {
             return; // must be defined at runtime before it can be looked up
         }
-        ClassLoader loader = ClassAccess.getClassLoader(type);
-        ClassRegistries.addAOTClass(ClassLoaderFeature.getRuntimeClassLoader(loader), OriginalClassProvider.getJavaClass(type));
+        ClassRegistryFeature.addAOTClass(type);
     }
 
     /**
@@ -390,21 +394,28 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
      * size of the runtime metadata.
      */
     private static LinkageError linkType(AnalysisType type) {
+        LinkageError error;
         try {
-            type.link();
+            GuestAccess.get().link(type);
+            return null;
+        } catch (InvocationException e) {
+            error = GuestLinkageError.fromInvocation(e);
         } catch (LinkageError e) {
-            if (LinkAtBuildTimeSupport.singleton().linkAtBuildTime(type)) {
-                throw e;
-            }
-            return e;
+            error = e;
         }
-        return null;
+        checkLinkAtBuildTime(type, error);
+        return error;
+    }
+
+    private static void checkLinkAtBuildTime(AnalysisType type, LinkageError error) {
+        LinkAtBuildTimeSupport support = LinkAtBuildTimeSupport.singleton();
+        if (support.linkAtBuildTime(type)) {
+            throw UserError.abort(error, "Failed to link %s for reflection. %s. %s", type.toClassName(), error.getMessage(), support.errorMessageFor(type));
+        }
     }
 
     private void registerLinkageError(AnalysisType type, AnalysisType activeType, TypeData activeTypeData, LinkageError error, BiConsumer<TypeData, LinkageError> register) {
-        if (LinkAtBuildTimeSupport.singleton().linkAtBuildTime(type)) {
-            throw error;
-        }
+        checkLinkAtBuildTime(type, error);
         TypeData data = activeTypeData != null && type.equals(activeType) ? activeTypeData : types.computeIfAbsent(type, _ -> new TypeData());
         register.accept(data, error);
     }
@@ -423,7 +434,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         abortIfSealed();
         Objects.requireNonNull(typeName, () -> nullErrorMessage("class name", "reflection lookup"));
         runConditionalTask(condition, (cnd) -> {
-            TypeResult<ResolvedJavaType> type = ClassAccess.typeForName(typeName);
+            TypeResult<ResolvedJavaType> type = GuestClassQueries.typeForName(typeName);
             if (type.isPresent()) {
                 registerClass(cnd, ACCESSED, type.get(), preserved);
             } else {
@@ -449,7 +460,20 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
             return;
         }
         negativeClassLookups.add(typeName);
-        ClassRegistries.addKnownClassName(condition, typeName, t, preserved);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            // Negative lookups are part of the runtime registry, just like successful lookups.
+            JavaConstant exception = switch (t) {
+                case null -> JavaConstant.NULL_POINTER;
+                case GuestLinkageError error -> error.getException();
+                case InvocationException error -> error.getExceptionObject();
+                default -> throw VMError.shouldNotReachHere("Missing guest exception for lookup of " + typeName, t);
+            };
+            var add = guest.lookupMethod(guest.lookupType(ClassRegistries.class), "addKnownClassName", AccessCondition.class, String.class, Throwable.class, boolean.class);
+            guest.invokeStatic(add, JVMCIAccessCondition.asGuestCondition(condition), guest.asGuestString(typeName), exception, JavaConstant.forBoolean(preserved));
+        } else {
+            ClassRegistries.addKnownClassName(condition, typeName, t, preserved);
+        }
     }
 
     private static void registerPermittedSubclasses(AnalysisType type) {
@@ -459,14 +483,14 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     }
 
     private void registerNestMembers(AnalysisType type) {
-        classAccess.getNestMembers(type).forEach(nestMemberType -> nestMemberType.registerAsReachable("Is nest member of class registered for reflection."));
+        getNestMembers(type).forEach(nestMemberType -> nestMemberType.registerAsReachable("Is nest member of class registered for reflection."));
     }
 
     private void registerSigners(AnalysisType type) {
-        Object[] signers = ClassAccess.getSigners(type);
+        JavaConstant[] signers = JVMCIReflectionUtil.getSigners(type);
         if (signers != null) {
-            for (Object signer : signers) {
-                universe.getHeapScanner().rescanObject(signer, scanReason);
+            for (JavaConstant signer : signers) {
+                universe.getHeapScanner().rescanConstant(signer, scanReason);
             }
         }
     }
@@ -475,7 +499,13 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     public void register(AccessCondition condition, boolean preserved, Executable reflectExecutable) {
         abortIfSealed();
         Objects.requireNonNull(reflectExecutable, () -> nullErrorMessage("executable", "reflection"));
-        ResolvedJavaMethod method = GuestAccess.get().lookupMethod(reflectExecutable);
+        register(condition, preserved, GuestAccess.get().lookupMethod(reflectExecutable));
+    }
+
+    @Override
+    public void register(AccessCondition condition, boolean preserved, ResolvedJavaMethod method) {
+        abortIfSealed();
+        Objects.requireNonNull(method);
         /*
          * Without hiding methods, the declaring class of the method has to be registered to allow
          * individual queries at run-time.
@@ -541,7 +571,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     private void registerAllMethodsQuery(AccessCondition condition, AnalysisType type, TypeData activeTypeData, boolean preserved) {
         forAllSuperTypes(type, t -> {
             try {
-                ClassAccess.checkPublicMethods(t);
+                GuestClassQueries.query(t, "getMethods");
                 for (var method : t.getDeclaredMethods(false)) {
                     if (method.isPublic() && (t.equals(type) || !t.isInterface() || !method.isStatic())) {
                         checkMethodSignature(method);
@@ -560,7 +590,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     private void registerAllDeclaredMethodsQuery(AccessCondition condition, AnalysisType type, TypeData activeTypeData, boolean preserved) {
         try {
-            ClassAccess.checkDeclaredMethods(type);
+            GuestClassQueries.query(type, "getDeclaredMethods");
             for (var method : type.getDeclaredMethods(false)) {
                 checkMethodSignature(method);
                 registerMethod(condition, QUERIED, preserved, method);
@@ -572,7 +602,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     private void registerAllConstructorsQuery(AccessCondition condition, AnalysisType type, TypeData activeTypeData, boolean preserved) {
         try {
-            ClassAccess.checkPublicConstructors(type);
+            GuestClassQueries.query(type, "getConstructors");
             for (var constructor : type.getDeclaredConstructors(false)) {
                 if (constructor.isPublic()) {
                     checkMethodSignature(constructor);
@@ -590,7 +620,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     private void registerAllDeclaredConstructorsQuery(AccessCondition condition, AnalysisType type, TypeData activeTypeData, boolean preserved) {
         try {
-            ClassAccess.checkDeclaredConstructors(type);
+            GuestClassQueries.query(type, "getDeclaredConstructors");
             for (var constructor : type.getDeclaredConstructors(false)) {
                 checkMethodSignature(constructor);
                 registerMethod(condition, QUERIED, preserved, constructor);
@@ -673,7 +703,13 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, Field reflectField) {
         abortIfSealed();
         Objects.requireNonNull(reflectField, () -> nullErrorMessage("field", "reflection"));
-        ResolvedJavaField field = GuestAccess.get().lookupField(reflectField);
+        register(condition, finalIsWritable, preserved, GuestAccess.get().lookupField(reflectField));
+    }
+
+    @Override
+    public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, ResolvedJavaField field) {
+        abortIfSealed();
+        Objects.requireNonNull(field);
         /*
          * Without hiding fields, the declaring class of the field has to be registered to allow
          * individual queries at run-time.
@@ -700,27 +736,26 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     @Override
     public void registerAllFields(AccessCondition condition, boolean preserved, Class<?> clazz) {
-        abortIfSealed();
-        Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "reflection"));
-        runConditionalTask(condition, cnd -> {
-            AnalysisType analysisType = reflectivityFilter.getFilteredAnalysisType(GuestAccess.get().lookupType(clazz));
-            if (analysisType == null) {
-                return;
-            }
-            registerAllFieldsQuery(cnd, analysisType, preserved, ACCESSED);
-        });
+        registerAllFields(condition, preserved, GuestAccess.get().lookupType(Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "reflection"))), false);
     }
 
     @Override
     public void registerAllDeclaredFields(AccessCondition condition, boolean preserved, Class<?> clazz) {
+        registerAllFields(condition, preserved, GuestAccess.get().lookupType(Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "reflection"))), true);
+    }
+
+    @Override
+    public void registerAllFields(AccessCondition condition, boolean preserved, ResolvedJavaType type, boolean declaredOnly) {
         abortIfSealed();
-        Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "reflection"));
         runConditionalTask(condition, cnd -> {
-            AnalysisType analysisType = reflectivityFilter.getFilteredAnalysisType(GuestAccess.get().lookupType(clazz));
-            if (analysisType == null) {
-                return;
+            AnalysisType analysisType = reflectivityFilter.getFilteredAnalysisType(type);
+            if (analysisType != null) {
+                if (declaredOnly) {
+                    registerAllDeclaredFieldsQuery(cnd, analysisType, preserved, ACCESSED);
+                } else {
+                    registerAllFieldsQuery(cnd, analysisType, preserved, ACCESSED);
+                }
             }
-            registerAllDeclaredFieldsQuery(cnd, analysisType, preserved, ACCESSED);
         });
     }
 
@@ -731,7 +766,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     private void registerAllFieldsQuery(AccessCondition condition, AnalysisType type, TypeData activeTypeData, boolean preserved, ConfigurationMemberAccessibility accessibility) {
         forAllSuperTypes(type, t -> {
             try {
-                ClassAccess.checkPublicFields(t);
+                GuestClassQueries.query(t, "getFields");
                 JVMCIReflectionUtil.getAllFields(t).forEach(field -> {
                     if (field.isPublic()) {
                         checkFieldType(field);
@@ -750,7 +785,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     private void registerAllDeclaredFieldsQuery(AccessCondition condition, AnalysisType type, TypeData activeTypeData, boolean preserved, ConfigurationMemberAccessibility accessibility) {
         try {
-            ClassAccess.checkDeclaredFields(type);
+            GuestClassQueries.query(type, "getDeclaredFields");
             JVMCIReflectionUtil.getAllFields(type).forEach(field -> {
                 checkFieldType(field);
                 registerField(condition, accessibility, preserved, field);
@@ -772,7 +807,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     private void checkMethodSignature(ResolvedJavaMethod method) {
         ResolvedJavaMethod resolvedMethod = method;
         if (method instanceof AnalysisMethod analysisMethod) {
-            classAccess.getExceptionTypes(analysisMethod);
+            getExceptionTypes(analysisMethod);
             resolvedMethod = analysisMethod.getWrapped();
         }
         ResolvedJavaType accessingClass = OriginalClassProvider.getOriginalType(resolvedMethod.getDeclaringClass());
@@ -858,9 +893,14 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     @Override
     public void registerFieldLookup(AccessCondition condition, boolean preserved, Class<?> declaringClass, String fieldName) {
+        registerFieldLookup(condition, preserved, GuestAccess.get().lookupType(declaringClass), fieldName);
+    }
+
+    @Override
+    public void registerFieldLookup(AccessCondition condition, boolean preserved, ResolvedJavaType declaringType, String fieldName) {
         runConditionalTask(condition, (cnd) -> {
             try {
-                ResolvedJavaField field = JVMCIReflectionUtil.getUniqueDeclaredField(true, GuestAccess.get().lookupType(declaringClass), fieldName);
+                ResolvedJavaField field = JVMCIReflectionUtil.getUniqueDeclaredField(true, declaringType, fieldName);
                 if (field != null) {
                     ConfigurationMemberAccessibility accessibility = throwMissingRegistrationErrors() ? QUERIED : ACCESSED;
                     registerField(cnd, accessibility, preserved, field);
@@ -917,7 +957,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
      */
     private void processAnnotationMethod(AccessCondition condition, ConfigurationMemberAccessibility accessibility, boolean preserved, AnalysisMethod method) {
         AnalysisType annotationType = method.getDeclaringClass();
-        AnalysisType proxyType = classAccess.getProxyType(annotationType);
+        AnalysisType proxyType = getProxyType(annotationType);
         AnalysisMethod proxyMethod = proxyType != null ? proxyType.findMethod(method.getName(), method.getSignature()) : null;
         if (proxyMethod != null) {
             registerMethod(condition, accessibility, preserved, proxyMethod);
@@ -926,7 +966,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     private void processAnnotationField(AccessCondition condition, ConfigurationMemberAccessibility accessibility, AnalysisField field) {
         AnalysisType annotationType = field.getDeclaringClass();
-        AnalysisType proxyType = classAccess.getProxyType(annotationType);
+        AnalysisType proxyType = getProxyType(annotationType);
         AnalysisField proxyField = proxyType != null ? universe.lookup(JVMCIReflectionUtil.getUniqueDeclaredField(true, proxyType, field.getName())) : null;
         if (proxyField != null) {
             registerField(condition, accessibility, false, proxyField);
@@ -938,9 +978,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
          * The generic signature is parsed at run time, so we need to make all the types necessary
          * for parsing also available at run time.
          */
-        registerTypesForGenericSignature(ClassAccess.getTypeParameters(analysisType));
-        registerTypesForGenericSignature(ClassAccess.getGenericSuperclass(analysisType));
-        registerTypesForGenericSignature(ClassAccess.getGenericInterfaces(analysisType));
+        registerTypesForGenericSignature(analysisType);
 
         registerTypesForEnclosingMethodInfo(analysisType);
         registerTypesForAnnotations(analysisType);
@@ -949,7 +987,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
 
     private void registerRecordComponents(AnalysisType type, TypeData activeTypeData) {
         try {
-            ClassAccess.checkRecordComponents(type);
+            GuestClassQueries.query(type, "getRecordComponents");
             List<? extends ResolvedJavaRecordComponent> recordComponents = type.getRecordComponents();
             if (recordComponents != null) {
                 for (ResolvedJavaRecordComponent recordComponent : recordComponents) {
@@ -994,7 +1032,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
          * The generic signature is parsed at run time, so we need to make all the types necessary
          * for parsing also available at run time.
          */
-        registerTypesForGenericSignature(ClassAccess.getGenericType(analysisField));
+        registerTypesForGenericSignature(getGenericSignatureDeclaration(analysisField));
 
         /*
          * Enable runtime instantiation of annotations
@@ -1009,7 +1047,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
          * from their generic signature.
          */
         analysisMethod.getSignature().toParameterList(null).forEach(type -> type.registerAsReachable("Is present in an Executable object reconstructed by reflection"));
-        classAccess.getExceptionTypes(analysisMethod).forEach(type -> type.registerAsReachable("Is present in an Executable object reconstructed by reflection"));
+        getExceptionTypes(analysisMethod).forEach(type -> type.registerAsReachable("Is present in an Executable object reconstructed by reflection"));
         if (!analysisMethod.isConstructor()) {
             analysisMethod.getSignature().getReturnType().registerAsReachable("Is present in a Method object reconstructed by reflection");
         }
@@ -1018,12 +1056,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
          * The generic signature is parsed at run time, so we need to make all the types necessary
          * for parsing also available at run time.
          */
-        registerTypesForGenericSignature(ClassAccess.getTypeParameters(analysisMethod));
-        registerTypesForGenericSignature(ClassAccess.getGenericParameterTypes(analysisMethod));
-        registerTypesForGenericSignature(ClassAccess.getGenericExceptionTypes(analysisMethod));
-        if (!analysisMethod.isConstructor()) {
-            registerTypesForGenericSignature(ClassAccess.getGenericReturnType(analysisMethod));
-        }
+        registerTypesForGenericSignature(analysisMethod);
 
         /*
          * Enable runtime instantiation of annotations
@@ -1041,72 +1074,32 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         universe.getHeapScanner().rescanConstant(accessor, scanReason);
     }
 
-    private void registerTypesForGenericSignature(Type[] genericTypes) {
-        registerTypesForGenericSignature(genericTypes, 0);
-    }
-
-    private void registerTypesForGenericSignature(Type[] genericTypes, int dimension) {
-        if (genericTypes != null) {
-            for (Type type : genericTypes) {
-                registerTypesForGenericSignature(type, dimension);
-            }
+    private void registerTypesForGenericSignature(Annotated declaration) {
+        if (declaration == null) {
+            return;
         }
-    }
-
-    private void registerTypesForGenericSignature(Type type) {
-        registerTypesForGenericSignature(type, 0);
-    }
-
-    /*
-     * We need the dimension argument to keep track of how deep in the stack of GenericArrayType
-     * instances we are so we register the correct array type once we get to the leaf Class object.
-     */
-    private void registerTypesForGenericSignature(Type type, int dimension) {
-        try {
-            if (type == null || !processedTypes.computeIfAbsent(type, _ -> ConcurrentHashMap.newKeySet()).add(dimension)) {
-                return;
-            }
-        } catch (MalformedParameterizedTypeException | TypeNotPresentException | LinkageError e) {
-            /*
-             * Hash code computation can trigger an exception if a type in wildcard bounds is
-             * missing, in which case we cannot add `type` to `processedTypes`, but even so, we
-             * still have to process it. Otherwise, we might fail to make some type reachable.
-             */
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant mirror = JVMCIReflectionUtil.asReflectionConstant(guest, declaration);
+        if (mirror == null || mirror.isNull()) {
+            return;
         }
-
-        if (type instanceof Class<?> clazz) {
-            AnalysisType analysisType = metaAccess.lookupJavaType(clazz);
-            if (analysisType == null || shouldExcludeClass(analysisType, ACCESSED)) {
-                return;
+        JavaConstant types = guest.invoke(collectGenericSignatureTypes, genericSignatureTypes, mirror);
+        int dimension = 0;
+        for (JavaConstant row : guest.asGuestArrayElements(types, guest.lookupType(Class[].class)).toList()) {
+            for (ResolvedJavaType type : guest.asResolvedJavaTypes(row)) {
+                AnalysisType analysisType = universe.lookup(type);
+                if (analysisType == null || shouldExcludeClass(analysisType, ACCESSED)) {
+                    continue;
+                }
+                if (dimension > 0) {
+                    /* Only the array type is stored in the heap. */
+                    analysisType.getArrayClass(dimension).registerAsReachable("Is used by generic signature of element registered for reflection.");
+                }
+                /* Reflection signature parsing looks up the component class via Class.forName(). */
+                // GR-68706: use a scoped condition once supported to avoid clobbering preserved metadata.
+                registerClass(unconditional(), QUERIED, analysisType, true);
             }
-
-            if (dimension > 0) {
-                /*
-                 * We only need to register the array type here, since it is the one that gets
-                 * stored in the heap. The component type will be registered elsewhere if needed.
-                 */
-                analysisType.getArrayClass(dimension).registerAsReachable("Is used by generic signature of element registered for reflection.");
-            }
-
-            /*
-             * Reflection signature parsing will try to instantiate classes via Class.forName().
-             */
-            // GR-68706: this registration is marked as preserved to avoid clobbering "preserved"
-            // metadata. it should use a scoped condition once they are supported.
-            registerClass(unconditional(), QUERIED, analysisType, true);
-        } else if (type instanceof TypeVariable<?>) {
-            /* Bounds are reified lazily. */
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(((TypeVariable<?>) type)::getBounds), dimension);
-        } else if (type instanceof GenericArrayType) {
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(((GenericArrayType) type)::getGenericComponentType), dimension + 1);
-        } else if (type instanceof ParameterizedType parameterizedType) {
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(parameterizedType::getActualTypeArguments));
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(parameterizedType::getRawType), dimension);
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(parameterizedType::getOwnerType));
-        } else if (type instanceof WildcardType wildcardType) {
-            /* Bounds are reified lazily. */
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(wildcardType::getLowerBounds), dimension);
-            registerTypesForGenericSignature(ClassAccess.queryGenericInfo(wildcardType::getUpperBounds), dimension);
+            dimension++;
         }
     }
 
@@ -1255,7 +1248,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
          * build their AnnotationType
          */
         if (type.isAnnotation()) {
-            RuntimeProxyCreation.register(OriginalClassProvider.getJavaClass(type));
+            ImageSingletons.lookup(ProxyRegistry.class).registerAnnotationProxy(type);
             registerClass(unconditional(), ACCESSED, analysisType, false);
         }
         if (GuestAccess.get().lookupType(ExceptionProxy.class).isAssignableFrom(type)) {
@@ -1281,7 +1274,8 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     void afterAnalysis() {
         guaranteeRuntimeMetadataEncodingNotComplete();
         seal();
-        processedTypes = null;
+        genericSignatureTypes = null;
+        collectGenericSignatureTypes = null;
     }
 
     @Override
@@ -1299,13 +1293,13 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         clearAnalysisAccess();
         layeredReflectionDataBuilder = null;
         reflectivityFilter = null;
-        classAccess = null;
 
         types = null;
         fields = null;
         methods = null;
         negativeClassLookups = null;
-        processedTypes = null;
+        genericSignatureTypes = null;
+        collectGenericSignatureTypes = null;
         filteredAnnotations = null;
         filteredParameterAnnotations = null;
         filteredTypeAnnotations = null;
@@ -1382,7 +1376,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     }
 
     @Override
-    public Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> getReflectionFields() {
+    public Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<ResolvedJavaField>>> getReflectionFields() {
         if (runtimeMetadataEncodingComplete) {
             VMError.guarantee(reflectionFieldsAfterRuntimeMetadataEncoding != null,
                             "Reflection field metadata cannot be queried after runtime metadata encoding unless retention was requested before encoding.");
@@ -1398,14 +1392,14 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         retainReflectionFieldsAfterRuntimeMetadataEncoding = true;
     }
 
-    private Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> createReflectionFields() {
-        Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> registeredFields = new HashMap<>();
+    private Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<ResolvedJavaField>>> createReflectionFields() {
+        Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<ResolvedJavaField>>> registeredFields = new HashMap<>();
         fields.forEach((field, data) -> {
             if (data.isRegisteredAs(QUERIED)) {
-                Field javaField = ClassAccess.getJavaField(field);
-                if (javaField != null) {
+                ResolvedJavaField original = OriginalFieldProvider.getOriginalField(field);
+                if (original != null) {
                     registeredFields.computeIfAbsent(field.getDeclaringClass(), _ -> new HashMap<>()).put(field,
-                                    new ConditionalRuntimeValue<>(data.getDynamicAccessMetadata(), javaField));
+                                    new ConditionalRuntimeValue<>(data.getDynamicAccessMetadata(), original));
                 }
             }
         });
@@ -1413,14 +1407,15 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     }
 
     @Override
-    public Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<Executable>>> getReflectionExecutables() {
+    public Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<ResolvedJavaMethod>>> getReflectionExecutables() {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<Executable>>> registeredMethods = new HashMap<>();
+        Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<ResolvedJavaMethod>>> registeredMethods = new HashMap<>();
         methods.forEach((method, data) -> {
             if (data.isRegisteredAs(QUERIED)) {
-                if (method.getJavaMethod() != null) {
+                ResolvedJavaMethod original = OriginalMethodProvider.getOriginalMethod(method);
+                if (original != null) {
                     registeredMethods.computeIfAbsent(method.getDeclaringClass(), _ -> new HashMap<>()).put(method,
-                                    new ConditionalRuntimeValue<>(data.getDynamicAccessMetadata(), method.getJavaMethod()));
+                                    new ConditionalRuntimeValue<>(data.getDynamicAccessMetadata(), original));
                 }
             }
         });
@@ -1461,43 +1456,36 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     }
 
     @Override
-    public RecordComponent[] getRecordComponents(Class<?> clazz) {
+    public List<? extends ResolvedJavaRecordComponent> getRecordComponents(AnalysisType type) {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        TypeData data = types.get(metaAccess.lookupJavaType(clazz));
+        TypeData data = types.get(type);
         if (data == null || !data.isRegisteredAs(ACCESSED) || data.getRecordComponentLookupError() != null) {
             return null;
         }
-        return ClassAccess.getRecordComponents(clazz);
+        return type.getRecordComponents();
     }
 
-    public RuntimeDynamicAccessMetadata getTypeMetadata(Class<?> clazz) {
+    public RuntimeDynamicAccessMetadata getTypeMetadata(AnalysisType type) {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        AnalysisType analysisType = metaAccess.lookupJavaType(clazz);
-        return types.get(analysisType).dynamicAccess;
+        return types.get(type).dynamicAccess;
     }
 
-    public RuntimeDynamicAccessMetadata getUnsafeAllocationMetadata(Class<?> clazz) {
+    public RuntimeDynamicAccessMetadata getUnsafeAllocationMetadata(AnalysisType type) {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        return types.get(metaAccess.lookupJavaType(clazz)).unsafeAllocatedDynamicAccess;
+        return types.get(type).unsafeAllocatedDynamicAccess;
     }
 
     @Override
-    public void registerHeapDynamicHub(Object object, ScanReason reason) {
+    public void registerHeapDynamicHub(ResolvedJavaType type, ScanReason reason) {
         guaranteeRuntimeMetadataEncodingNotComplete();
-        Class<?> clazz = ((DynamicHub) object).getHostedJavaClass();
-        registerClass(unconditional(), NONE, GuestAccess.get().lookupType(clazz), false);
+        registerClass(unconditional(), NONE, type, false);
     }
 
     @Override
-    public Set<DynamicHub> getHeapDynamicHubs() {
+    public boolean hasHeapDynamicHub(AnalysisType type) {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Set<DynamicHub> heapDynamicHubs = new HashSet<>();
-        types.forEach((type, data) -> {
-            if (data.inHeap) {
-                heapDynamicHubs.add(getHostVM().dynamicHub(type));
-            }
-        });
-        return Collections.unmodifiableSet(heapDynamicHubs);
+        TypeData data = types.get(type);
+        return data != null && data.inHeap;
     }
 
     @Override
@@ -1524,24 +1512,24 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     }
 
     @Override
-    public Map<AnalysisField, Field> getHeapReflectionFields() {
+    public Map<AnalysisField, ResolvedJavaField> getHeapReflectionFields() {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Map<AnalysisField, Field> heapFields = new HashMap<>();
+        Map<AnalysisField, ResolvedJavaField> heapFields = new HashMap<>();
         fields.forEach((field, data) -> {
             if (data.inHeap) {
-                heapFields.put(field, ClassAccess.getJavaField(field));
+                heapFields.put(field, OriginalFieldProvider.getOriginalField(field));
             }
         });
         return Collections.unmodifiableMap(heapFields);
     }
 
     @Override
-    public Map<AnalysisMethod, Executable> getHeapReflectionExecutables() {
+    public Map<AnalysisMethod, ResolvedJavaMethod> getHeapReflectionExecutables() {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Map<AnalysisMethod, Executable> heapMethods = new HashMap<>();
+        Map<AnalysisMethod, ResolvedJavaMethod> heapMethods = new HashMap<>();
         methods.forEach((method, data) -> {
             if (data.inHeap) {
-                heapMethods.put(method, method.getJavaMethod());
+                heapMethods.put(method, OriginalMethodProvider.getOriginalMethod(method));
             }
         });
         return Collections.unmodifiableMap(heapMethods);
@@ -1566,68 +1554,68 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
     }
 
     @Override
-    public Map<Class<?>, Throwable> getClassLookupErrors() {
+    public Map<AnalysisType, Throwable> getClassLookupErrors() {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Map<Class<?>, Throwable> classLookupExceptions = new HashMap<>();
+        Map<AnalysisType, Throwable> classLookupExceptions = new HashMap<>();
         types.forEach((type, data) -> {
             LinkageError error = data.getClassLookupError();
             if (error != null) {
-                classLookupExceptions.put(OriginalClassProvider.getJavaClass(type), error);
+                classLookupExceptions.put(type, error);
             }
         });
         return Collections.unmodifiableMap(classLookupExceptions);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getDeclaredFieldLookupErrors() {
+    public Map<AnalysisType, Throwable> getDeclaredFieldLookupErrors() {
         return getLookupErrors(TypeData::getDeclaredFieldLookupError);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getPublicFieldLookupErrors() {
+    public Map<AnalysisType, Throwable> getPublicFieldLookupErrors() {
         return getLookupErrors(TypeData::getPublicFieldLookupError);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getDeclaredMethodLookupErrors() {
+    public Map<AnalysisType, Throwable> getDeclaredMethodLookupErrors() {
         return getLookupErrors(TypeData::getDeclaredMethodLookupError);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getPublicMethodLookupErrors() {
+    public Map<AnalysisType, Throwable> getPublicMethodLookupErrors() {
         return getLookupErrors(TypeData::getPublicMethodLookupError);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getDeclaredConstructorLookupErrors() {
+    public Map<AnalysisType, Throwable> getDeclaredConstructorLookupErrors() {
         return getLookupErrors(TypeData::getDeclaredConstructorLookupError);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getPublicConstructorLookupErrors() {
+    public Map<AnalysisType, Throwable> getPublicConstructorLookupErrors() {
         return getLookupErrors(TypeData::getPublicConstructorLookupError);
     }
 
-    private Map<Class<?>, Throwable> getLookupErrors(Function<TypeData, LinkageError> errorGetter) {
+    private Map<AnalysisType, Throwable> getLookupErrors(Function<TypeData, LinkageError> errorGetter) {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Map<Class<?>, Throwable> lookupExceptions = new HashMap<>();
+        Map<AnalysisType, Throwable> lookupExceptions = new HashMap<>();
         types.forEach((type, data) -> {
             LinkageError error = errorGetter.apply(data);
             if (error != null) {
-                lookupExceptions.put(OriginalClassProvider.getJavaClass(type), error);
+                lookupExceptions.put(type, error);
             }
         });
         return Collections.unmodifiableMap(lookupExceptions);
     }
 
     @Override
-    public Map<Class<?>, Throwable> getRecordComponentLookupErrors() {
+    public Map<AnalysisType, Throwable> getRecordComponentLookupErrors() {
         guaranteeAnalysisFinishedAndRuntimeMetadataEncodingNotComplete();
-        Map<Class<?>, Throwable> recordComponentLookupExceptions = new HashMap<>();
+        Map<AnalysisType, Throwable> recordComponentLookupExceptions = new HashMap<>();
         types.forEach((type, data) -> {
             LinkageError error = data.getRecordComponentLookupError();
             if (error != null) {
-                recordComponentLookupExceptions.put(OriginalClassProvider.getJavaClass(type), error);
+                recordComponentLookupExceptions.put(type, error);
             }
         });
         return Collections.unmodifiableMap(recordComponentLookupExceptions);
@@ -1941,179 +1929,34 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         }
     }
 
-    /// This class encapsulates the remaining accesses to core reflection performed by
-    /// [ReflectionDataBuilder]. GR-72109 tracks replacing them with JVMCI equivalents, after which
-    /// this class can disappear.
-    private record ClassAccess(AnalysisMetaAccess metaAccess) {
-
-        private Collection<AnalysisType> filterClasses(Class<?>[] classes) {
-            Set<AnalysisType> analysisTypes = new HashSet<>();
-            for (Class<?> clazz : classes) {
-                try {
-                    analysisTypes.add(metaAccess.lookupJavaType(clazz));
-                } catch (UnsupportedFeatureException e) {
-                    // ignore
+    private Collection<AnalysisType> filterClasses(ResolvedJavaType[] classes) {
+        Set<AnalysisType> analysisTypes = new HashSet<>();
+        for (ResolvedJavaType clazz : classes) {
+            try {
+                AnalysisType type = metaAccess.getUniverse().lookup(clazz);
+                if (type != null) {
+                    analysisTypes.add(type);
                 }
-            }
-            return analysisTypes;
-        }
-
-        public static TypeResult<ResolvedJavaType> typeForName(String typeName) {
-            try {
-                Class<?> cls = Class.forName(typeName, false, ClassLoader.getSystemClassLoader());
-                return TypeResult.forType(typeName, GuestAccess.get().lookupType(cls));
-            } catch (Throwable e) {
-                return TypeResult.forException(typeName, e);
+            } catch (UnsupportedFeatureException e) {
+                // ignore
             }
         }
+        return analysisTypes;
+    }
 
-        public static ClassLoader getClassLoader(AnalysisType type) {
-            return OriginalClassProvider.getJavaClass(type).getClassLoader();
-        }
+    private Collection<AnalysisType> getNestMembers(AnalysisType type) {
+        return OriginalClassProvider.getOriginalType(type) != null ? filterClasses(GuestAccess.get().getNestMembers(type)) : Collections.singleton(type);
+    }
 
-        public static RecordComponent[] getRecordComponents(Class<?> clazz) {
-            return clazz.getRecordComponents();
-        }
+    private Collection<AnalysisType> getExceptionTypes(AnalysisMethod method) {
+        return filterClasses(JVMCIReflectionUtil.getExceptionTypes(method));
+    }
 
-        public static void checkDeclaredFields(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getDeclaredFields();
-            }
-        }
-
-        public static void checkPublicFields(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getFields();
-            }
-        }
-
-        public static void checkDeclaredMethods(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getDeclaredMethods();
-            }
-        }
-
-        public static void checkPublicMethods(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getMethods();
-            }
-        }
-
-        public static void checkDeclaredConstructors(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getDeclaredConstructors();
-            }
-        }
-
-        public static void checkPublicConstructors(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getConstructors();
-            }
-        }
-
-        public static void checkRecordComponents(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            if (javaClass != null) {
-                javaClass.getRecordComponents();
-            }
-        }
-
-        public Collection<AnalysisType> getNestMembers(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            return javaClass != null ? filterClasses(javaClass.getNestMembers()) : Collections.singleton(type);
-        }
-
-        public static Object[] getSigners(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            return javaClass != null ? javaClass.getSigners() : null;
-        }
-
-        private static <T> T queryGenericInfo(Callable<T> callable) {
-            try {
-                return callable.call();
-            } catch (MalformedParameterizedTypeException | TypeNotPresentException | LinkageError | AssertionError e) {
-                /* These are rethrown at run time, so we can simply ignore them when querying. */
-                return null;
-            } catch (Throwable t) {
-                throw VMError.shouldNotReachHere(callable.toString(), t);
-            }
-        }
-
-        public static Type[] getTypeParameters(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            return javaClass != null ? queryGenericInfo(javaClass::getTypeParameters) : null;
-        }
-
-        public static Type getGenericSuperclass(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            return javaClass != null ? queryGenericInfo(javaClass::getGenericSuperclass) : null;
-        }
-
-        public static Type[] getGenericInterfaces(AnalysisType type) {
-            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
-            return javaClass != null ? queryGenericInfo(javaClass::getGenericInterfaces) : null;
-        }
-
-        public static Type getGenericType(AnalysisField field) {
-            Field javaField = getGenericSignatureDeclaration(field);
-            return javaField != null ? queryGenericInfo(javaField::getGenericType) : null;
-        }
-
-        public Collection<AnalysisType> getExceptionTypes(AnalysisMethod method) {
-            Executable reflectMethod = method.getJavaMethod();
-            return reflectMethod != null ? filterClasses(method.getJavaMethod().getExceptionTypes()) : Collections.emptyList();
-        }
-
-        public static Type[] getTypeParameters(AnalysisMethod method) {
-            Executable reflectMethod = method.getJavaMethod();
-            return reflectMethod != null ? queryGenericInfo(reflectMethod::getTypeParameters) : null;
-        }
-
-        public static Type[] getGenericParameterTypes(AnalysisMethod method) {
-            Executable reflectMethod = method.getJavaMethod();
-            return reflectMethod != null ? queryGenericInfo(reflectMethod::getGenericParameterTypes) : null;
-        }
-
-        public static Type[] getGenericExceptionTypes(AnalysisMethod method) {
-            Executable reflectMethod = method.getJavaMethod();
-            return reflectMethod != null ? queryGenericInfo(reflectMethod::getGenericParameterTypes) : null;
-        }
-
-        public static Type getGenericReturnType(AnalysisMethod method) {
-            Method reflectMethod = (Method) method.getJavaMethod();
-            return reflectMethod != null ? queryGenericInfo(reflectMethod::getGenericReturnType) : null;
-        }
-
-        public static Field getJavaField(AnalysisField field) {
-            return OriginalFieldProvider.getJavaField(field);
-        }
-
-        static Field getGenericSignatureDeclaration(AnalysisField field) {
-            if (GuestAnnotationAccess.isAnnotationPresent(field.getDeclaringClass(), TargetClass.class)) {
-                ResolvedJavaType originalDeclaringType = OriginalClassProvider.getOriginalType(field.getDeclaringClass());
-                ResolvedJavaField originalField = originalDeclaringType == null ? null
-                                : JVMCIReflectionUtil.getUniqueDeclaredField(true, originalDeclaringType, field.getName());
-                Field originalJavaField = originalField == null ? null : OriginalFieldProvider.getJavaField(originalField);
-                if (originalJavaField != null) {
-                    return originalJavaField;
-                }
-            }
-            return getJavaField(field);
-        }
-
-        @SuppressWarnings("deprecation")
-        public AnalysisType getProxyType(AnalysisType intf) {
-            try {
-                return metaAccess.lookupJavaType(Proxy.getProxyClass(getClassLoader(intf), OriginalClassProvider.getJavaClass(intf)));
-            } catch (LinkageError e) {
-                return null;
-            }
+    private AnalysisType getProxyType(AnalysisType intf) {
+        try {
+            return metaAccess.getUniverse().lookup(ProxyRegistry.getProxyType(intf));
+        } catch (LinkageError e) {
+            return null;
         }
     }
 
@@ -2127,8 +1970,16 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
      * is the original class. Deriving the signature from the original declaration keeps the encoded
      * signature resolvable against the runtime declaring class.
      */
-    public static Field getGenericSignatureDeclaration(AnalysisField field) {
-        return ClassAccess.getGenericSignatureDeclaration(field);
+    public static ResolvedJavaField getGenericSignatureDeclaration(AnalysisField field) {
+        if (GuestAnnotationAccess.isAnnotationPresent(field.getDeclaringClass(), TargetClass.class)) {
+            ResolvedJavaType originalDeclaringType = OriginalClassProvider.getOriginalType(field.getDeclaringClass());
+            ResolvedJavaField originalField = originalDeclaringType == null ? null
+                            : JVMCIReflectionUtil.getUniqueDeclaredField(true, originalDeclaringType, field.getName());
+            if (originalField != null) {
+                return originalField;
+            }
+        }
+        return OriginalFieldProvider.getOriginalField(field);
     }
 
     @AutomaticallyRegisteredImageSingleton(onlyWith = BuildingImageLayerPredicate.class)

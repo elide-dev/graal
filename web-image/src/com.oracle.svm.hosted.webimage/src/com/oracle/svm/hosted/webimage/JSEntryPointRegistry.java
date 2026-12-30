@@ -24,18 +24,17 @@
  */
 package com.oracle.svm.hosted.webimage;
 
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.ReflectionRegistry;
 
-import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Collects entry points specified in entry point configuration files.
@@ -47,34 +46,29 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * The entry point configuration file is a subset of the reflect configuration in SVM. In
  * particular, conditional configuration is not supported and query specification is ignored.
  */
-public class JSEntryPointRegistry implements ReflectionRegistry {
+public class JSEntryPointRegistry implements JVMCIRegistrationSupport {
     public final Set<ResolvedJavaMethod> entryPoints = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     @Override
-    public void register(AccessCondition condition, boolean preserved, Class<?> clazz) {
+    public void register(AccessCondition condition, boolean preserved, ResolvedJavaType clazz) {
         // Do nothing for types
     }
 
     @Override
-    public void register(AccessCondition condition, boolean preserved, Executable method) {
+    public void register(AccessCondition condition, boolean preserved, ResolvedJavaMethod method) {
         if (!AccessCondition.unconditional().equals(condition)) {
             System.out.println("Conditional specification in entry points configuration is not supported and is ignored");
         }
-        entryPoints.add(GuestAccess.get().lookupMethod(method));
+        entryPoints.add(method);
     }
 
     @Override
-    public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, Field field) {
+    public void register(AccessCondition condition, boolean finalIsWritable, boolean preserved, ResolvedJavaField field) {
         System.out.println("The specification for fields in entry points configuration is not supported and is ignored.");
     }
 
     @Override
     public void registerClassLookup(AccessCondition condition, boolean preserved, String typeName) {
-
-    }
-
-    @Override
-    public void registerFieldLookup(AccessCondition condition, boolean preserved, Class<?> declaringClass, String fieldName) {
 
     }
 }

@@ -28,7 +28,6 @@ import java.lang.ref.WeakReference;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.Uninterruptible;
@@ -41,13 +40,17 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.core.jfr.JfrThreadRepository;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 @TargetClass(ThreadGroup.class)
 final class Target_java_lang_ThreadGroup {
 
     @Inject //
-    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ThreadGroupThreadsRecomputation.class)//
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.thread.ThreadGroupThreadsRecomputation")//
     Thread[] injectedThreads;
 
     /*
@@ -88,65 +91,34 @@ class ThreadGroupIdAccessor {
 }
 
 @Platforms(Platform.HOSTED_ONLY.class)
-class ThreadIdRecomputation implements FieldValueTransformer {
+class ThreadIdRecomputation implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        Thread thread = (Thread) receiver;
-        return JavaThreadsFeature.threadId(thread);
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        return JavaThreadsFeature.threadId(receiver, JavaThreadsFeature.initialThreadField("mainThread"), originalValue);
     }
 }
 
 @Platforms(Platform.HOSTED_ONLY.class)
-class ThreadStatusRecomputation implements FieldValueTransformer {
+class ThreadHolderRecomputation implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        Thread thread = (Thread) receiver;
-        if (thread.getState() == Thread.State.TERMINATED) {
-            return ThreadStatus.TERMINATED;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        int status = originalValue.asInt();
+        if (status == ThreadStatus.TERMINATED) {
+            return originalValue;
         }
-        assert thread.getState() == Thread.State.NEW : "All threads are in NEW state during image generation";
-        if (thread == PlatformThreads.singleton().mainThread) {
-            /* The main thread is recomputed as running. */
-            return ThreadStatus.RUNNABLE;
-        } else {
-            /* All other threads remain unstarted. */
-            return ThreadStatus.NEW;
-        }
+        assert status == ThreadStatus.NEW : "All threads are in NEW state during image generation";
+        var thread = GuestAccess.get().lookupType(Thread.class);
+        JavaConstant mainHolder = JVMCIReflectionUtil.readInstanceField(JavaThreadsFeature.initialThreadField("mainThread"), thread, "holder");
+        return receiver.equals(mainHolder) ? JavaConstant.forInt(ThreadStatus.RUNNABLE) : originalValue;
     }
 }
 
 @Platforms(Platform.HOSTED_ONLY.class)
-class ThreadHolderRecomputation implements FieldValueTransformer {
+class ThreadGroupThreadsRecomputation implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        int threadStatus = ReflectionUtil.readField(ReflectionUtil.lookupClass(false, "java.lang.Thread$FieldHolder"), "threadStatus", receiver);
-        if (threadStatus == ThreadStatus.TERMINATED) {
-            return ThreadStatus.TERMINATED;
-        }
-        assert threadStatus == ThreadStatus.NEW : "All threads are in NEW state during image generation";
-        if (receiver == ReflectionUtil.readField(Thread.class, "holder", PlatformThreads.singleton().mainThread)) {
-            /* The main thread is recomputed as running. */
-            return ThreadStatus.RUNNABLE;
-        } else {
-            /* All other threads remain unstarted. */
-            return ThreadStatus.NEW;
-        }
-    }
-}
-
-@Platforms(Platform.HOSTED_ONLY.class)
-class ThreadGroupThreadsRecomputation implements FieldValueTransformer {
-    @Override
-    public Object transform(Object receiver, Object originalValue) {
-        ThreadGroup group = (ThreadGroup) receiver;
-
-        if (group == PlatformThreads.singleton().mainGroup) {
-            /* The main group contains the main thread, which we recompute as running. */
-            return PlatformThreads.singleton().mainGroupThreadsArray;
-        } else {
-            /* No other thread group has a thread running at startup. */
-            return null;
-        }
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        /* Only the main group has a running thread at startup. */
+        return receiver.equals(JavaThreadsFeature.initialThreadField("mainGroup")) ? JavaThreadsFeature.initialThreadField("mainGroupThreadsArray") : JavaConstant.NULL_POINTER;
     }
 }
 
