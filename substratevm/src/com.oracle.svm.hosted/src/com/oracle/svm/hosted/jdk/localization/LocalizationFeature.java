@@ -572,6 +572,16 @@ public class LocalizationFeature implements InternalFeature {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public void prepareClassResourceBundle(String basename, String className) {
+        if (GuestAccess.get().isFullyIsolated()) {
+            ResolvedJavaType type = GuestClassQueries.typeForName(className).get();
+            if (type != null) {
+                UserError.guarantee(GuestAccess.get().lookupType(ResourceBundle.class).isAssignableFrom(type), "%s is not a subclass of ResourceBundle", className);
+                registerBundleLookup(AccessCondition.unconditional(), basename, false);
+                support.registerRequiredReflectionAndResourcesForBundle(basename, Set.of(), false);
+                registerGuestBundleClass(AccessCondition.unconditional(), false, type);
+            }
+            return;
+        }
         Class<?> bundleClass = findClassByName.apply(className);
         if (bundleClass == null) {
             /* Unknown classes are ignored */
@@ -646,6 +656,19 @@ public class LocalizationFeature implements InternalFeature {
                         JavaConstant.forBoolean(delayed));
     }
 
+    private void registerGuestBundleClass(AccessCondition condition, boolean preserved, ResolvedJavaType type) {
+        var reflection = JVMCIRegistrationSupport.forReflection();
+        // Registering the type also covers the negative lookup for a missing nullary constructor.
+        reflection.register(condition, preserved, type);
+        ResolvedJavaMethod constructor = GuestClassQueries.declaredConstructor(type);
+        if (constructor != null) {
+            reflection.register(condition, preserved, constructor);
+            if (substituteLoadLookup) {
+                prepareAdditionalBundle(type, type.toClassName(), true);
+            }
+        }
+    }
+
     /**
      * Loading a class-based bundle runs application code. Only platform and builder modules can
      * use the builder's ResourceBundle lookup. For the application, register the class lookup
@@ -662,10 +685,10 @@ public class LocalizationFeature implements InternalFeature {
             }
         } else {
             String packageName = name.substring(0, Math.max(0, name.lastIndexOf('.')));
-            if (ImageSingletons.lookup(ClassLoaderSupport.class).getPackageToModules().containsKey(packageName)) {
+            moduleName = imageClassLoader.guestModuleForPackage(packageName).orElse(null);
+            if (moduleName == null && ImageSingletons.lookup(ClassLoaderSupport.class).getPackageToModules().containsKey(packageName)) {
                 return false;
             }
-            moduleName = imageClassLoader.guestModuleForPackage(packageName).orElse(null);
         }
 
         registerBundleLookup(condition, baseName, preserved);
@@ -682,13 +705,7 @@ public class LocalizationFeature implements InternalFeature {
             reflection.registerClassLookup(condition, preserved, candidate);
             ResolvedJavaType type = GuestClassQueries.typeForName(candidate).get();
             if (type != null && Objects.equals(moduleName, JVMCIReflectionUtil.getModule(type).getName()) && bundleType.isAssignableFrom(type)) {
-                ResolvedJavaMethod constructor = GuestClassQueries.declaredConstructor(type);
-                if (constructor != null) {
-                    reflection.register(condition, preserved, constructor);
-                    if (substituteLoadLookup) {
-                        prepareAdditionalBundle(type, candidate, true);
-                    }
-                }
+                registerGuestBundleClass(condition, preserved, type);
             }
             String path = support.control.toResourceName(candidate, "properties");
             ResourcesFeature.registerModuleResource(condition, preserved, moduleName, path, "Added for PropertyResourceBundle: " + name);

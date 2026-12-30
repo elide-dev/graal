@@ -95,6 +95,12 @@ public class Provider implements probe.Greeting {
     public String message() { return "from service"; }
 }
 """)
+    (inputs / "Labels.java").write_text("""
+package plugin;
+public class Labels extends java.util.ListResourceBundle {
+    protected Object[][] getContents() { return new Object[][] {{"greeting", "from class"}}; }
+}
+""")
     (inputs / "Hello.java").write_text("""
 package probe;
 
@@ -145,6 +151,10 @@ public class Hello {
         if (!bundle.getString("greeting").equals("from bundle")) {
             throw new AssertionError(bundle);
         }
+        var labels = java.util.ResourceBundle.getBundle(System.getProperty("probe.labels", "plugin.Labels"), java.util.Locale.ROOT);
+        if (!labels.getString("greeting").equals("from class")) {
+            throw new AssertionError(labels);
+        }
         if (!VM.contains("Espresso")) {
             throw new AssertionError(VM);
         }
@@ -153,7 +163,7 @@ public class Hello {
 }
 """)
     resource = {"glob": "plugin/message.txt"}
-    resources = [resource, {"bundle": "plugin.Messages"}]
+    resources = [resource, {"bundle": "plugin.Messages"}, {"bundle": "plugin.Labels", "classNames": ["plugin.Labels"]}]
     if modular:
         (inputs / "module-info.java").write_text("""
 module terminus.probe {
