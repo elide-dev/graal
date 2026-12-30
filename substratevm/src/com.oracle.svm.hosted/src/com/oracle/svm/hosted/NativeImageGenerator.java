@@ -163,6 +163,7 @@ import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.jdk.ImageKindInfoSingleton;
+import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.ServiceCatalogSupport;
 import com.oracle.svm.core.layeredimagesingleton.LoadedLayeredImageSingletonInfo;
 import com.oracle.svm.core.snippets.SnippetRuntime;
@@ -294,9 +295,13 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.ImageBuildStatistics;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.OriginalClassProvider;
+import com.oracle.svm.util.OriginalMethodProvider;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
@@ -2240,6 +2245,28 @@ public class NativeImageGenerator {
             ImageClassLoader loader = ((BeforeAnalysisAccessImpl) access).getImageClassLoader();
             AutomaticallyRegisteredImageSingletonHandler.prepareNativeBuilder(loader, access);
             FeatureHandler.prepareNativeBuilder(loader, access);
+            // The guest binds these methods through VMAccess host proxies. Include hosted-only
+            // adapters, which are intentionally absent from the normal application method scan.
+            for (Class<?> implementation : loader.findSubclasses(Object.class, true)) {
+                if (implementation.getName().startsWith("com.oracle.svm.")) {
+                    for (var method : GuestAccess.get().lookupType(implementation).getDeclaredMethods(false)) {
+                        if (GuestAnnotationAccess.isAnnotationPresent(method, GuestInvoked.class)) {
+                            JVMCIRuntimeReflection.register(method);
+                        }
+                    }
+                }
+            }
+            // Staging substitutions refer to builder-side transformers by name. Only the
+            // concrete implementations with a no-argument constructor can be instantiated.
+            for (var transformer : loader.findSubclasses(JVMCIFieldValueTransformer.class, true)) {
+                if (transformer.getModule() == NativeImageGenerator.class.getModule() && !Modifier.isAbstract(GuestAccess.get().lookupType(transformer).getModifiers())) {
+                    var constructor = ReflectionUtil.lookupConstructor(true, transformer);
+                    if (constructor != null) {
+                        RuntimeReflection.register(transformer);
+                        RuntimeReflection.register(constructor);
+                    }
+                }
+            }
             // Single-image builds instantiate access and other trait suppliers, without layer callbacks.
             for (Class<?> supplier : List.of(SingletonAccessSupplier.class, SingletonTraitsSupplier.class)) {
                 for (Class<?> implementation : loader.findSubclasses(supplier, true)) {
@@ -2276,6 +2303,8 @@ public class NativeImageGenerator {
                 reset(access, foreignRuntime, "ensureDowncallStubInvokerCreated");
             }
             reset(access, PredefinedClassesSupport.class, "validator");
+            reset(access, Resources.class, "hostedToRuntimeModuleMapper");
+            reset(access, Resources.class, "hostedToRuntimeLoaderKeyMapper");
             reset(access, NonmovableArrays.class, "HOSTED_NULL_VALUE");
 
             // Live JVMCI caches retain the bootstrap type universe and change after analysis.
@@ -2342,7 +2371,8 @@ public class NativeImageGenerator {
                 // builder packages (such as JNI) have no package-level @Platforms annotation.
                 String name = owner.toClassName();
                 return name.startsWith("com.oracle.svm.hosted.") || featureType.isAssignableFrom(owner) || name.equals(FeatureHandlerBase.class.getName()) ||
-                                loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
+                                loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED ||
+                                loader.isPlatformSupported(OriginalMethodProvider.getOriginalMethod(b.getMethod()), loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
             }
 
             static Object lookup(Class<?> key) {
