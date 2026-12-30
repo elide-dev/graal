@@ -120,7 +120,6 @@ import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.BuildPhaseProviderImpl;
 import com.oracle.svm.core.ClassLoaderSupport;
-import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.LinkerInvocation;
@@ -266,6 +265,7 @@ import com.oracle.svm.hosted.phases.PruneFrameStateValuesPhase;
 import com.oracle.svm.hosted.phases.SubstrateClassInitializationPlugin;
 import com.oracle.svm.hosted.phases.VerifyDeoptLIRFrameStatesPhase;
 import com.oracle.svm.hosted.phases.VerifyNoGuardsPhase;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.hosted.reflect.ReflectionFeature;
 import com.oracle.svm.hosted.reflect.proxy.ProxyRenamingSubstitutionProcessor;
 import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
@@ -298,6 +298,7 @@ import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.ImageBuildStatistics;
 import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
@@ -1563,23 +1564,26 @@ public class NativeImageGenerator {
         }
         bb.addRootClass(MethodRefHolder.class, false, false).registerAsInstantiated(rootClassReason);
 
-        bb.addRootMethod(ReflectionUtil.lookupMethod(ArrayUtil.class, "doArraycopy",
-                        Object.class, int.class, Object.class, int.class, int.class), true, rootMethodReason);
-        bb.addRootMethod(ReflectionUtil.lookupMethod(Object.class, "getClass"), true, rootMethodReason);
+        GuestAccess guest = GuestAccess.get();
+        var universe = bb.getUniverse();
+        bb.addRootMethod(universe.lookup(guest.lookupMethod(guest.lookupType(ArrayUtil.class), "doArraycopy",
+                        Object.class, int.class, Object.class, int.class, int.class)), true, rootMethodReason);
+        bb.addRootMethod(universe.lookup(guest.lookupMethod(guest.lookupType(Object.class), "getClass")), true, rootMethodReason);
         for (JavaKind kind : JavaKind.values()) {
             if (kind.isPrimitive() && kind != JavaKind.Void) {
                 bb.addRootClass(kind.toJavaClass(), false, true);
                 bb.addRootClass(kind.toBoxedJavaClass(), false, true).registerAsInstantiated(rootClassReason);
                 bb.addRootField(kind.toBoxedJavaClass(), "value");
-                bb.addRootMethod(ReflectionUtil.lookupMethod(kind.toBoxedJavaClass(), "valueOf", kind.toJavaClass()), true, rootMethodReason);
-                bb.addRootMethod(ReflectionUtil.lookupMethod(kind.toBoxedJavaClass(), kind.getJavaName() + "Value"), true, rootMethodReason);
+                var boxed = guest.lookupType(kind.toBoxedJavaClass());
+                bb.addRootMethod(universe.lookup(guest.lookupMethod(boxed, "valueOf", kind.toJavaClass())), true, rootMethodReason);
+                bb.addRootMethod(universe.lookup(guest.lookupMethod(boxed, kind.getJavaName() + "Value")), true, rootMethodReason);
                 /*
                  * Register the cache location as reachable.
                  * BoxingSnippets$Templates#getCacheLocation accesses the cache field.
                  */
-                Class<?>[] innerClasses = kind.toBoxedJavaClass().getDeclaredClasses();
-                if (innerClasses != null && innerClasses.length > 0) {
-                    bb.getMetaAccess().lookupJavaType(innerClasses[0]).registerAsReachable("inner class of " + rootClassReason);
+                ResolvedJavaType[] innerClasses = GuestClassQueries.classes(boxed, true);
+                if (innerClasses.length > 0) {
+                    universe.lookup(innerClasses[0]).registerAsReachable("inner class of " + rootClassReason);
                 }
             }
         }
@@ -1590,10 +1594,9 @@ public class NativeImageGenerator {
 
         // Inject @GuaranteeFolded on the guest methods. A compiled builder need not retain
         // reflection metadata for the corresponding methods in its own copy of the API.
-        GuestAccess guest = GuestAccess.get();
         ResolvedJavaType singletons = guest.lookupType(ImageSingletons.class);
-        bb.getUniverse().lookup(guest.lookupMethod(singletons, "lookup", Class.class)).setGuaranteeFolded();
-        bb.getUniverse().lookup(guest.lookupMethod(singletons, "contains", Class.class)).setGuaranteeFolded();
+        universe.lookup(guest.lookupMethod(singletons, "lookup", Class.class)).setGuaranteeFolded();
+        universe.lookup(guest.lookupMethod(singletons, "contains", Class.class)).setGuaranteeFolded();
     }
 
     public static void performSnippetGraphAnalysis(Inflation bb, SubstrateReplacements replacements, OptionValues options, Function<Object, Object> objectTransformer) {
@@ -1721,7 +1724,7 @@ public class NativeImageGenerator {
 
         if (reason.duringAnalysis()) {
             MethodHandleAccessProvider methodHandleAccess = providers.getConstantReflection().getMethodHandleAccess();
-            NodePlugin methodHandlePlugin = ForeignSupport.isAvailable() ? ForeignHostedSupport.singleton().createHandleWithExceptionPlugin(methodHandleAccess)
+            NodePlugin methodHandlePlugin = ForeignHostedSupport.isAvailable() ? ForeignHostedSupport.singleton().createHandleWithExceptionPlugin(methodHandleAccess)
                             : new SVMMethodHandleWithExceptionPlugin(methodHandleAccess, false);
             plugins.appendNodePlugin(methodHandlePlugin);
             plugins.appendNodePlugin(new DevirtualizeInterfaceCallPlugin());
@@ -2229,6 +2232,19 @@ public class NativeImageGenerator {
      * VMAccess and registry. The executable must install fresh state when it builds an application.
      */
     public static final class BuilderFeature implements InternalFeature {
+        @Override
+        public List<Class<? extends Feature>> getRequiredFeatures() {
+            // The generator traverses Graal graphs even with the runtime JIT disabled. Recompute
+            // their field offsets and edge masks for the executable's layout. The Graal project
+            // depends on this project, so resolve its feature by name.
+            Class<?> offsets = ReflectionUtil.lookupClass("com.oracle.svm.graal.hosted.FieldsOffsetsFeature");
+            GuestAccess guest = GuestAccess.get();
+            VMError.guarantee(guest.lookupType(Feature.class).isAssignableFrom(guest.lookupType(offsets)));
+            @SuppressWarnings("unchecked")
+            Class<? extends Feature> required = (Class<? extends Feature>) offsets;
+            return List.of(required);
+        }
+
         static boolean enabled(OptionValues options) {
             return NativeImageGeneratorRunner.class.getName().equals(SubstrateOptions.Class.getValue(options)) &&
                             "org.graalvm.nativeimage.builder".equals(SubstrateOptions.Module.getValue(options)) &&
@@ -2258,8 +2274,10 @@ public class NativeImageGenerator {
             }
             // Staging substitutions refer to builder-side transformers by name. Only the
             // concrete implementations with a no-argument constructor can be instantiated.
+            var builderModule = JVMCIReflectionUtil.getModule(GuestAccess.get().lookupType(NativeImageGenerator.class));
             for (var transformer : loader.findSubclasses(JVMCIFieldValueTransformer.class, true)) {
-                if (transformer.getModule() == NativeImageGenerator.class.getModule() && !Modifier.isAbstract(GuestAccess.get().lookupType(transformer).getModifiers())) {
+                var type = GuestAccess.get().lookupType(transformer);
+                if (builderModule.equals(JVMCIReflectionUtil.getModule(type)) && !Modifier.isAbstract(type.getModifiers())) {
                     var constructor = ReflectionUtil.lookupConstructor(true, transformer);
                     if (constructor != null) {
                         RuntimeReflection.register(transformer);
@@ -2291,6 +2309,7 @@ public class NativeImageGenerator {
             reset(access, HostedManagement.class, "singletonDuringImageBuild");
             reset(access, GuestAccess.class, "singleton");
             reset(access, GuestAccess.class, "providersInit");
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(GuestAnnotationAccess.class, "NATIVE_BUILDER"), (_, _) -> true);
             reset(access, GuestAnnotationAccess.class, "instanceIsSingleton");
             reset(access, GuestAnnotationAccess.class, "builderToGuestBackend");
             reset(access, ReflectionUtil.lookupClass("com.oracle.svm.interpreter.hosted.BuildTimeInterpreterUniverse"), "INSTANCE");

@@ -60,6 +60,7 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.StackTraceUtils;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
 import com.oracle.svm.hosted.ImageClassLoader;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.NativeImageSystemClassLoader;
 import com.oracle.svm.hosted.ReachabilityCallbackNode;
 import com.oracle.svm.hosted.SVMHost;
@@ -544,6 +545,11 @@ public final class ReflectionPlugins {
     }
 
     private void registerFoldInvocationPlugin(InvocationPlugins plugins, Method reflectionMethod, Predicate<JavaConstant[]> allowConstantFolding, boolean subjectToStrictDynamicAccessInference) {
+        if (reason == ParsingReason.AutomaticUnsafeTransformation && NativeImageGenerator.BuilderFeature.enabled()) {
+            // The executable enumerates the same JDK signatures to install these plugins. The
+            // actual calls use guest JVMCI, so only reflection queries are needed in the builder.
+            RuntimeReflection.registerAsQueried(reflectionMethod);
+        }
         if (!isAllowedReturnType(reflectionMethod.getReturnType())) {
             throw VMError.shouldNotReachHere("Return type of method " + reflectionMethod + " is not on the allow-list for types that are immutable");
         }

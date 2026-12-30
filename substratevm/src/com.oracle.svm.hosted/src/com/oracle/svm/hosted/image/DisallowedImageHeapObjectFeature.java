@@ -47,7 +47,6 @@ import java.util.zip.ZipFile;
 import javax.management.MBeanServerConnection;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
-import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.image.DisallowedImageHeapObjects;
@@ -55,6 +54,7 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.management.ManagementSupport;
 import com.oracle.svm.core.jdk.management.VMManagementBean;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationOptions;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -82,7 +82,7 @@ public class DisallowedImageHeapObjectFeature implements InternalFeature {
         GuestAccess guest = GuestAccess.get();
         access.registerObjectReachabilityHandler(this::onMBeanServerConnectionReachable, guest.lookupType(MBeanServerConnection.class));
         access.registerObjectReachabilityHandler(obj -> onPlatformManagedObjectReachable(obj, extensionLayer), guest.lookupType(PlatformManagedObject.class));
-        boolean foreignSupport = ForeignSupport.isAvailable();
+        boolean foreignSupport = ForeignHostedSupport.isAvailable();
         var check = guest.lookupMethod(guest.lookupType(DisallowedImageHeapObjects.class), "checkForImage", Object.class, boolean.class);
         var types = List.of(Random.class, SplittableRandom.class, Thread.class, DisallowedImageHeapObjects.CONTINUATION_CLASS, FileDescriptor.class, Buffer.class,
                         Cleaner.Cleanable.class, LEGACY_CLEANER_CLASS, Cleaner.class, ZipFile.class, CANCELLABLE_CLASS, MEMORY_SEGMENT_CLASS, SCOPE_CLASS);
