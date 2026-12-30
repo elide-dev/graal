@@ -25,14 +25,12 @@
 package com.oracle.svm.hosted.phases;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 import org.graalvm.collections.EconomicSet;
 
 import com.oracle.svm.guest.staging.core.code.FactoryMethodMarker;
 import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.graph.Node;
@@ -54,7 +52,7 @@ import jdk.graal.compiler.nodes.java.NewInstanceNode;
 import jdk.graal.compiler.nodes.java.NewInstanceWithExceptionNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.phases.BasePhase;
-import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Code that must be allocation free cannot throw new {@link AssertionError}. Therefore we convert
@@ -81,26 +79,29 @@ public class ImplicitAssertionsPhase extends BasePhase<CoreProviders> {
             return;
         }
 
-        HashMap<ResolvedJavaMethod, BytecodeExceptionKind> constructorReplacements = new HashMap<>();
-        constructorReplacements.put(context.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupConstructor(AssertionError.class)), BytecodeExceptionKind.ASSERTION_ERROR_NULLARY);
-        constructorReplacements.put(context.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupConstructor(AssertionError.class, Object.class)), BytecodeExceptionKind.ASSERTION_ERROR_OBJECT);
-
+        ResolvedJavaType assertionError = context.getMetaAccess().lookupJavaType(AssertionError.class);
         for (Invoke invoke : graph.getInvokes()) {
-            tryOptimize(graph, invoke, context, constructorReplacements);
+            tryOptimize(graph, invoke, context, assertionError);
         }
     }
 
-    private static void tryOptimize(StructuredGraph graph, Invoke constructorInvoke, CoreProviders context, HashMap<ResolvedJavaMethod, BytecodeExceptionKind> constructorReplacements) {
-        BytecodeExceptionKind bytecodeExceptionKind = constructorReplacements.get(constructorInvoke.getTargetMethod());
+    private static void tryOptimize(StructuredGraph graph, Invoke constructorInvoke, CoreProviders context, ResolvedJavaType assertionError) {
+        if (!(constructorInvoke.callTarget() instanceof MethodCallTargetNode callTargetNode)) {
+            return;
+        }
+        var target = callTargetNode.targetMethod();
+        if (!target.isConstructor() || !target.getDeclaringClass().equals(assertionError)) {
+            return;
+        }
+        // Match the constructor in the graph without requiring reflection in the builder VM.
+        BytecodeExceptionKind bytecodeExceptionKind = switch (target.getSignature().toMethodDescriptor()) {
+            case "()V" -> BytecodeExceptionKind.ASSERTION_ERROR_NULLARY;
+            case "(Ljava/lang/Object;)V" -> BytecodeExceptionKind.ASSERTION_ERROR_OBJECT;
+            default -> null;
+        };
         if (bytecodeExceptionKind == null) {
-            /* Not an optimizable exception constructor call. */
             return;
         }
-
-        if (!(constructorInvoke.callTarget() instanceof MethodCallTargetNode)) {
-            return;
-        }
-        MethodCallTargetNode callTargetNode = (MethodCallTargetNode) constructorInvoke.callTarget();
         FixedNode exceptionAllocationFixed;
         if (callTargetNode.receiver() instanceof NewInstanceNode newInstance) {
             exceptionAllocationFixed = newInstance;
