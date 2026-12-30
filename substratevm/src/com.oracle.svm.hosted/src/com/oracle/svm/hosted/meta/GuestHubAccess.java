@@ -32,7 +32,6 @@ import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo.TypeReached;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.util.GuestAccess;
 
@@ -47,7 +46,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  */
 final class GuestHubAccess {
     private final GuestAccess guest = GuestAccess.get();
-    private final ResolvedJavaType hubType = guest.lookupType(DynamicHub.class);
+    private final ResolvedJavaType hubType = DynamicHubUtils.guestType();
     private final ResolvedJavaType infoType = guest.lookupType(ClassInitializationInfo.class);
     private final ResolvedJavaMethod getHostedJavaClass = guest.lookupMethod(hubType, "getHostedJavaClass");
     private final ResolvedJavaMethod getClassInitializationInfo = guest.lookupMethod(hubType, "getClassInitializationInfo");

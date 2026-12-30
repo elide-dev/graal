@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.annotate.InjectAccessors;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -108,7 +109,7 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
         }
 
         // Ensure the expected fields exist
-        ResolvedJavaType hubType = guest.lookupType(DynamicHub.class);
+        ResolvedJavaType hubType = DynamicHubUtils.guestType();
         for (ResolvedJavaField field : JVMCIReflectionUtil.getAllFields(offsetsType)) {
             String name = field.getName();
             if (field.isInternal() || !name.endsWith("Offset")) {

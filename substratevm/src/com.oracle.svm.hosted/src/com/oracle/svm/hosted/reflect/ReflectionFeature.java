@@ -54,9 +54,9 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.configure.ConfigurationFiles;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.reflect.ReflectionIntrospectorImpl;
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
@@ -270,8 +270,9 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
                     initializeBeforeInvoke = analysisAccess.getHostVM().dynamicHubConstant(targetMethod.getDeclaringClass());
                 }
             }
-            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), SubstrateMethodAccessor.class, Executable.class, Class.class,
-                            MethodRef.class, MethodRef.class, int.class, DynamicHub.class, boolean.class);
+            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(SubstrateMethodAccessor.class), guest.lookupType(Executable.class), guest.lookupType(
+                            Class.class),
+                            guest.lookupType(MethodRef.class), guest.lookupType(MethodRef.class), guest.lookupType(int.class), DynamicHubUtils.guestType(), guest.lookupType(boolean.class));
             JavaConstant accessor = guest.invoke(constructor, null, executable, receiverType, expandSignature.reference(), directTarget,
                             JavaConstant.forInt(vtableIndex), initializeBeforeInvoke, JavaConstant.forBoolean(callerSensitiveAdapter));
             return registerAccessor(accessor, expandSignature, targetMethod, vtableIndex != SubstrateMethodAccessor.VTABLE_INDEX_STATICALLY_BOUND, null);
@@ -305,8 +306,8 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
                     initializeBeforeInvoke = analysisAccess.getHostVM().dynamicHubConstant(targetMethod.getDeclaringClass());
                 }
             }
-            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), SubstrateConstructorAccessor.class, Executable.class,
-                            MethodRef.class, MethodRef.class, MethodRef.class, DynamicHub.class);
+            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(SubstrateConstructorAccessor.class), guest.lookupType(Executable.class),
+                            guest.lookupType(MethodRef.class), guest.lookupType(MethodRef.class), guest.lookupType(MethodRef.class), DynamicHubUtils.guestType());
             JavaConstant accessor = guest.invoke(constructor, null, executable, expandSignature.reference(), directTarget,
                             MethodRefSupport.createGuestMethodRef(factoryMethod), initializeBeforeInvoke);
             return registerAccessor(accessor, expandSignature, targetMethod, false, factoryMethod);

@@ -34,11 +34,10 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.shared.util.ReflectionUtil;
-import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.replacements.SnippetObjectConstant;
@@ -182,7 +181,7 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
     private boolean checkHub(JavaConstant constant) {
         if (hMetaAccess.isInstanceOf(constant, Class.class)) {
             JavaConstant receiver = constant instanceof ImageHeapConstant image ? image.getHostedObject() : constant;
-            return receiver != null && GuestAccess.get().lookupType(DynamicHub.class).isInstance(receiver);
+            return receiver != null && DynamicHubUtils.guestType().isInstance(receiver);
         }
         return true;
     }
