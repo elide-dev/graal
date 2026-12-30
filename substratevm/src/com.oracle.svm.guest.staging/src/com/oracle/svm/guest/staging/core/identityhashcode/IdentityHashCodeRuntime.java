@@ -26,13 +26,16 @@ package com.oracle.svm.guest.staging.core.identityhashcode;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import java.nio.ByteBuffer;
 import java.util.SplittableRandom;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
@@ -279,6 +282,27 @@ public final class IdentityHashCodeRuntime {
 
         assert readIdentityHashCodeFromField(obj) == newHash;
         return newHash;
+    }
+
+    /** This method may only be called after the hub pointer was already written. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void writeIdentityHashCodeToImageHeap(ByteBuffer buffer, int offset, int value) {
+        ObjectLayout ol = ObjectLayout.singleton();
+        int numBits = ol.getIdentityHashCodeNumBits();
+        int shift = ol.getIdentityHashCodeShift();
+        long mask = ol.getIdentityHashCodeMask();
+
+        int totalBits = numBits + shift;
+        if (totalBits <= Integer.SIZE) {
+            int oldValue = buffer.getInt(offset);
+            assertIdentityHashCodeZero(oldValue, mask);
+            buffer.putInt(offset, encodeIdentityHashCode(oldValue, value, shift));
+        } else {
+            assert totalBits <= Long.SIZE;
+            long oldValue = buffer.getLong(offset);
+            assertIdentityHashCodeZero(oldValue, mask);
+            buffer.putLong(offset, encodeIdentityHashCode(oldValue, value, shift));
+        }
     }
 
     /** This method may only be called after the hub pointer was already written. */

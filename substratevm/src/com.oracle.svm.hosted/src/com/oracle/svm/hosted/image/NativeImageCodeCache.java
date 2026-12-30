@@ -49,6 +49,7 @@ import com.oracle.svm.hosted.compress.BlobCompressor;
 import com.oracle.svm.hosted.compress.OutlinedDataFeature;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
@@ -497,6 +498,21 @@ public abstract class NativeImageCodeCache {
     }
 
     public void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflectionProvider) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            // The native builder has an isolated guest and a single code section. Keep the
+            // start symbolic and publish the heap tables directly in the guest. A hosted
+            // CodeInfoImpl cannot be constructed here because it is a machine word.
+            VMError.guarantee(!Options.VerifyDeoptimizationEntryPoints.getValue(), "Deoptimization entry verification requires a hosted CodeInfo");
+            RuntimeMetadata metadata = prepareRuntimeMetadata(snippetReflectionProvider);
+            CodeInfoEncoder encoder = metadata.codeInfoEncoder();
+            var tables = encoder.encodeAll(metadata.watchdog()::recordActivity);
+            metadata.runtimeMetadataEncoder().encodeAllAndInstall();
+            JavaConstant firstMethod = MethodRefSupport.createGuestMethodPointer(getFirstCompilation().getLeft());
+            GuestImageCodeInfo.install(tables, encoder.getEncoders().getEncodedClasses(), firstMethod, getCodeAreaSize(),
+                            encoder.getFrameInfoEncoder().getDeoptOnlyStart(), NativeImageCodeCache::guestCodeConstant);
+            finishRuntimeMetadata(encoder.getEncoders());
+            return;
+        }
         buildRuntimeMetadata(debug, snippetReflectionProvider, MethodRefSupport.createMethodPointer(getFirstCompilation().getLeft(), false), Word.signed(getCodeAreaSize()));
     }
 
@@ -526,7 +542,10 @@ public abstract class NativeImageCodeCache {
         }
     }
 
-    protected void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflection, CFunctionPointer firstMethod, UnsignedWord codeSize) {
+    private record RuntimeMetadata(CodeInfoEncoder codeInfoEncoder, RuntimeMetadataEncoder runtimeMetadataEncoder, HostedConstantAccess hostedConstantAccess, DeadlockWatchdog watchdog) {
+    }
+
+    private RuntimeMetadata prepareRuntimeMetadata(SnippetReflectionProvider snippetReflection) {
         // Build run-time metadata.
         HostedFrameInfoCustomization frameInfoCustomization = new HostedFrameInfoCustomization();
         CodeInfoEncoder.Encoders encoders = new CodeInfoEncoder.Encoders(true, clazz -> {
@@ -712,10 +731,12 @@ public abstract class NativeImageCodeCache {
             System.out.println("encoded during call entry points           ; " + frameInfoCustomization.numDuringCallEntryPoints);
         }
 
-        HostedImageCodeInfo imageCodeInfo = installCodeInfo(snippetReflection, firstMethod, codeSize, codeInfoEncoder, runtimeMetadataEncoder, watchdog);
+        return new RuntimeMetadata(codeInfoEncoder, runtimeMetadataEncoder, hostedConstantAccess, watchdog);
+    }
 
+    private void finishRuntimeMetadata(CodeInfoEncoder.Encoders encoders) {
         if (ImageSingletons.contains(CallStackFrameMethodInfo.class)) {
-            ImageSingletons.lookup(CallStackFrameMethodInfo.class).initialize(encoders, hMetaAccess);
+            ImageSingletons.lookup(CallStackFrameMethodInfo.class).initialize(encoders, imageHeap.hMetaAccess);
         }
 
         if (InterpreterSupport.isEnabled()) {
@@ -731,6 +752,14 @@ public abstract class NativeImageCodeCache {
             }
             System.out.println("****End Code Info Encoder Counters****");
         }
+    }
+
+    protected void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflection, CFunctionPointer firstMethod, UnsignedWord codeSize) {
+        RuntimeMetadata metadata = prepareRuntimeMetadata(snippetReflection);
+        CodeInfoEncoder codeInfoEncoder = metadata.codeInfoEncoder();
+        HostedConstantAccess hostedConstantAccess = metadata.hostedConstantAccess();
+        HostedImageCodeInfo imageCodeInfo = installCodeInfo(snippetReflection, firstMethod, codeSize, codeInfoEncoder, metadata.runtimeMetadataEncoder(), metadata.watchdog());
+        finishRuntimeMetadata(codeInfoEncoder.getEncoders());
 
         if (Options.VerifyDeoptimizationEntryPoints.getValue()) {
             /*
@@ -740,7 +769,7 @@ public abstract class NativeImageCodeCache {
             verifyDeoptEntries(imageCodeInfo, hostedConstantAccess);
         }
 
-        assert verifyMethods(debug, hUniverse, codeInfoEncoder, imageCodeInfo, hostedConstantAccess);
+        assert verifyMethods(debug, imageHeap.hUniverse, codeInfoEncoder, imageCodeInfo, hostedConstantAccess);
     }
 
     /**
