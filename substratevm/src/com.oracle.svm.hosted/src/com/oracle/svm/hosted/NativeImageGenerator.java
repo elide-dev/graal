@@ -182,6 +182,7 @@ import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.option.SharedLayerRuntimeOptionsValues;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
@@ -289,6 +290,7 @@ import com.oracle.svm.shared.c.libc.NoLibC;
 import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.option.SubstrateOptionKey;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl;
 import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl.HostedManagement;
@@ -2449,6 +2451,10 @@ public class NativeImageGenerator {
                         return false;
                     }
                     parameter = HostedOptionKey.class;
+                } else if ((name.equals("getValue") || name.equals("hasBeenSet")) && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(SubstrateOptionKey.class))) {
+                    // Shared validators dispatch through the interface before the hosted or
+                    // runtime key is known. Keep the runtime key's own cached value semantics.
+                    parameter = SubstrateOptionKey.class;
                 } else {
                     return false;
                 }
@@ -2486,6 +2492,14 @@ public class NativeImageGenerator {
 
             static boolean contains(Class<?> key) {
                 return ImageSingletonsSupport.get().contains(key);
+            }
+
+            static Object getValue(SubstrateOptionKey<?> key) {
+                return key instanceof HostedOptionKey<?> hosted ? getValue(hosted) : ((RuntimeOptionKey<?>) key).getValue();
+            }
+
+            static boolean hasBeenSet(SubstrateOptionKey<?> key) {
+                return key instanceof HostedOptionKey<?> hosted ? hasBeenSet(hosted) : ((RuntimeOptionKey<?>) key).hasBeenSet();
             }
 
             static Object getValue(HostedOptionKey<?> key) {

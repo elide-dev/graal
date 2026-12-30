@@ -26,7 +26,7 @@ package com.oracle.svm.guest.staging.option;
 
 import java.io.Serial;
 
-/** Reports an invalid option before hosted user-error reporting is available. */
+/** Reports an invalid option when hosted user-error reporting is unavailable. */
 public final class RuntimeOptionValidationException extends IllegalArgumentException {
     @Serial private static final long serialVersionUID = 2936656240431528191L;
 
