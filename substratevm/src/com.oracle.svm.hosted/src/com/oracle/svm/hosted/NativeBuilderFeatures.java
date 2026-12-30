@@ -36,6 +36,7 @@ import com.oracle.svm.core.attach.AttachApiFeature;
 import com.oracle.svm.core.code.GuestImageCodeInfo;
 import com.oracle.svm.core.dcmd.DCmdFeature;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.jcmd.JCmdFeature;
 import com.oracle.svm.core.jfr.JfrFeature;
 import com.oracle.svm.core.nmt.NmtFeature;
@@ -160,6 +161,8 @@ final class NativeBuilderFeatures {
         UserError.guarantee(GuestImageCodeInfo.matchesEncoding(options) &&
                         SubstrateOptions.useCompressedReferences() == !Boolean.FALSE.equals(SubstrateOptions.ConcealedOptions.UseCompressedReferences.getValue(options)),
                         "The application must use the native builder's code metadata and reference encoding");
+        UserError.guarantee(ClassRegistries.respectClassLoader() == ClassRegistries.Options.ClassForNameRespectsClassLoader.getValue(options),
+                        "The application must use the native builder's ClassForNameRespectsClassLoader setting for class and resource lookups");
         UserError.guarantee(!PLTGOTOptions.EnablePLTGOT.getValue(options) && !SubstrateOptions.EnableJVMCIGuest.getValue(options) && !SubstrateOptions.JVMTI.getValue(options),
                         "The native CE builder does not support PLT/GOT, interpreter debugging, JDWP, JVMCI or JVMTI in applications");
         UserError.guarantee(SubstrateOptions.GenerateDebugInfo.getValue(options) == 0 && !SubstrateOptions.RuntimeDebugInfo.getValue(options),

@@ -503,7 +503,7 @@ public final class Resources {
     }
 
     private static ModuleResourceKey createLoaderIndependentNegativeQueryKey(Module module, String resourceName) {
-        Module m = runtimeModuleForStorageKey(module);
+        Module m = namedModule(module);
         return ClassRegistries.respectClassLoader() ? LoaderModuleResourceKey.loaderIndependentNegativeQuery(m, resourceName) : new FlatModuleResourceKey(m, resourceName);
     }
 
@@ -514,29 +514,34 @@ public final class Resources {
     }
 
     private static ModuleResourceKey createStorageKeyImpl(String loaderKey, Module module, String resourceName) {
-        Module m = runtimeModuleForStorageKey(module);
+        Module m = namedModule(module);
         return ClassRegistries.respectClassLoader() ? new LoaderModuleResourceKey(loaderKey, m, resourceName) : new FlatModuleResourceKey(m, resourceName);
     }
 
+    private static Module namedModule(Module module) {
+        return module != null && module.isNamed() ? module : null;
+    }
+
+    /*
+     * Normalize module identities when registering a resource. The builder can itself be a
+     * native executable, so ImageInfo cannot distinguish registration from runtime lookup.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
     private static Module runtimeModuleForStorageKey(Module module) {
-        Module m = module != null && module.isNamed() ? module : null;
-        if (ImageInfo.inImageBuildtimeCode()) {
-            if (m != null) {
-                m = currentLayer().hostedToRuntimeModuleMapper.apply(m);
-            }
-        }
-        return m;
+        Module named = namedModule(module);
+        return named == null ? null : currentLayer().hostedToRuntimeModuleMapper.apply(named);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static ModuleResourceKey createStorageKey(ClassLoader owner, Module module, String resourceName) {
+        Module runtimeModule = runtimeModuleForStorageKey(module);
         if (!ClassRegistries.respectClassLoader()) {
-            return createStorageKeyImpl(null, module, resourceName);
+            return createStorageKeyImpl(null, runtimeModule, resourceName);
         }
         String loaderKey = currentLayer().hostedToRuntimeLoaderKeyMapper.apply(owner);
         VMError.guarantee(loaderKey != null, "Resource loader key must not be null.");
         VMError.guarantee(!loaderKey.isEmpty(), "Resource loader key must not be empty.");
-        return createStorageKeyImpl(loaderKey, module, resourceName);
+        return createStorageKeyImpl(loaderKey, runtimeModule, resourceName);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class) //
@@ -592,7 +597,7 @@ public final class Resources {
     private void addEntry(String loaderKey, Module module, String resourceName, RuntimeDynamicAccessMetadata dynamicAccessMetadata, boolean isDirectory, byte[] data, boolean fromJar,
                     boolean isNegativeQuery, int rootId) {
         VMError.guarantee(!BuildPhaseProvider.isAnalysisFinished(), "Trying to add a resource entry after analysis.");
-        Module m = module != null && module.isNamed() ? module : null;
+        Module m = runtimeModuleForStorageKey(module);
         synchronized (resources) {
             ModuleResourceKey key = isNegativeQuery ? createLoaderIndependentNegativeQueryKey(m, resourceName) : createStorageKeyImpl(loaderKey, m, resourceName);
             if (isNegativeQuery) {
@@ -836,7 +841,7 @@ public final class Resources {
         synchronized (resources) {
             updateTimeStamp();
             ConditionalRuntimeValue<ResourceStorageEntryBase> resourceEntry = new ConditionalRuntimeValue<>(RuntimeDynamicAccessMetadata.emptySet(false), new ResourceExceptionEntry(e));
-            addResource(createStorageKey(injectedResourceLoaderKey(), module, resourceName), resourceEntry);
+            addResource(createStorageKey(injectedResourceLoaderKey(), runtimeModuleForStorageKey(module), resourceName), resourceEntry);
         }
     }
 
