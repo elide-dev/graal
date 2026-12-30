@@ -1383,6 +1383,9 @@ public class NativeImage {
         if (!finalImageClasspath.isEmpty() || layerCreate()) {
             imageBuilderJavaArgs.add(DefaultOptionHandler.addModulesOption + "=ALL-DEFAULT");
         }
+        if (usesEspressoGuest(imageBuilderJavaArgs)) {
+            addEspressoBuilderModules();
+        }
         // allow native access for all modules on the image builder module path
         var enableNativeAccessModules = getModulesFromPath(imageBuilderModulePath).keySet();
         imageBuilderJavaArgs.add("--enable-native-access=" + String.join(",", enableNativeAccessModules));
@@ -1768,8 +1771,7 @@ public class NativeImage {
         List<Path> localImageModulePath = imagemp.stream().map(substituteModulePath).collect(Collectors.toList());
         Map<String, Path> applicationModules = getModulesFromPath(localImageModulePath);
 
-        String selectEspressoGuest = "-D" + GuestAccess.NAME_PROPERTY + "=espresso";
-        boolean useEspressoGuest = javaArgs.contains(selectEspressoGuest);
+        boolean useEspressoGuest = usesEspressoGuest(javaArgs);
 
         if (!applicationModules.isEmpty()) {
 
@@ -2020,6 +2022,31 @@ public class NativeImage {
             throw showError("Invalid path for file in temp directory: " + e.getMessage());
         } catch (IOException e) {
             throw showError("Unable to create file in temp directory: " + e.getMessage());
+        }
+    }
+
+    private static boolean usesEspressoGuest(List<String> javaArgs) {
+        String prefix = "-D" + GuestAccess.NAME_PROPERTY + "=";
+        for (String arg : javaArgs.reversed()) {
+            if (arg.startsWith(prefix)) {
+                return arg.equals(prefix + "espresso");
+            }
+        }
+        return false;
+    }
+
+    private void addEspressoBuilderModules() {
+        Path espresso = config.rootDir.resolve("lib/svm/builder/espresso");
+        if (Files.isDirectory(espresso)) {
+            // Full distributions can already provide Polyglot and Truffle in the JDK or on
+            // the builder module path. Keep those modules and add only missing dependencies.
+            Set<String> available = getBuiltInModules();
+            available.addAll(getModulesFromPath(imageBuilderModulePath).keySet());
+            getModulesFromPath(getJars(espresso)).forEach((name, path) -> {
+                if (!available.contains(name)) {
+                    addImageBuilderModulePath(path);
+                }
+            });
         }
     }
 
