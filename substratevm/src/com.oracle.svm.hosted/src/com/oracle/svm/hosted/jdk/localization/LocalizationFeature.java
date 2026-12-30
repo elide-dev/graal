@@ -70,6 +70,7 @@ import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.AfterRegistrationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.ImageClassLoader;
+import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
 import com.oracle.svm.hosted.ResourcesFeature;
 import com.oracle.svm.hosted.imagelayer.SVMImageSingletonWriter;
 import com.oracle.svm.hosted.reflect.GuestClassQueries;
@@ -635,25 +636,23 @@ public class LocalizationFeature implements InternalFeature {
     }
 
     /**
-     * Loading a class-based bundle runs application code. Only platform and builder modules can
-     * use the builder's ResourceBundle lookup. For the application, register the class lookup
-     * and properties fallback for every candidate locale in the VM that owns the bundle.
+     * Loading a class-based bundle runs guest code. Even platform bundles belong to the guest
+     * JDK and may be absent from the compiled builder. Register each candidate class and its
+     * properties fallback against the guest image modules.
      */
-    private boolean prepareGuestBundle(AccessCondition condition, String baseName, Iterable<Locale> wantedLocales, boolean preserved) {
+    private void prepareGuestBundle(AccessCondition condition, String baseName, Iterable<Locale> wantedLocales, boolean preserved) {
         int separator = baseName.indexOf(':');
         String name = baseName.substring(separator + 1).replace('/', '.');
         String moduleName;
         if (separator >= 0) {
             moduleName = baseName.substring(0, separator);
-            if (!imageClassLoader.isGuestApplicationModule(moduleName)) {
-                return false;
+            if (NativeImageClassLoaderSupport.ALL_UNNAMED.equals(moduleName)) {
+                moduleName = null;
+                baseName = name;
             }
         } else {
             String packageName = name.substring(0, Math.max(0, name.lastIndexOf('.')));
             moduleName = imageClassLoader.guestModuleForPackage(packageName).orElse(null);
-            if (moduleName == null && ImageSingletons.lookup(ClassLoaderSupport.class).getPackageToModules().containsKey(packageName)) {
-                return false;
-            }
         }
 
         registerBundleLookup(condition, baseName, preserved);
@@ -675,11 +674,11 @@ public class LocalizationFeature implements InternalFeature {
             String path = support.control.toResourceName(candidate, "properties");
             ResourcesFeature.registerModuleResource(condition, preserved, moduleName, path, "Added for PropertyResourceBundle: " + name);
         }
-        return true;
     }
 
     private void prepareBundleInternal(AccessCondition condition, String baseName, Iterable<Locale> wantedLocales, boolean preserved) {
-        if (GuestAccess.get().isFullyIsolated() && prepareGuestBundle(condition, baseName, wantedLocales, preserved)) {
+        if (GuestAccess.get().isFullyIsolated()) {
+            prepareGuestBundle(condition, baseName, wantedLocales, preserved);
             return;
         }
         boolean somethingFound = false;

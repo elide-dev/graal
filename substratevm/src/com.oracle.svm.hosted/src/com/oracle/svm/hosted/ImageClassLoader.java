@@ -126,14 +126,9 @@ public final class ImageClassLoader {
         guestResourceModule = guestLookup;
     }
 
-    /** Application modules that have no java.lang.Module in the builder's boot layer. */
-    public boolean isGuestApplicationModule(String name) {
-        return GuestAccess.get().isFullyIsolated() && guestModules.find(name).isPresent();
-    }
-
-    /** The isolated application layer has a single loader, so packages have at most one owner. */
+    /** Look up bundle packages in the resolved image, including the guest's system modules. */
     public Optional<String> guestModuleForPackage(String packageName) {
-        return guestModules.findAll().stream().map(ModuleReference::descriptor)
+        return guestImageModules.values().stream().map(ModuleReference::descriptor)
                         .filter(descriptor -> descriptor.packages().contains(packageName))
                         .map(descriptor -> descriptor.name()).findFirst();
     }
