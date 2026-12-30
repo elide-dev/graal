@@ -286,11 +286,6 @@ def build_runner(run, driver, args, work):
         "com.oracle.svm.hosted.dynamicaccess.JVMCIForeignAccessImpl",
         "com.oracle.svm.hosted.dynamicaccess.JVMCIReflectiveAccessImpl",
         "com.oracle.svm.hosted.dynamicaccess.JVMCIJNIAccessImpl",
-        "com.oracle.svm.hosted.FeatureImpl$DuringSetupAccessImpl",
-        "com.oracle.svm.hosted.FeatureImpl$BeforeAnalysisAccessImpl",
-        "com.oracle.svm.hosted.FeatureImpl$DuringAnalysisAccessImpl",
-        "com.oracle.svm.hosted.FeatureImpl$BeforeCompilationAccessImpl",
-        "com.oracle.svm.hosted.FeatureImpl$AfterCompilationAccessImpl",
     )
     reflection.extend({"name": name, "allPublicMethods": True} for name in proxy_targets)
     (work / "reflect.json").write_text(json.dumps(reflection))
