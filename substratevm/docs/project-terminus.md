@@ -232,6 +232,26 @@ On Linux AMD64, the test also builds glibc executables with `--gc=shenandoah` in
 It verifies the embedded image heap reference slots and checks that objects stored in those slots survive garbage collection.
 The Cosmopolitan builds exercise the default and overridden address space reservations.
 
+### Check Services and Resources on Elide
+
+The isolated builder discovers application services from _META-INF/services_ on the class path and from `provides` declarations on the module path.
+Excluding a provider with `-H:ServiceLoaderFeatureExcludeServiceProviders` keeps the other providers for the same service available.
+Use [reachability metadata](../../docs/reference-manual/native-image/ReachabilityMetadata.md#resources) to include resources whose names you compute at run time.
+
+To embed a custom trust store, pass `-Djavax.net.ssl.trustStore=/path/to/store` to `native-image`.
+Espresso reads the store during image generation.
+You can select a different store at run time by passing the property to the executable.
+
+On Linux AMD64, set `JAVA_HOME` to the Elide Community Edition JDK and run this check from the repository root.
+The `--hosted` option runs the builder on the JVM with an isolated Espresso guest.
+
+```shell
+python3 ci/elide/check-terminus-builder.py --hosted --trust "$JAVA_HOME"
+```
+
+The check removes the input JARs and build-time trust store before running the executables.
+It verifies service discovery, resource access, and the run-time trust store override.
+
 ### Record a Heap-Blob Profile on Elide
 
 Elide can record which [compressed heap blobs](../../docs/reference-manual/native-image/BuildOutput.md#glossary-compressed-heap-blobs) the executable reads.
