@@ -326,6 +326,27 @@ public class NativeImageGeneratorRunner {
     private record VMAccessSetup(VMAccess access, ModuleReference runtimeBytecodes) {
     }
 
+    private static Path builderDirectory() {
+        Module module = NativeImageGeneratorRunner.class.getModule();
+        if (ImageInfo.inImageRuntimeCode()) {
+            // A compiled runner has no file-backed builder module. Use the supplied CE JDK.
+            return Path.of(System.getProperty("java.home"), "lib", "svm", "builder");
+        } else {
+            ResolvedModule resolved = module.getLayer().configuration().findModule(module.getName()).orElseThrow();
+            var location = resolved.reference().location().filter(uri -> "file".equals(uri.getScheme())).orElseThrow(
+                            () -> UserError.abort("The isolated guest requires a file-backed Native Image builder module."));
+            return Path.of(location).getParent();
+        }
+    }
+
+    static Path guestSnippetPath() {
+        Path snippets = builderDirectory().resolve("guest").resolve("svm-snippets.jar");
+        if (!Files.isRegularFile(snippets)) {
+            throw UserError.abort("Missing Native Image snippet bytecodes for the isolated guest at %s", snippets);
+        }
+        return snippets;
+    }
+
     private static VMAccessSetup getVmAccess(VMAccess.Builder builder, String[] classpath, String[] modulepath, ModuleFinder guestModules, OptionValues options) {
         boolean jvmciGuestEnabled = SubstrateOptions.EnableJVMCIGuest.getValue(options);
 
@@ -345,20 +366,7 @@ public class NativeImageGeneratorRunner {
             if (guestModules.find(module.getName()).isPresent()) {
                 throw UserError.abort("Module %s is reserved for Native Image snippet bytecodes in the isolated guest. Remove it from the application module path.", module.getName());
             }
-            Path builderDirectory;
-            if (ImageInfo.inImageRuntimeCode()) {
-                // A compiled runner has no file-backed builder module. Use the supplied CE JDK.
-                builderDirectory = Path.of(System.getProperty("java.home"), "lib", "svm", "builder");
-            } else {
-                ResolvedModule resolved = module.getLayer().configuration().findModule(module.getName()).orElseThrow();
-                var location = resolved.reference().location().filter(uri -> "file".equals(uri.getScheme())).orElseThrow(
-                                () -> UserError.abort("The isolated guest requires a file-backed Native Image builder module."));
-                builderDirectory = Path.of(location).getParent();
-            }
-            Path snippets = builderDirectory.resolve("guest").resolve("svm-snippets.jar");
-            if (!Files.isRegularFile(snippets)) {
-                throw UserError.abort("Missing Native Image snippet bytecodes for the isolated guest at %s", snippets);
-            }
+            Path snippets = guestSnippetPath();
             runtimeBytecodes = ModuleFinder.of(snippets).find(module.getName()).orElseThrow(
                             () -> UserError.abort("Missing module %s in Native Image runtime bytecodes at %s", module.getName(), snippets));
             vmModulePath.addFirst(snippets.toString());
@@ -368,7 +376,7 @@ public class NativeImageGeneratorRunner {
                  * The metadata referenced from hub fields implements SharedType. Keep this
                  * dependency of snippet bytecodes private, even when the image does not use JVMCI.
                  */
-                Path shared = builderDirectory.resolve("svm-jvmci-shared.jar");
+                Path shared = builderDirectory().resolve("svm-jvmci-shared.jar");
                 if (!Files.isRegularFile(shared)) {
                     throw UserError.abort("Missing Native Image JVMCI contracts for the isolated guest at %s", shared);
                 }
