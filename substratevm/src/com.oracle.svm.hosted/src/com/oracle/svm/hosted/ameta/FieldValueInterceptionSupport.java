@@ -54,6 +54,7 @@ import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValue;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValueTransformer;
 import com.oracle.svm.hosted.LayeredFieldValueGuestValue;
+import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.UnknownObjectFieldGuestValue;
 import com.oracle.svm.hosted.UnknownPrimitiveFieldGuestValue;
 import com.oracle.svm.hosted.analysis.FieldValueComputer;
@@ -456,7 +457,13 @@ public final class FieldValueInterceptionSupport {
             if (oField == null) {
                 throw VMError.shouldNotReachHere("Cannot read value of field that has no host value: " + field.format("%H.%n"));
             }
-            value = GuestAccess.get().getProviders().getConstantReflection().readFieldValue(oField, receiver);
+            if (field.getDeclaringClass().getUniverse().hostVM() instanceof SVMHost host && host.resetInNativeImageRunner(oField)) {
+                // Explicit field transformations above take precedence over the default reset.
+                VMError.guarantee(!field.isStatic() && !oField.isStatic(), "Only hosted instance fields can be reset here: %s", field);
+                value = JavaConstant.defaultForKind(field.getJavaKind());
+            } else {
+                value = GuestAccess.get().getProviders().getConstantReflection().readFieldValue(oField, receiver);
+            }
         }
 
         return interceptValue(field, value);

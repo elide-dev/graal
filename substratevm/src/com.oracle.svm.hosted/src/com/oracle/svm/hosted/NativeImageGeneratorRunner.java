@@ -317,9 +317,9 @@ public class NativeImageGeneratorRunner {
     }
 
     public static void uninstallNativeImageClassLoader() {
-        ClassLoader loader = ClassLoader.getSystemClassLoader();
-        if (loader instanceof NativeImageSystemClassLoader) {
-            ((NativeImageSystemClassLoader) loader).setNativeImageClassLoader(null);
+        NativeImageSystemClassLoader loader = NativeImageSystemClassLoader.installed();
+        if (loader != null) {
+            loader.setNativeImageClassLoader(null);
         }
     }
 

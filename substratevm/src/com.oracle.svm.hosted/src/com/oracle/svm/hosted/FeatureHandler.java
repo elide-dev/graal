@@ -26,6 +26,7 @@ package com.oracle.svm.hosted;
 
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -36,7 +37,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
@@ -89,12 +89,10 @@ public class FeatureHandler extends FeatureHandlerBase {
     }
 
     static void prepareNativeBuilder(ImageClassLoader loader, Feature.BeforeAnalysisAccess access) {
+        NativeBuilderFeatures.registerDependencies();
         Class<?>[] candidates = discover(loader).toArray(Class<?>[]::new);
-        // LayeredAnnotationProcessor emits both the feature and its registration. These
-        // generated features still need constructors to evaluate isInConfiguration, even
-        // for single-image builds. Handwritten hooks are enabled separately as they are ported.
         for (Class<?> candidate : candidates) {
-            if (!AnnotationAccess.getAnnotation(candidate, AutomaticallyRegisteredFeature.class).generateRegistration()) {
+            if (NativeBuilderFeatures.supports(candidate) && !Modifier.isAbstract(GuestAccess.get().lookupType(candidate).getModifiers())) {
                 RuntimeReflection.registerForReflectiveInstantiation(candidate);
             }
         }
@@ -152,6 +150,16 @@ public class FeatureHandler extends FeatureHandlerBase {
 
         Function<Class<?>, Class<?>> specificClassProvider = specificAutomaticFeatures::get;
         boolean printFeatures = NativeImageOptions.PrintFeatures.getValue();
+        if (ImageInfo.inImageRuntimeCode()) {
+            // Resolve the hierarchy before marking features inactive. Dependency ordering
+            // can visit an inactive feature first (for example SIGPROF depends on JFR).
+            // This is the same state as a false isInConfiguration result.
+            for (Class<?> base : automaticFeatures) {
+                if (!NativeBuilderFeatures.supports(specificAutomaticFeatures.getOrDefault(base, base))) {
+                    registeredFeatures.add(base);
+                }
+            }
+        }
         for (Class<?> featureClass : automaticFeatures) {
             registerFeature(featureClass, specificClassProvider, access, onRegistrationAccess, false, printFeatures);
         }
@@ -218,6 +226,9 @@ public class FeatureHandler extends FeatureHandlerBase {
 
     @Override
     protected Feature instantiateFeature(Class<?> featureClass) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            UserError.guarantee(NativeBuilderFeatures.supports(featureClass), "A required feature is unavailable in the native CE builder: %s", featureClass.getName());
+        }
         try {
             return (Feature) ReflectionUtil.newInstance(featureClass);
         } catch (ReflectionUtilError ex) {

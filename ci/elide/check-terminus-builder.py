@@ -44,6 +44,8 @@ public class Hello {
     driver = home / "bin/native-image"
     # Ask the distribution's driver for the exact application and builder paths.
     dry = run(driver, "--verbose", "--dry-run", "-Dorg.graalvm.nativeimage.vmaccess.name=espresso",
+              "-H:+UnlockExperimentalVMOptions", "-H:-RelativeCodePointers", "-H:-ForeignAPISupport",
+              "-H:-SharedArenaSupport", "-H:-UnlockExperimentalVMOptions",
               "--initialize-at-build-time=Hello", "-cp", "app", "-o", "hello", "Hello",
               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines = dry.stdout.splitlines()
@@ -56,10 +58,7 @@ public class Hello {
         "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
         "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
-    # Discovery retains all feature classes. Constructor reachability also brings in their
-    # lifecycle methods, so enable the first CE feature explicitly while porting those hooks.
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
-                    "com.oracle.svm.core.DumpRuntimeCompilationOnSignalFeature",
                     "org.graalvm.nativeimage.Platform$LINUX_AMD64",
                     loader + "$NativeImageForkJoinWorkerThreadFactory",
                     "com.oracle.svm.hosted.CommonPoolUncaughtExceptionHandler"]
@@ -69,21 +68,40 @@ public class Hello {
     reflection.append({"name": "java.lang.Module", "methods": [
         {"name": name, "parameterTypes": []} for name in module_methods]})
     # Espresso matches the guest singleton interfaces to these public host methods.
-    reflection.extend([
-        {"name": "com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport", "allPublicMethods": True},
-        {"name": "com.oracle.svm.core.BuildPhaseProviderImpl", "allPublicMethods": True},
-        {"name": "com.oracle.svm.core.util.UserErrorSupportImpl", "allPublicMethods": True},
-        {"name": "com.oracle.svm.core.FutureDefaultsOptions$FutureDefaultsOptionsSupportImpl", "allPublicMethods": True},
-        {"name": "com.oracle.svm.hosted.AnnotationExtractorProxyTarget", "allPublicMethods": True},
-        {"name": "com.oracle.svm.hosted.classinitialization.ClassInitializationSupport", "allPublicMethods": True},
-        {"name": "com.oracle.svm.core.c.ProjectHeaderFile$HeaderResolversRegistry", "allPublicMethods": True},
-        {"name": "com.oracle.svm.hosted.c.SizeOfSupportImpl", "allPublicMethods": True},
-    ])
+    proxy_targets = (
+        "com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport",
+        "com.oracle.svm.core.BuildPhaseProviderImpl",
+        "com.oracle.svm.core.util.UserErrorSupportImpl",
+        "com.oracle.svm.core.FutureDefaultsOptions$FutureDefaultsOptionsSupportImpl",
+        "com.oracle.svm.hosted.AnnotationExtractorProxyTarget",
+        "com.oracle.svm.hosted.classinitialization.ClassInitializationSupport",
+        "com.oracle.svm.core.c.ProjectHeaderFile$HeaderResolversRegistry",
+        "com.oracle.svm.hosted.c.SizeOfSupportImpl",
+        "com.oracle.svm.core.genscavenge.GenScavengeGCFeature$HeapConfiguration",
+        "com.oracle.svm.core.jdk.ServiceCatalogSupport",
+        "com.oracle.svm.util.GuestCollectionHelper$ElementConsumer",
+        "com.oracle.svm.util.GuestCollectionHelper$EntryConsumer",
+        "com.oracle.svm.hosted.GuestResourceAccess",
+        "com.oracle.svm.hosted.ResourceAccessImpl",
+        "com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations$Reflection",
+        "com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations$JNI",
+        "com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations$Proxies",
+        "com.oracle.svm.hosted.dynamicaccess.JVMCIForeignAccessImpl",
+        "com.oracle.svm.hosted.dynamicaccess.JVMCIReflectiveAccessImpl",
+        "com.oracle.svm.hosted.dynamicaccess.JVMCIJNIAccessImpl",
+        "com.oracle.svm.hosted.FeatureImpl$DuringSetupAccessImpl",
+        "com.oracle.svm.hosted.FeatureImpl$BeforeAnalysisAccessImpl",
+        "com.oracle.svm.hosted.FeatureImpl$DuringAnalysisAccessImpl",
+        "com.oracle.svm.hosted.FeatureImpl$BeforeCompilationAccessImpl",
+        "com.oracle.svm.hosted.FeatureImpl$AfterCompilationAccessImpl",
+    )
+    reflection.extend({"name": name, "allPublicMethods": True} for name in proxy_targets)
     (work / "reflect.json").write_text(json.dumps(reflection))
     print("Building the CE runner with JIT disabled", flush=True)
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
         "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
-        "-H:+RuntimeClassLoading", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
+        "-H:-RelativeCodePointers", "-H:+SharedArenaSupport", "-H:-RuntimeClassLoading",
+        "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
         "-H:ReflectionConfigurationFiles=reflect.json",
         "-H:ServiceLoaderFeatureExcludeServiceProviders=jdk.graal.compiler.hostvmaccess.HostVMAccessBuilder",
         "-H:ServiceLoaderFeatureExcludeServices=jdk.graal.compiler.nodes.graphbuilderconf.GeneratedPluginFactory",
