@@ -37,7 +37,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.AnnotationExtractor;
 
-import com.oracle.svm.shared.meta.GuaranteeFolded;
+import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.annotation.AnnotationValueType;
@@ -60,14 +60,6 @@ import jdk.vm.ci.meta.annotation.Annotated;
  * other runtime code must use {@link org.graalvm.nativeimage.AnnotationAccess}.
  */
 public final class GuestAnnotationAccess {
-
-    /** The compiled generator still queries guest metadata, even though it runs in an image. */
-    @GuaranteeFolded private static final boolean NATIVE_BUILDER;
-
-    static {
-        // Keep a field read in bytecode so BuilderFeature can replace it during bootstrap.
-        NATIVE_BUILDER = false;
-    }
 
     /** Prevents instantiation. */
     private GuestAnnotationAccess() {
@@ -240,7 +232,7 @@ public final class GuestAnnotationAccess {
      */
     public static <T extends Annotation> T getAnnotation(Annotated element, Class<T> annotationType) {
         // Checkstyle: allow direct annotation access
-        if (ImageInfo.inImageRuntimeCode() && !NATIVE_BUILDER) {
+        if (ImageInfo.inImageRuntimeCode() && !SubstrateUtil.NATIVE_BUILDER) {
             if (element instanceof RuntimeAnnotated ra) {
                 return ra.getAnnotation(annotationType);
             }
@@ -307,7 +299,7 @@ public final class GuestAnnotationAccess {
      * Determines if an annotation of type {@code annotationType} is present on {@code element}.
      */
     public static boolean isAnnotationPresent(Annotated element, Class<? extends Annotation> annotationType) {
-        if (ImageInfo.inImageRuntimeCode() && !NATIVE_BUILDER) {
+        if (ImageInfo.inImageRuntimeCode() && !SubstrateUtil.NATIVE_BUILDER) {
             return getAnnotation(element, annotationType) != null;
         }
         return instance().hasAnnotation(element, annotationType);
