@@ -100,6 +100,7 @@ import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.guest.staging.util.UnsignedMath;
 import com.oracle.svm.hosted.AbstractAnalysisMetadataTrackingNode;
 import com.oracle.svm.hosted.ImageClassLoader;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.ReachabilityCallbackNode;
 import com.oracle.svm.hosted.SharedArenaSupport;
 import com.oracle.svm.hosted.c.NativeLibraries;
@@ -516,9 +517,12 @@ public class SubstrateGraphBuilderPlugins {
         registration.register(new ImageInfoPlugin("inImageBuildtimeCode", JavaConstant.FALSE));
         registration.register(new ImageInfoPlugin("inImageRuntimeCode", JavaConstant.TRUE));
 
+        // The compiled generator hosts Graal as an image builder. It parses guest snippets
+        // and annotations, while its own runtime still observes the ordinary ImageInfo values.
+        boolean builder = NativeImageGenerator.BuilderFeature.enabled();
         registration = new Registration(plugins, NativeImageSupport.class);
-        registration.register(new ImageInfoPlugin("inBuildtimeCode", JavaConstant.FALSE));
-        registration.register(new ImageInfoPlugin("inRuntimeCode", JavaConstant.TRUE));
+        registration.register(new ImageInfoPlugin("inBuildtimeCode", JavaConstant.forBoolean(builder)));
+        registration.register(new ImageInfoPlugin("inRuntimeCode", JavaConstant.forBoolean(!builder)));
 
         if (!SubstrateOptions.LibGraalClassLoader.getValue().isEmpty()) {
             registration = new Registration(plugins, LibGraalSupport.class);
