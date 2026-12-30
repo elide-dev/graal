@@ -143,6 +143,13 @@ final class NativeBuilderFeatures {
         return !EXCLUDED.contains(candidate) && !EXCLUDED_SERVICES.contains(candidate.getName());
     }
 
+    static boolean supportsPluginFactory(Class<?> factory) {
+        // Only Serial GC is supported. Retaining another collector's fold plugins would also
+        // install its thread locals into the runner and violate the layout of the active heap.
+        String name = factory.getName();
+        return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.");
+    }
+
     static void validate(Platform platform, NativeImageKind kind, boolean layered, OptionValues options) {
         // Read the application options directly. @Fold helpers describe the bootstrap image.
         UserError.guarantee(GuestAccess.get().isFullyIsolated() && platform instanceof Platform.LINUX_AMD64 && !layered && kind == NativeImageKind.EXECUTABLE,

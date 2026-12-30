@@ -53,6 +53,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicMap;
@@ -72,6 +73,7 @@ import org.graalvm.nativeimage.c.struct.CPointerTo;
 import org.graalvm.nativeimage.c.struct.CStruct;
 import org.graalvm.nativeimage.c.struct.RawPointerTo;
 import org.graalvm.nativeimage.c.struct.RawStructure;
+import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.Feature.OnAnalysisExitAccess;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
@@ -80,8 +82,12 @@ import org.graalvm.nativeimage.impl.CConstantValueSupport;
 import org.graalvm.nativeimage.impl.ImageSingletonsSupport;
 import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 import org.graalvm.nativeimage.impl.RuntimeStateSupport;
+import org.graalvm.nativeimage.impl.SizeOfSupport;
 import org.graalvm.nativeimage.impl.VMRuntimeSupport;
 import org.graalvm.word.PointerBase;
+import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.WordBase;
+import org.graalvm.word.WordFactory;
 
 import com.oracle.graal.pointsto.AnalysisObjectScanningObserver;
 import com.oracle.graal.pointsto.AnalysisPolicy;
@@ -281,6 +287,7 @@ import com.oracle.svm.hosted.util.CPUTypeRISCV64;
 import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.NoLibC;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
@@ -306,6 +313,7 @@ import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.NativeImageSupport;
@@ -368,6 +376,7 @@ import jdk.vm.ci.code.CodeCacheProvider;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.MethodHandleAccessProvider;
@@ -1781,17 +1790,21 @@ public class NativeImageGenerator {
                     SnippetReflectionProvider analysisSnippetReflection, TargetDescription target) {
         NodeIntrinsificationProvider nodeIntrinsificationProvider = new NodeIntrinsificationProvider(providers.getMetaAccess(),
                         analysisSnippetReflection, providers.getForeignCalls(), providers.getWordTypes(), target);
-        for (Class<? extends GeneratedPluginFactory> factoryClass : loader.findSubclasses(GeneratedPluginFactory.class, true)) {
-            if (!Modifier.isAbstract(factoryClass.getModifiers()) && !factoryClass.getName().contains("hotspot")) {
-                GeneratedPluginFactory factory;
-                try {
-                    factory = factoryClass.getDeclaredConstructor().newInstance();
-                } catch (Exception ex) {
-                    throw VMError.shouldNotReachHere(ex);
-                }
-                factory.registerPlugins(invocationPlugins, nodeIntrinsificationProvider);
+        var factories = ImageInfo.inImageRuntimeCode() ? BuilderFeature.pluginFactories : findPluginFactories(loader);
+        for (Class<? extends GeneratedPluginFactory> factoryClass : factories) {
+            GeneratedPluginFactory factory;
+            try {
+                factory = factoryClass.getDeclaredConstructor().newInstance();
+            } catch (Exception ex) {
+                throw VMError.shouldNotReachHere(ex);
             }
+            factory.registerPlugins(invocationPlugins, nodeIntrinsificationProvider);
         }
+    }
+
+    private static List<Class<? extends GeneratedPluginFactory>> findPluginFactories(ImageClassLoader loader) {
+        return loader.findSubclasses(GeneratedPluginFactory.class, true).stream()
+                        .filter(factory -> !Modifier.isAbstract(factory.getModifiers()) && !factory.getName().contains("hotspot")).toList();
     }
 
     /**
@@ -2235,6 +2248,8 @@ public class NativeImageGenerator {
      * VMAccess and registry. The executable must install fresh state when it builds an application.
      */
     public static final class BuilderFeature implements InternalFeature {
+        private static List<Class<? extends GeneratedPluginFactory>> pluginFactories;
+
         @Override
         public List<Class<? extends Feature>> getRequiredFeatures() {
             // The generator traverses Graal graphs even with the runtime JIT disabled. Recompute
@@ -2246,6 +2261,12 @@ public class NativeImageGenerator {
             @SuppressWarnings("unchecked")
             Class<? extends Feature> required = (Class<? extends Feature>) offsets;
             return List.of(required);
+        }
+
+        /** Calls inside a fold implementation run against the active build, including nested folds. */
+        public static boolean isFoldImplementation(ResolvedJavaMethod caller) {
+            var method = OriginalMethodProvider.getOriginalMethod(caller);
+            return GuestAnnotationAccess.isAnnotationPresent(method, Fold.class) || GuestAnnotationAccess.isAnnotationPresent(method, GuestFold.class);
         }
 
         static boolean enabled(OptionValues options) {
@@ -2264,6 +2285,11 @@ public class NativeImageGenerator {
             ImageClassLoader loader = ((BeforeAnalysisAccessImpl) access).getImageClassLoader();
             AutomaticallyRegisteredImageSingletonHandler.prepareNativeBuilder(loader, access);
             FeatureHandler.prepareNativeBuilder(loader, access);
+            // The application scan cannot rediscover compiler plugins in the executable.
+            // Keep only factory classes. Each registration must receive the active providers.
+            var factories = guestPluginFactories(loader);
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(BuilderFeature.class, "pluginFactories"), (_, _) -> factories);
+            factories.forEach(RuntimeReflection::registerForReflectiveInstantiation);
             // The guest binds these methods through VMAccess host proxies. Include hosted-only
             // adapters, which are intentionally absent from the normal application method scan.
             for (Class<?> implementation : loader.findSubclasses(Object.class, true)) {
@@ -2311,6 +2337,27 @@ public class NativeImageGenerator {
                 }
             }
             resetBootstrapState(access);
+        }
+
+        private static List<Class<? extends GeneratedPluginFactory>> guestPluginFactories(ImageClassLoader loader) {
+            // PluginGenerator emits PluginFactory_<top-level class>. Only include SVM plugins
+            // whose target bytecodes exist in the isolated guest. Other modules (such as the
+            // compiler and guest staging) supply their own target classes.
+            var module = JVMCIReflectionUtil.getModule(GuestAccess.get().lookupType(NativeImageGenerator.class));
+            try (var snippets = new JarFile(NativeImageGeneratorRunner.guestSnippetPath().toFile())) {
+                Set<String> owners = snippets.stream().map(entry -> entry.getName())
+                                .filter(name -> name.endsWith(".class"))
+                                .map(name -> name.substring(0, name.length() - 6).replace('/', '.'))
+                                .map(name -> name.indexOf('$') < 0 ? name : name.substring(0, name.indexOf('$')))
+                                .collect(Collectors.toSet());
+                return findPluginFactories(loader).stream()
+                                .filter(NativeBuilderFeatures::supportsPluginFactory)
+                                .filter(factory -> !module.equals(JVMCIReflectionUtil.getModule(GuestAccess.get().lookupType(factory))) ||
+                                                owners.contains(factory.getName().replace(".PluginFactory_", ".")))
+                                .toList();
+            } catch (IOException ex) {
+                throw VMError.shouldNotReachHere(ex);
+            }
         }
 
         private static void resetBootstrapState(BeforeAnalysisAccess access) {
@@ -2371,6 +2418,15 @@ public class NativeImageGenerator {
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod target, ValueNode[] args) {
                 String name = target.getName();
+                // Generated fold plugins pass their result to forObject. Word results in a
+                // compiled builder are already raw machine values, so materialize the constant
+                // directly, as the heap scanner would for a boxed hosted word.
+                if (args.length == 2 && name.equals("forObject") && args[1].getStackKind() == SubstrateTarget.getWordKind() &&
+                                target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(SnippetReflectionProvider.class))) {
+                    var wrapper = b.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(BuilderCalls.class, "forWord", WordBase.class));
+                    b.handleReplacedInvoke(InvokeKind.Static, wrapper, new ValueNode[]{args[1]}, false);
+                    return true;
+                }
                 Class<?> parameter;
                 if (args.length != 1) {
                     return false;
@@ -2385,6 +2441,9 @@ public class NativeImageGenerator {
                             return false;
                         }
                     }
+                    parameter = Class.class;
+                } else if ((name.equals("get") || name.equals("unsigned")) && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(SizeOf.class)) && isHostedCaller(b)) {
+                    // Layouts referenced by a fold plugin belong to the application being built.
                     parameter = Class.class;
                 } else if ((name.equals("getValue") || name.equals("hasBeenSet")) && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(HostedOptionKey.class))) {
                     // Option validators receive their key dynamically. Only constant keys in
@@ -2408,7 +2467,20 @@ public class NativeImageGenerator {
                 String name = owner.toClassName();
                 return name.startsWith("com.oracle.svm.hosted.") || featureType.isAssignableFrom(owner) || name.equals(FeatureHandlerBase.class.getName()) ||
                                 loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED ||
+                                isFoldImplementation(b.getMethod()) ||
                                 loader.isPlatformSupported(OriginalMethodProvider.getOriginalMethod(b.getMethod()), loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
+            }
+
+            static int get(Class<? extends PointerBase> type) {
+                return ImageSingletons.lookup(SizeOfSupport.class).sizeof(type);
+            }
+
+            static UnsignedWord unsigned(Class<? extends PointerBase> type) {
+                return WordFactory.unsigned(get(type));
+            }
+
+            static JavaConstant forWord(WordBase word) {
+                return JavaConstant.forIntegerKind(SubstrateTarget.getWordKind(), word.rawValue());
             }
 
             static Object lookup(Class<?> key) {

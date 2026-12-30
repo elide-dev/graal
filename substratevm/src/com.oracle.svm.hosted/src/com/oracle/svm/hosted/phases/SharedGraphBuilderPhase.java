@@ -70,6 +70,7 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.util.UserError.UserException;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
 import com.oracle.svm.hosted.LinkAtBuildTimeSupport;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.SharedArenaSupport;
 import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
 import com.oracle.svm.hosted.code.FactoryMethodSupport;
@@ -1213,6 +1214,12 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
 
         @Override
         public boolean isPluginEnabled(GraphBuilderPlugin plugin) {
+            // A generated fold plugin calls the original method to evaluate it for the next
+            // build. Applying the same plugin here would capture the bootstrap value instead.
+            if (plugin instanceof GeneratedInvocationPlugin generated && generated.getSource() == Fold.class && NativeImageGenerator.BuilderFeature.enabled()) {
+                return !getMethod().getDeclaringClass().equals(getMetaAccess().lookupJavaType(plugin.getClass())) &&
+                                !NativeImageGenerator.BuilderFeature.isFoldImplementation(getMethod());
+            }
             return true;
         }
 
