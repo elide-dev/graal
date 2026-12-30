@@ -66,6 +66,16 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  */
 public final class DynamicHubUtils {
 
+    /**
+     * The native builder substitutes DynamicHub for java.lang.Class. Its Class literal no
+     * longer identifies the original guest type needed for member lookups before substitution.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static ResolvedJavaType guestType() {
+        GuestAccess guest = GuestAccess.get();
+        return guest.isFullyIsolated() ? guest.lookupType("com.oracle.svm.guest.staging.core.hub.DynamicHub") : guest.lookupType(DynamicHub.class);
+    }
+
     /** Offset stored for interface membership entries that have no dispatch table. */
     static final int INVALID_ITABLE_OFFSET = 0xBADD0D1D;
 
@@ -82,7 +92,7 @@ public final class DynamicHubUtils {
     @Platforms(Platform.HOSTED_ONLY.class)
     public static final class MetadataInstaller {
         private final GuestAccess guest = GuestAccess.get();
-        private final ResolvedJavaType hubType = guest.lookupType(DynamicHub.class);
+        private final ResolvedJavaType hubType = guestType();
         private final ResolvedJavaType companionType = guest.lookupType(DynamicHubCompanion.class);
         private final ResolvedJavaMethod getCompanion = guest.lookupMethod(hubType, "getCompanion");
         private final ResolvedJavaMethod getModifiers = guest.lookupMethod(hubType, "getModifiers");

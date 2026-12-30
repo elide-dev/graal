@@ -52,12 +52,12 @@ import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.MissingRegistrationUtils;
 import com.oracle.svm.core.ParsingReason;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.StackTraceUtils;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.NativeImageSystemClassLoader;
@@ -514,7 +514,7 @@ public final class ReflectionPlugins {
             /* The loader reported by a DynamicHub can differ from the original class loader. */
             GuestAccess guest = GuestAccess.get();
             JavaConstant hub = ((SVMHost) aUniverse.hostVM()).dynamicHubConstant(type);
-            loader = guest.invoke(guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassLoader"), hub);
+            loader = guest.invoke(guest.lookupMethod(DynamicHubUtils.guestType(), "getClassLoader"), hub);
         }
         JavaConstant result = loader.isNull() ? loader : getIntrinsicConstant(loader);
         b.addPush(JavaKind.Object, ConstantNode.forConstant(result, b.getMetaAccess()));

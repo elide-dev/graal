@@ -88,10 +88,10 @@ public class DynamicHubInitializer {
 
     private final Map<InterfacesEncodingKey, JavaConstant> interfacesEncodings;
     private final GuestAccess guest = GuestAccess.get();
-    private final ResolvedJavaType hubType = guest.lookupType(DynamicHub.class);
+    private final ResolvedJavaType hubType = DynamicHubUtils.guestType();
     private final ResolvedJavaField companionField = JVMCIReflectionUtil.getUniqueDeclaredField(hubType, "companion");
     private final ResolvedJavaMethod getPackageName = guest.lookupMethod(hubType, "getPackageName");
-    private final ResolvedJavaMethod setArrayHub = guest.lookupMethod(hubType, "setArrayHub", DynamicHub.class);
+    private final ResolvedJavaMethod setArrayHub = JVMCIReflectionUtil.getUniqueDeclaredMethod(hubType, "setArrayHub", hubType);
     private final ResolvedJavaMethod setInterfaces = guest.lookupMethod(hubType, "setInterfacesEncoding", Object.class);
     private final ResolvedJavaMethod setInitializationInfo = guest.lookupMethod(hubType, "setClassInitializationInfo", ClassInitializationInfo.class);
     private final ResolvedJavaMethod buildTimeInfo = guest.lookupMethod(guest.lookupType(ClassInitializationInfo.class), "forBuildTimeInitializedClass", InitState.class, boolean.class, boolean.class);

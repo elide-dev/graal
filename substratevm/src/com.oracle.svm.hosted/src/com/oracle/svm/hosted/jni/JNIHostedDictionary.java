@@ -31,12 +31,12 @@ import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.configure.ClassNameSupport;
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
 import com.oracle.svm.core.jni.access.JNIReflectionDictionary;
 import com.oracle.svm.core.jni.functions.JNIFunctions;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleClass;
 import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleField;
 import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
@@ -64,10 +64,11 @@ final class JNIHostedDictionary {
     private final ResolvedJavaType classType = guest.lookupType(JNIAccessibleClass.class);
     private final ResolvedJavaField methods = JVMCIReflectionUtil.getUniqueDeclaredField(classType, "methods");
     private final ResolvedJavaField fields = JVMCIReflectionUtil.getUniqueDeclaredField(classType, "fields");
-    private final ResolvedJavaMethod addClass = guest.lookupMethod(dictionaryType, "addOrUpdateClass", Class.class, DynamicHub.class, String.class, boolean.class);
+    private final ResolvedJavaMethod addClass = JVMCIReflectionUtil.getUniqueDeclaredMethod(dictionaryType, "addOrUpdateClass",
+                    guest.lookupType(Class.class), DynamicHubUtils.guestType(), guest.lookupType(String.class), guest.lookupType(boolean.class));
     private final ResolvedJavaMethod addMethod = guest.lookupMethod(classType, "addOrUpdateMethod", String.class, String.class, int.class, boolean.class, boolean.class);
     private final ResolvedJavaMethod addField = guest.lookupMethod(classType, "addOrUpdateField", String.class, int.class, boolean.class, boolean.class);
-    private final ResolvedJavaMethod setAccessible = guest.lookupMethod(guest.lookupType(DynamicHub.class), "setJNIAccessible");
+    private final ResolvedJavaMethod setAccessible = guest.lookupMethod(DynamicHubUtils.guestType(), "setJNIAccessible");
     private final ResolvedJavaMethod finishField = guest.lookupMethod(guest.lookupType(JNIAccessibleField.class), "finishBeforeCompilation", int.class, int.class, Class[].class);
     private final ResolvedJavaMethod finishMethod = guest.lookupMethod(guest.lookupType(JNIAccessibleMethod.class), "finishBeforeCompilation", Class[].class, int.class, int.class,
                     MethodRef.class, MethodRef.class, MethodRef.class, MethodRef.class, MethodRef.class, MethodRef.class, MethodRef.class, MethodRef.class, MethodRef.class);
@@ -156,7 +157,7 @@ final class JNIHostedDictionary {
 
     void registerLinkage(JNINativeLinkage linkage, JavaConstant hub) {
         JavaConstant value = linkage(linkage);
-        guest.invoke(guest.lookupMethod(guest.lookupType(JNINativeLinkage.class), "setDeclaringClass", DynamicHub.class), value, hub);
+        guest.invoke(JVMCIReflectionUtil.getUniqueDeclaredMethod(guest.lookupType(JNINativeLinkage.class), "setDeclaringClass", DynamicHubUtils.guestType()), value, hub);
         guest.invoke(guest.lookupMethod(dictionaryType, "addLinkage", JNINativeLinkage.class), dictionary, value);
     }
 

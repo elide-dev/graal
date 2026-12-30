@@ -85,6 +85,7 @@ import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.core.hub.LayeredReflectionMetadataSingleton;
@@ -314,11 +315,13 @@ public class SVMHost extends HostVM {
          * Resolve the constructor before hub creation starts, including the bootstrap hubs for Object and
          * Cloneable. The constructor belongs to the original guest type, not the analysis universe.
          */
-        ResolvedJavaType dynamicHubType = originalMetaAccess.lookupJavaType(DynamicHub.class);
-        this.dynamicHubConstructor = JVMCIReflectionUtil.getDeclaredConstructor(false, originalMetaAccess, dynamicHubType,
-                        Class.class, String.class, byte.class, ReferenceType.class, DynamicHub.class, DynamicHub.class, boolean.class,
-                        String.class, int.class, short.class, ClassLoader.class, boolean.class,
-                        Class.class, String.class, Object.class, String.class, int.class);
+        var guest = GuestAccess.get();
+        ResolvedJavaType dynamicHubType = DynamicHubUtils.guestType();
+        this.dynamicHubConstructor = JVMCIReflectionUtil.getDeclaredConstructor(dynamicHubType,
+                        guest.lookupType(Class.class), guest.lookupType(String.class), guest.lookupType(byte.class), guest.lookupType(ReferenceType.class), dynamicHubType, dynamicHubType, guest
+                                        .lookupType(boolean.class),
+                        guest.lookupType(String.class), guest.lookupType(int.class), guest.lookupType(short.class), guest.lookupType(ClassLoader.class), guest.lookupType(boolean.class),
+                        guest.lookupType(Class.class), guest.lookupType(String.class), guest.lookupType(Object.class), guest.lookupType(String.class), guest.lookupType(int.class));
         this.dynamicHubSetCanUnsafeAllocate = JVMCIReflectionUtil.getUniqueDeclaredMethod(dynamicHubType, "setCanUnsafeAllocate");
         this.computeReferenceType = JVMCIReflectionUtil.getUniqueDeclaredMethod(originalMetaAccess, ReferenceType.class, "computeReferenceType", Class.class);
         this.stringTable = HostedStringDeduplication.singleton();
@@ -1287,7 +1290,7 @@ public class SVMHost extends HostVM {
             return false;
         }
         if (element instanceof ResolvedJavaField field && !field.isStatic()) {
-            if (owner.equals(lookupOriginalType(DynamicHub.class))) {
+            if (owner.equals(DynamicHubUtils.guestType())) {
                 return false;
             }
             if (!preserveHostedState(owner)) {
@@ -1344,25 +1347,26 @@ public class SVMHost extends HostVM {
          * These fields need to be folded as they are used in snippets, and they must be accessed
          * without producing reads with side effects.
          */
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "layoutEncoding"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "numClassTypes"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "numIterableInterfaceTypes"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "openTypeWorldTypeCheckSlots"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "openTypeWorldInterfaceHashParam"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "openTypeWorldInterfaceHashTable"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "interfaceID"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "typeIDDepth"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "arrayDimensions"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "arrayElementalType"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "typeID"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "monitorOffset"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "hubType"));
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "companion"));
+        ResolvedJavaType hub = DynamicHubUtils.guestType();
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "layoutEncoding"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "numClassTypes"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "numIterableInterfaceTypes"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "openTypeWorldTypeCheckSlots"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "openTypeWorldInterfaceHashParam"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "openTypeWorldInterfaceHashTable"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "interfaceID"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "typeIDDepth"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "arrayDimensions"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "arrayElementalType"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "typeID"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "monitorOffset"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "hubType"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "companion"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHubCompanion.class, "arrayHub"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHubCompanion.class, "additionalFlags"));
 
         /* Needs to be immutable for correct lowering of SubstrateIdentityHashCodeNode. */
-        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "identityHashOffset"));
+        closedFields.add(JVMCIReflectionUtil.getUniqueDeclaredField(hub, "identityHashOffset"));
 
         /*
          * Including this field makes ThreadLocalAllocation.getTlabDescriptorSize reachable through
@@ -2030,7 +2034,7 @@ public class SVMHost extends HostVM {
     public String loaderName(AnalysisType type) {
         GuestAccess guest = GuestAccess.get();
         var originalLoader = hostedLoader(type);
-        var getClassLoader = guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassLoader");
+        var getClassLoader = guest.lookupMethod(DynamicHubUtils.guestType(), "getClassLoader");
         var runtimeLoader = loader.hostedLoader(guest.invoke(getClassLoader, dynamicHubConstant(type)));
         if (Objects.equals(originalLoader, runtimeLoader)) {
             return loaderName(originalLoader);

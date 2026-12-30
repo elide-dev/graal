@@ -34,6 +34,7 @@ import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
@@ -47,7 +48,6 @@ import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIFieldValueTransformer;
@@ -258,7 +258,7 @@ public class ClassLoaderFeature implements InternalFeature {
             if (RuntimeClassLoading.isSupported()) {
                 /* The JDK accessor synchronizes on the guest registry. Use the image hub for simulated initialization. */
                 var isRegistered = guest.lookupMethod(parallelLoadersType, "isRegistered", Class.class);
-                var getInfo = guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassInitializationInfo");
+                var getInfo = guest.lookupMethod(DynamicHubUtils.guestType(), "getClassInitializationInfo");
                 var isBuildTimeInitialized = guest.lookupMethod(guest.lookupType(ClassInitializationInfo.class), "isBuildTimeInitialized");
                 var add = guest.lookupMethod(guest.lookupType(Set.class), "add", Object.class);
                 for (AnalysisType type : reachableTypes) {
