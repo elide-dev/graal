@@ -331,7 +331,6 @@ public class CodeInfoEncoder {
              * reference image methods via method ids, even when hosted code prepares the runtime
              * metadata for later installation.
              */
-            assert SubstrateUtil.HOSTED || !imageCode : "Image code metadata can only be encoded during image building.";
             this.classes = imageCode ? FrequencyEncoder.createVerifyingEqualityEncoder(classVerifier) : null;
             this.memberNames = imageCode ? FrequencyEncoder.createEqualityEncoder() : null;
             this.methods = imageCode ? FrequencyEncoder.createEqualityEncoder() : null;
@@ -348,7 +347,7 @@ public class CodeInfoEncoder {
         }
 
         public void addMethod(ResolvedJavaMethod method, String name, String signature, int flags) {
-            VMError.guarantee(SubstrateUtil.HOSTED, "Runtime code info must reference image methods by id");
+            VMError.guarantee(methods != null, "Runtime code info must reference image methods by id");
 
             Member member = new Member(Objects.requireNonNull(method), name, signature, flags);
             if (methods.addObject(member)) {
@@ -359,7 +358,7 @@ public class CodeInfoEncoder {
         }
 
         public int findMethodIndex(ResolvedJavaMethod method, String name, String signature, int flags, boolean optional) {
-            VMError.guarantee(SubstrateUtil.HOSTED, "Runtime code info must obtain method ids from image code info");
+            VMError.guarantee(methods != null, "Runtime code info must obtain method ids from image code info");
 
             Member member = new Member(Objects.requireNonNull(method), name, signature, flags);
             return optional ? methods.findIndex(member) : methods.getIndex(member);
@@ -403,9 +402,13 @@ public class CodeInfoEncoder {
         }
 
         public Encodings encodeAll() {
+            return encodeAll(SubstrateUtil.HOSTED && classes != null ? encodeClasses() : null);
+        }
+
+        private Encodings encodeAll(Class<?>[] classTable) {
             return new Encodings(
                             encodeArray(objectConstants, JavaConstant[]::new),
-                            SubstrateUtil.HOSTED && classes != null ? encodeClasses() : null,
+                            classTable,
                             encodeArray(memberNames, String[]::new),
                             encodeArray(otherStrings, String[]::new));
         }
@@ -474,6 +477,14 @@ public class CodeInfoEncoder {
             if (!SubstrateUtil.HOSTED || methods == null) {
                 return NonmovableArrays.nullArray();
             }
+            UnsafeArrayTypeWriter writer = encodeImageMethodTable();
+            NonmovableArray<Byte> bytes = NonmovableArrays.createByteArray(NumUtil.safeToInt(writer.getBytesWritten()), NmtCategory.Code);
+            writer.toByteBuffer(NonmovableArrays.asByteBuffer(bytes));
+            return bytes;
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private UnsafeArrayTypeWriter encodeImageMethodTable() {
             VMError.guarantee(encodedMethods == null, "encoded already");
             /*
              * Frame counts change with inlining. Use the already assigned class indices and
@@ -490,7 +501,7 @@ public class CodeInfoEncoder {
              */
             int[] signatureOffsets = null;
             byte[] signatureSection = null;
-            if (SubstrateUtil.HOSTED && shouldEncodeMethodSignatureAndModifiers()) {
+            if (shouldEncodeMethodSignatureAndModifiers()) {
                 String[] descriptors = new String[encodedMethods.length];
                 for (int id = 1; id < encodedMethods.length; id++) {
                     descriptors[id] = encodedMethods[id].signature;
@@ -525,9 +536,7 @@ public class CodeInfoEncoder {
                 writer.putS4(NumUtil.safeToInt(poolStart));
                 assert (poolStart - signaturesStart <= 0xffff) == shortSignatureOffsets : "must match CodeInfoDecoder.getMethodEntryLayout";
             }
-            NonmovableArray<Byte> bytes = NonmovableArrays.createByteArray(NumUtil.safeToInt(writer.getBytesWritten()), NmtCategory.Code);
-            writer.toByteBuffer(NonmovableArrays.asByteBuffer(bytes));
-            return bytes;
+            return writer;
         }
 
         private void encodeMethodFlags(UnsafeArrayTypeWriter writer) {
@@ -622,7 +631,7 @@ public class CodeInfoEncoder {
     }
 
     public CodeInfoEncoder(FrameInfoEncoder.Customization frameInfoCustomization, Encoders encoders, ConstantAccess constantAccess) {
-        this(frameInfoCustomization, encoders, constantAccess, useFinalImageCodeInfoEncoding());
+        this(frameInfoCustomization, encoders, constantAccess, useFinalImageCodeInfoEncoding() || encoders.methods != null && !SubstrateUtil.HOSTED);
     }
 
     /**
@@ -775,24 +784,30 @@ public class CodeInfoEncoder {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     public EncodedCodeInfo encodeAll(Runnable recordActivity) {
-        Encodings encodings = encoders.encodeAll();
+        // The native builder encodes image metadata even though SubstrateUtil.HOSTED is
+        // false. Runtime compilations have no method or class tables.
+        Encodings encodings = encoders.encodeAll(encoders.classes != null ? encoders.encodeClasses() : null);
         int methodTableEntryCount = encoders.methodTableEntryCount();
         int methodTableFirstId = encoders.nextMethodTableFirstId(methodTableEntryCount);
-        NonmovableArray<Byte> methodTable = encoders.encodeMethodTable();
-        encodeReferenceMaps();
-        byte[] frameInfoEncodings = frameInfoEncoder.encodeAll(recordActivity);
-        encodeIPData();
+        byte[] methodTable = encoders.methods == null ? null : encoders.encodeImageMethodTable().toArray();
+        try {
+            encodeReferenceMaps();
+            byte[] frameInfoEncodings = frameInfoEncoder.encodeAll(recordActivity);
+            encodeIPData();
 
-        return new EncodedCodeInfo(encodings,
-                        NonmovableArrays.heapCopyOfByteArray(methodTable),
-                        methodTableFirstId,
-                        methodTableEntryCount,
-                        NonmovableArrays.heapCopyOfByteArray(referenceMapEncoding),
-                        frameInfoEncodings,
-                        NonmovableArrays.heapCopyOfByteArray(codeInfoIndex),
-                        NonmovableArrays.heapCopyOfByteArray(codeInfoEncodings),
-                        codeInfoIndexEntriesPerBlock,
-                        NonmovableArrays.heapCopyOfByteArray(codeInfoDefaultFrameInfoIndexes));
+            return new EncodedCodeInfo(encodings, methodTable, methodTableFirstId, methodTableEntryCount,
+                            NonmovableArrays.heapCopyOfByteArray(referenceMapEncoding), frameInfoEncodings,
+                            NonmovableArrays.heapCopyOfByteArray(codeInfoIndex), NonmovableArrays.heapCopyOfByteArray(codeInfoEncodings),
+                            codeInfoIndexEntriesPerBlock, NonmovableArrays.heapCopyOfByteArray(codeInfoDefaultFrameInfoIndexes));
+        } finally {
+            if (!SubstrateUtil.HOSTED) {
+                // encodeAll copies the tables into heap arrays. No CodeInfo takes ownership.
+                NonmovableArrays.releaseUnmanagedArray(referenceMapEncoding);
+                NonmovableArrays.releaseUnmanagedArray(codeInfoIndex);
+                NonmovableArrays.releaseUnmanagedArray(codeInfoEncodings);
+                NonmovableArrays.releaseUnmanagedArray(codeInfoDefaultFrameInfoIndexes);
+            }
+        }
     }
 
     private void install(CodeInfo target) {
