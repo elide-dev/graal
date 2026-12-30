@@ -39,6 +39,7 @@ import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.word.LocationIdentity;
 
+import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.nodes.ClusterNode;
 import com.oracle.svm.core.nodes.foreign.MemoryArenaValidInScopeNode;
 import com.oracle.svm.core.nodes.foreign.ScopedMemExceptionHandlerClusterNode.ClusterBeginNode;
@@ -362,6 +363,11 @@ public class SubstrateOptimizeSharedArenaAccessPhase extends BasePhase<MidTierCo
 
     final CanonicalizerPhase canonicalizer;
     final OptimizeSharedArenaConfig config;
+
+    /** The runtime compiler retains this predicate, so its nest host must be available at run time. */
+    public static SubstrateOptimizeSharedArenaAccessPhase forRuntimeCompilation(ForeignFunctionsRuntime runtime) {
+        return new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), runtime::isSafeCallee);
+    }
 
     public SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase canonicalizer, OptimizeSharedArenaConfig config) {
         this.canonicalizer = canonicalizer;
