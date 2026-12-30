@@ -86,20 +86,24 @@ import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.core.hub.LayeredReflectionMetadataSingleton;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.core.jdk.strings.StringInternSupport;
 import com.oracle.svm.core.stringformat.StringFormatPhase;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
 import com.oracle.svm.guest.staging.core.code.FactoryMethodMarker;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.guest.staging.core.heap.UnknownClass;
+import com.oracle.svm.guest.staging.core.locks.VMCondition;
 import com.oracle.svm.guest.staging.core.util.Counter;
 import com.oracle.svm.guest.staging.hub.HubType;
 import com.oracle.svm.guest.staging.hub.ReferenceType;
@@ -1271,7 +1275,7 @@ public class SVMHost extends HostVM {
             owner = method.getDeclaringClass();
         } else if (element instanceof ResolvedJavaField field) {
             owner = field.getDeclaringClass();
-            if (!field.isStatic() && !owner.equals(lookupOriginalType(PredefinedClassesSupport.class)) && !owner.toClassName().equals("com.oracle.svm.graal.meta.SubstrateType")) {
+            if (!field.isStatic() && !isBuilderState(owner)) {
                 return false;
             }
         } else {
@@ -1279,6 +1283,17 @@ public class SVMHost extends HostVM {
         }
         String module = JVMCIReflectionUtil.getModule(owner).getName();
         return module != null && (module.equals("org.graalvm.nativeimage") || module.startsWith(NativeImageGeneratorRunner.NATIVE_IMAGE_MODULE_PREFIX));
+    }
+
+    // These constructors need their hosted fields in the runner. Other hosted fields can
+    // retain VM-specific data from the outer build, notably ImageCodeInfo.hostedImageCodeInfo.
+    private boolean isBuilderState(ResolvedJavaType owner) {
+        return owner.equals(lookupOriginalType(PredefinedClassesSupport.class)) ||
+                        owner.equals(lookupOriginalType(LayeredReflectionMetadataSingleton.class)) ||
+                        owner.equals(lookupOriginalType(StringInternSupport.class)) ||
+                        owner.equals(lookupOriginalType(CGlobalDataImpl.class)) ||
+                        owner.equals(lookupOriginalType(VMCondition.class)) ||
+                        owner.toClassName().equals("com.oracle.svm.graal.meta.SubstrateType");
     }
 
     /**
