@@ -37,6 +37,8 @@ package probe;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.Security;
+import javax.crypto.Cipher;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
@@ -61,6 +63,15 @@ class TrustStores {
 
 public class TrustCheck {
     public static void main(String[] args) throws Exception {
+        if (!"guest".equals(Security.getProperty("terminus.probe.origin"))) {
+            throw new AssertionError("Missing application security properties");
+        }
+        // Resolve an actual JCE implementation in the executable, after removing the input JARs.
+        var provider = Cipher.getInstance("AES/GCM/NoPadding", "SunJCE").getProvider();
+        if (!provider.getName().equals("SunJCE")) {
+            throw new AssertionError("Unexpected JCE provider " + provider);
+        }
+        System.out.println("JCE provider " + provider.getName());
         var factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         factory.init((KeyStore) null);
         for (var manager : factory.getTrustManagers()) {
@@ -213,7 +224,9 @@ module terminus.probe {
     provider = jar("provider.jar", "plugin", "META-INF")
     classpath = ["-cp", f"{app}:{provider}"]
     if override:
-        return [*trust_options(build_store), *classpath, "probe.TrustCheck"]
+        security = inputs / "probe.security"
+        security.write_text("terminus.probe.origin=guest\n")
+        return [*trust_options(build_store), f"-Djava.security.properties={security}", *classpath, "probe.TrustCheck"]
     return [*classpath, "probe.Hello"]
 
 
@@ -323,7 +336,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path, help="Elide 25.7 CE JDK with the Terminus builder")
     parser.add_argument("--hosted", action="store_true", help="Use the hosted driver with Espresso for parity")
-    parser.add_argument("--trust", action="store_true", help="Also test embedded and overridden trust stores")
+    parser.add_argument("--trust", action="store_true", help="Also test JCE provider lookup, trust-store embedding and overrides")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-builder-") as tmp:
         try:

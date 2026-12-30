@@ -54,20 +54,6 @@ public final class RuntimeSecurityProviderConfiguration {
         this.sunECConstructor = ReflectionUtil.lookupConstructor(ReflectionUtil.lookupClass("sun.security.ec.SunEC"));
     }
 
-    /**
-     * Copy the same initial properties used for layer validation. The guest JDK may have its own
-     * configuration, and the builder's Properties and reflective constructor cannot cross VMs.
-     */
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public static RuntimeSecurityProviderConfiguration create(String[] keys, String[] values) {
-        VMError.guarantee(keys.length == values.length);
-        Properties properties = new Properties();
-        for (int i = 0; i < keys.length; i++) {
-            properties.setProperty(keys[i], values[i]);
-        }
-        return new RuntimeSecurityProviderConfiguration(properties);
-    }
-
     public static RuntimeSecurityProviderConfiguration singleton() {
         return ImageSingletons.lookup(RuntimeSecurityProviderConfiguration.class);
     }
