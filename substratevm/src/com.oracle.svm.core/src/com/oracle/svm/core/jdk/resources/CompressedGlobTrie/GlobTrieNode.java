@@ -35,7 +35,6 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.shared.BuildPhaseProvider.AfterAnalysis;
-import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.util.GlobUtils;
@@ -68,9 +67,6 @@ public class GlobTrieNode<C> {
         children = new HashMap<>();
         isLeaf = false;
         isNewLevel = false;
-        if (SubstrateUtil.HOSTED) {
-            hostedOnlyContent = new HashSet<>(); // noEconomicSet(streaming)
-        }
     }
 
     protected GlobTrieNode(String content) {
@@ -104,17 +100,21 @@ public class GlobTrieNode<C> {
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     protected Set<C> getHostedOnlyContent() {
+        // The compiled generator also builds tries, even though its own runtime is native.
+        if (hostedOnlyContent == null) {
+            hostedOnlyContent = new HashSet<>(); // noEconomicSet(streaming)
+        }
         return hostedOnlyContent;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     protected void removeHostedOnlyContent(List<C> ac) {
-        hostedOnlyContent.removeAll(ac);
+        getHostedOnlyContent().removeAll(ac);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     protected void addHostedOnlyContent(C ac) {
-        this.hostedOnlyContent.add(ac);
+        getHostedOnlyContent().add(ac);
     }
 
     public List<GlobTrieNode<C>> getChildren() {
@@ -195,7 +195,7 @@ public class GlobTrieNode<C> {
             hasWildcardChild |= child instanceof StarTrieNode || child instanceof DoubleStarNode;
         }
 
-        hostedOnlyContent = Set.copyOf(hostedOnlyContent);
+        hostedOnlyContent = Set.copyOf(getHostedOnlyContent());
         children = Map.copyOf(children);
     }
 }
