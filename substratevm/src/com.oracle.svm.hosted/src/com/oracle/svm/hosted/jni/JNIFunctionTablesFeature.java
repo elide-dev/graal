@@ -170,7 +170,7 @@ public class JNIFunctionTablesFeature implements Feature {
         HostedMethod hostedTrampoline = access.getUniverse().lookup(analysisTrampoline);
         hostedTrampoline.compilationInfo.setCustomParseFunction(trampolineMethod.createCustomParseFunction());
         hostedTrampoline.compilationInfo.setCustomCompileFunction(trampolineMethod.createCustomCompileFunction());
-        return MethodRefSupport.asGuestReference(MethodRefSupport.createMethodPointer(hostedTrampoline));
+        return MethodRefSupport.createGuestMethodPointer(hostedTrampoline);
     }
 
     private static ResolvedJavaMethod getSingleMethod(MetaAccessProvider metaAccess, Class<?> holder) {
@@ -181,7 +181,7 @@ public class JNIFunctionTablesFeature implements Feature {
 
     private static JavaConstant getStubFunctionPointer(CompilationAccessImpl access, HostedMethod method) {
         AnalysisMethod stub = CEntryPointCallStubSupport.singleton().getStubForMethod(method.getWrapped());
-        return MethodRefSupport.asGuestReference(MethodRefSupport.createMethodPointer(access.getUniverse().lookup(stub)));
+        return MethodRefSupport.createGuestMethodPointer(access.getUniverse().lookup(stub));
     }
 
     private JavaConstant[] createInvocationTable(CompilationAccessImpl access) {

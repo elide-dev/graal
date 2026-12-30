@@ -56,7 +56,6 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.core.meta.MethodRefUtils;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.reflect.ReflectionIntrospectorImpl;
@@ -148,9 +147,13 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
     private record AccessorRoots(AnalysisMethod expandSignature, AnalysisMethod target, boolean virtual, AnalysisMethod factory) {
     }
 
+    /* Share the guest target while retaining the analysis method for root registration. */
+    private record ExpandSignature(AnalysisMethod method, JavaConstant reference) {
+    }
+
     private final Map<JavaConstant, AccessorRoots> accessorRoots = new ConcurrentHashMap<>();
     final Map<AccessorKey, JavaConstant> accessors = new ConcurrentHashMap<>();
-    private final Map<SignatureKey, MethodRef> expandSignatureMethods = new ConcurrentHashMap<>();
+    private final Map<SignatureKey, ExpandSignature> expandSignatureMethods = new ConcurrentHashMap<>();
 
     private static final Method invokePrototype = ReflectionUtil.lookupMethod(ReflectionAccessorHolder.class, "invokePrototype",
                     Object.class, Object[].class, CFunctionPointer.class);
@@ -224,8 +227,8 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
         ResolvedJavaMethod member = key.member();
         ResolvedJavaType targetClass = key.targetClass();
         JavaConstant executable = guest.asExecutableConstant(member);
-        MethodRef expandSignature;
-        MethodRef directTarget = null;
+        ExpandSignature expandSignature;
+        JavaConstant directTarget = JavaConstant.NULL_POINTER;
         AnalysisMethod targetMethod = null;
         JavaConstant initializeBeforeInvoke = JavaConstant.NULL_POINTER;
         if (!member.isConstructor()) {
@@ -236,7 +239,7 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
 
             if (member.getDeclaringClass().equals(guest.lookupType(MethodHandle.class)) && (member.getName().equals("invoke") || member.getName().equals("invokeExact"))) {
                 /* Method handles must not be invoked via reflection. */
-                expandSignature = asMethodRef(analysisAccess.getMetaAccess().lookupJavaMethod(methodHandleInvokeErrorMethod));
+                expandSignature = asExpandSignature(analysisAccess.getMetaAccess().lookupJavaMethod(methodHandleInvokeErrorMethod));
             } else {
                 JavaConstant adapter = guest.invokeStatic(guest.lookupMethod(findCallerSensitiveAdapterMethod), executable);
                 if (!adapter.isNull()) {
@@ -251,7 +254,7 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
                  * both a directTarget and a vtableIndex.
                  */
                 if (!targetMethod.isAbstract()) {
-                    directTarget = asMethodRef(targetMethod);
+                    directTarget = MethodRefSupport.createGuestMethodRef(targetMethod);
                 }
                 if (!targetMethod.canBeStaticallyBound()) {
                     vtableIndex = SubstrateMethodAccessor.VTABLE_INDEX_NOT_YET_COMPUTED;
@@ -259,7 +262,7 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
                 if (callerSensitiveAdapter) {
                     VMError.guarantee(vtableIndex == SubstrateMethodAccessor.VTABLE_INDEX_STATICALLY_BOUND, "Caller sensitive adapters should always be statically bound %s", targetMethod);
                 }
-                VMError.guarantee(directTarget != null || vtableIndex != SubstrateMethodAccessor.VTABLE_INDEX_STATICALLY_BOUND, "Must have either a directTarget or a vtableIndex");
+                VMError.guarantee(directTarget.isNonNull() || vtableIndex != SubstrateMethodAccessor.VTABLE_INDEX_STATICALLY_BOUND, "Must have either a directTarget or a vtableIndex");
                 if (!targetMethod.isStatic()) {
                     receiverType = guest.getProviders().getConstantReflection().asJavaClass(target.getDeclaringClass());
                 }
@@ -269,13 +272,12 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
             }
             ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), SubstrateMethodAccessor.class, Executable.class, Class.class,
                             MethodRef.class, MethodRef.class, int.class, DynamicHub.class, boolean.class);
-            JavaConstant accessor = guest.invoke(constructor, null, executable, receiverType, MethodRefSupport.asGuestReference(expandSignature), MethodRefSupport.asGuestReference(directTarget),
+            JavaConstant accessor = guest.invoke(constructor, null, executable, receiverType, expandSignature.reference(), directTarget,
                             JavaConstant.forInt(vtableIndex), initializeBeforeInvoke, JavaConstant.forBoolean(callerSensitiveAdapter));
             return registerAccessor(accessor, expandSignature, targetMethod, vtableIndex != SubstrateMethodAccessor.VTABLE_INDEX_STATICALLY_BOUND, null);
 
         } else {
             ResolvedJavaType holder = targetClass;
-            MethodRef factoryMethodTarget = null;
             AnalysisMethod factoryMethod = null;
             if (holder.isAbstract()) {
                 if (!aUniverse.hostVM().isClosedTypeWorld()) {
@@ -286,49 +288,48 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
                  * Directly invoking the constructor of an abstract class always throws an
                  * InstantiationException.
                  */
-                expandSignature = asMethodRef(analysisAccess.getMetaAccess().lookupJavaMethod(newInstanceErrorMethod));
+                expandSignature = asExpandSignature(analysisAccess.getMetaAccess().lookupJavaMethod(newInstanceErrorMethod));
             } else if (holder.isInterface() || holder.isPrimitive() || holder.isArray()) {
                 /*
                  * It should not be possible to get a Constructor object for an interface, array, or
                  * primitive type, but we are defensive and throw the exception in that case too.
                  */
-                expandSignature = asMethodRef(analysisAccess.getMetaAccess().lookupJavaMethod(newInstanceErrorMethod));
+                expandSignature = asExpandSignature(analysisAccess.getMetaAccess().lookupJavaMethod(newInstanceErrorMethod));
             } else {
                 expandSignature = createExpandSignatureMethod(member, false);
                 targetMethod = aUniverse.lookup(member);
                 var aTargetClass = aUniverse.lookup(targetClass);
-                directTarget = asMethodRef(targetMethod);
+                directTarget = MethodRefSupport.createGuestMethodRef(targetMethod);
                 factoryMethod = FactoryMethodSupport.singleton().lookup(analysisAccess.getMetaAccess(), targetMethod, aTargetClass, false);
-                factoryMethodTarget = asMethodRef(factoryMethod);
                 if (!targetMethod.getDeclaringClass().isInitialized()) {
                     initializeBeforeInvoke = analysisAccess.getHostVM().dynamicHubConstant(targetMethod.getDeclaringClass());
                 }
             }
             ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), SubstrateConstructorAccessor.class, Executable.class,
                             MethodRef.class, MethodRef.class, MethodRef.class, DynamicHub.class);
-            JavaConstant accessor = guest.invoke(constructor, null, executable, MethodRefSupport.asGuestReference(expandSignature), MethodRefSupport.asGuestReference(directTarget),
-                            MethodRefSupport.asGuestReference(factoryMethodTarget), initializeBeforeInvoke);
+            JavaConstant accessor = guest.invoke(constructor, null, executable, expandSignature.reference(), directTarget,
+                            MethodRefSupport.createGuestMethodRef(factoryMethod), initializeBeforeInvoke);
             return registerAccessor(accessor, expandSignature, targetMethod, false, factoryMethod);
         }
     }
 
-    private JavaConstant registerAccessor(JavaConstant constant, MethodRef expandSignature, AnalysisMethod target, boolean virtual, AnalysisMethod factory) {
+    private JavaConstant registerAccessor(JavaConstant constant, ExpandSignature expandSignature, AnalysisMethod target, boolean virtual, AnalysisMethod factory) {
         /* Publish the roots before the accessor can be placed in the image heap. */
-        accessorRoots.put(constant, new AccessorRoots((AnalysisMethod) MethodRefSupport.getMethod(expandSignature), target, virtual, factory));
+        accessorRoots.put(constant, new AccessorRoots(expandSignature.method(), target, virtual, factory));
         return constant;
     }
 
-    private MethodRef createExpandSignatureMethod(ResolvedJavaMethod member, boolean callerSensitiveAdapter) {
+    private ExpandSignature createExpandSignatureMethod(ResolvedJavaMethod member, boolean callerSensitiveAdapter) {
         return expandSignatureMethods.computeIfAbsent(new SignatureKey(member, callerSensitiveAdapter), signatureKey -> {
             ResolvedJavaMethod prototype = analysisAccess.getMetaAccess().lookupJavaMethod(callerSensitiveAdapter ? invokePrototypeForCallerSensitiveAdapter : invokePrototype).getWrapped();
-            return asMethodRef(new ReflectionExpandSignatureMethod("invoke_" + signatureKey.uniqueShortName(), prototype, signatureKey.isStatic, signatureKey.argTypes, signatureKey.returnKind,
+            return asExpandSignature(new ReflectionExpandSignatureMethod("invoke_" + signatureKey.uniqueShortName(), prototype, signatureKey.isStatic, signatureKey.argTypes, signatureKey.returnKind,
                             signatureKey.callerSensitiveAdapter, member));
         });
     }
 
-    private MethodRef asMethodRef(ResolvedJavaMethod method) {
+    private ExpandSignature asExpandSignature(ResolvedJavaMethod method) {
         AnalysisMethod aMethod = (method instanceof AnalysisMethod) ? (AnalysisMethod) method : analysisAccess.getUniverse().lookup(method);
-        return MethodRefUtils.create(aMethod);
+        return new ExpandSignature(aMethod, MethodRefSupport.createGuestMethodRef(aMethod));
     }
 
     @Override

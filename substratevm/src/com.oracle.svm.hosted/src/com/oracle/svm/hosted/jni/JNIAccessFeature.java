@@ -62,12 +62,10 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.configure.ConfigurationFiles;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.jni.access.JNINativeLinkage;
-import com.oracle.svm.core.meta.MethodRefUtils;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.guest.staging.core.jni.JNIJavaCallTrampolineHolder;
 import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
 import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethodDescriptor;
-import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
 import com.oracle.svm.hosted.FeatureImpl.AfterRegistrationAccessImpl;
@@ -676,27 +674,26 @@ public class JNIAccessFeature implements Feature {
                 interfaceTypeID = indirectCallTargetClass.isInterface() ? indirectCallTargetClass.getInterfaceID() : JNIAccessibleMethod.INTERFACE_TYPEID_CLASS_TABLE;
             }
         }
-        MethodRef nonvirtualTarget = MethodRefUtils.create(hTarget);
-        MethodRef newObjectTarget = null;
+        HostedMethod newObjectTarget = null;
         if (method.newObjectMethod != null) {
-            newObjectTarget = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.newObjectMethod)));
+            newObjectTarget = hUniverse.lookup(aUniverse.lookup(method.newObjectMethod));
         } else if (method.targetMethod.isConstructor()) {
             assert method.targetMethod.getDeclaringClass().isAbstract();
         }
-        MethodRef callWrapper = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.callWrapper)));
-        MethodRef varargs = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.variantWrappers.varargs)));
-        MethodRef array = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.variantWrappers.array)));
-        MethodRef valist = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.variantWrappers.valist)));
-        MethodRef varargsNonvirtual = null;
-        MethodRef arrayNonvirtual = null;
-        MethodRef valistNonvirtual = null;
+        HostedMethod callWrapper = hUniverse.lookup(aUniverse.lookup(method.callWrapper));
+        HostedMethod varargs = hUniverse.lookup(aUniverse.lookup(method.variantWrappers.varargs));
+        HostedMethod array = hUniverse.lookup(aUniverse.lookup(method.variantWrappers.array));
+        HostedMethod valist = hUniverse.lookup(aUniverse.lookup(method.variantWrappers.valist));
+        HostedMethod varargsNonvirtual = null;
+        HostedMethod arrayNonvirtual = null;
+        HostedMethod valistNonvirtual = null;
         if (method.nonvirtualVariantWrappers != null) {
-            varargsNonvirtual = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.varargs)));
-            arrayNonvirtual = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.array)));
-            valistNonvirtual = MethodRefUtils.create(hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.valist)));
+            varargsNonvirtual = hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.varargs));
+            arrayNonvirtual = hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.array));
+            valistNonvirtual = hUniverse.lookup(aUniverse.lookup(method.nonvirtualVariantWrappers.valist));
         }
         JavaConstant hidingSubclasses = findHidingSubclasses(hTarget.getDeclaringClass(), sub -> anyMethodMatchesIgnoreReturnType(sub, method.descriptor));
-        dictionary.finishMethod(method.jniMethod, hidingSubclasses, vtableIndex, interfaceTypeID, nonvirtualTarget, newObjectTarget, callWrapper,
+        dictionary.finishMethod(method.jniMethod, hidingSubclasses, vtableIndex, interfaceTypeID, hTarget, newObjectTarget, callWrapper,
                         varargs, array, valist, varargsNonvirtual, arrayNonvirtual, valistNonvirtual);
     }
 

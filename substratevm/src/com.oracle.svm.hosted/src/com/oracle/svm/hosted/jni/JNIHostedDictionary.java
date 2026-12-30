@@ -176,11 +176,13 @@ final class JNIHostedDictionary {
         guest.invoke(finishField, field, JavaConstant.forInt(offset), JavaConstant.forInt(layerNumber), hidingSubclasses);
     }
 
-    void finishMethod(JavaConstant method, JavaConstant hidingSubclasses, int vtableIndex, int interfaceTypeID, MethodRef nonvirtualTarget, MethodRef newObjectTarget, MethodRef callWrapper,
-                    MethodRef varargs, MethodRef array, MethodRef valist, MethodRef varargsNonvirtual, MethodRef arrayNonvirtual, MethodRef valistNonvirtual) {
+    void finishMethod(JavaConstant method, JavaConstant hidingSubclasses, int vtableIndex, int interfaceTypeID, ResolvedJavaMethod nonvirtualTarget, ResolvedJavaMethod newObjectTarget,
+                    ResolvedJavaMethod callWrapper,
+                    ResolvedJavaMethod varargs, ResolvedJavaMethod array, ResolvedJavaMethod valist, ResolvedJavaMethod varargsNonvirtual, ResolvedJavaMethod arrayNonvirtual,
+                    ResolvedJavaMethod valistNonvirtual) {
         guest.invoke(finishMethod, method, hidingSubclasses, JavaConstant.forInt(vtableIndex), JavaConstant.forInt(interfaceTypeID),
-                        MethodRefSupport.asGuestReference(nonvirtualTarget), MethodRefSupport.asGuestReference(newObjectTarget), MethodRefSupport.asGuestReference(callWrapper),
-                        MethodRefSupport.asGuestReference(varargs), MethodRefSupport.asGuestReference(array), MethodRefSupport.asGuestReference(valist),
-                        MethodRefSupport.asGuestReference(varargsNonvirtual), MethodRefSupport.asGuestReference(arrayNonvirtual), MethodRefSupport.asGuestReference(valistNonvirtual));
+                        MethodRefSupport.createGuestMethodRef(nonvirtualTarget), MethodRefSupport.createGuestMethodRef(newObjectTarget), MethodRefSupport.createGuestMethodRef(callWrapper),
+                        MethodRefSupport.createGuestMethodRef(varargs), MethodRefSupport.createGuestMethodRef(array), MethodRefSupport.createGuestMethodRef(valist),
+                        MethodRefSupport.createGuestMethodRef(varargsNonvirtual), MethodRefSupport.createGuestMethodRef(arrayNonvirtual), MethodRefSupport.createGuestMethodRef(valistNonvirtual));
     }
 }

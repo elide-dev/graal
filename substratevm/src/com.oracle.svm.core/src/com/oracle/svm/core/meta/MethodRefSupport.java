@@ -35,6 +35,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRef;
@@ -93,6 +94,22 @@ public final class MethodRefSupport {
 
     public static ResolvedJavaMethod getMethod(MethodRef methodRef) {
         return singleton().resolve(methodRef);
+    }
+
+    /** Construct a guest reference without materializing a symbolic word in the native builder. */
+    public static JavaConstant createGuestMethodRef(ResolvedJavaMethod method) {
+        return createGuestMethodRef(method, SubstrateOptions.useRelativeCodePointers());
+    }
+
+    public static JavaConstant createGuestMethodRef(ResolvedJavaMethod method, boolean useOffsets) {
+        if (method == null) {
+            return JavaConstant.NULL_POINTER;
+        }
+        if (ImageInfo.inImageRuntimeCode()) {
+            VMError.guarantee(!useOffsets, "Native builder method relocations require absolute pointers");
+            return createGuestMethodPointer(method);
+        }
+        return asGuestReference(useOffsets ? createMethodOffset(method) : createMethodPointer(method));
     }
 
     /**
