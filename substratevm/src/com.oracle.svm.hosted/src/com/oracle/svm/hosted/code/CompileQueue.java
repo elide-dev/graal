@@ -72,7 +72,6 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
-import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
@@ -1993,19 +1992,18 @@ public class CompileQueue {
         for (DataPatch dataPatch : result.getDataPatches()) {
             if (dataPatch.reference instanceof ConstantReference constantRef) {
                 if (constantRef.getConstant() instanceof SubstrateMethodRefConstant constant) {
-                    ensureCompiledForMethodRefConstant(method, reason, constant.getMethodRef());
+                    ensureCompiledForMethodRefConstant(method, reason, (HostedMethod) constant.getMethod());
                 }
             }
         }
         for (CompilationResult.CodeAnnotation annotation : result.getCodeAnnotations()) {
             if (annotation instanceof MethodRefPLTOffsetCodeAnnotation methodRefAnnotation) {
-                ensureCompiledForMethodRefConstant(method, reason, methodRefAnnotation.getMethodRef());
+                ensureCompiledForMethodRefConstant(method, reason, (HostedMethod) MethodRefSupport.getMethod(methodRefAnnotation.getMethodRef()));
             }
         }
     }
 
-    private void ensureCompiledForMethodRefConstant(HostedMethod method, CompileReason reason, MethodRef ref) {
-        HostedMethod referencedMethod = (HostedMethod) MethodRefSupport.getMethod(ref);
+    private void ensureCompiledForMethodRefConstant(HostedMethod method, CompileReason reason, HostedMethod referencedMethod) {
         ensureCompiled(referencedMethod, new MethodRefConstantReason(method, referencedMethod, reason));
     }
 

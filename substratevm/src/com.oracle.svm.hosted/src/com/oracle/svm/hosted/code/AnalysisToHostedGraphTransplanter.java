@@ -40,9 +40,6 @@ import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
 import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
-import com.oracle.svm.guest.staging.meta.MethodOffset;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.hosted.meta.HostedField;
@@ -337,17 +334,15 @@ public class AnalysisToHostedGraphTransplanter {
         } else if (obj.getClass() == SubstrateMethodPointerConstant.class) {
             SubstrateMethodPointerConstant methodPointerConstant = (SubstrateMethodPointerConstant) obj;
 
-            MethodPointer methodPointer = methodPointerConstant.getMethodRef();
             ResolvedJavaMethod method = methodPointerConstant.getMethod();
             ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) replaceAnalysisObjects(method, node, replacements, hUniverse);
-            newReplacement = new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(replacedMethod, methodPointer.permitsRewriteToPLT()));
+            newReplacement = new SubstrateMethodPointerConstant(replacedMethod, methodPointerConstant.permitsRewriteToPLT());
 
         } else if (obj.getClass() == SubstrateMethodOffsetConstant.class) {
             SubstrateMethodOffsetConstant methodOffsetConstant = (SubstrateMethodOffsetConstant) obj;
 
-            MethodOffset methodOffset = methodOffsetConstant.getMethodRef();
-            ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) replaceAnalysisObjects(MethodRefSupport.getMethod(methodOffset), node, replacements, hUniverse);
-            newReplacement = new SubstrateMethodOffsetConstant(MethodRefSupport.createMethodOffset(replacedMethod, methodOffset.permitsRewriteToPLT()));
+            ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) replaceAnalysisObjects(methodOffsetConstant.getMethod(), node, replacements, hUniverse);
+            newReplacement = new SubstrateMethodOffsetConstant(replacedMethod, methodOffsetConstant.permitsRewriteToPLT());
 
         } else if (obj.getClass() == ComputedIndirectCallTargetNode.FieldLoad.class) {
             ComputedIndirectCallTargetNode.FieldLoad fieldLoad = (ComputedIndirectCallTargetNode.FieldLoad) obj;

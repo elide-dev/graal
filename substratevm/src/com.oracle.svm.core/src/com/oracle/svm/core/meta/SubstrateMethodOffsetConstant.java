@@ -26,11 +26,15 @@ package com.oracle.svm.core.meta;
 
 import java.util.Objects;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.shared.util.VMError;
+
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
  * Constant for the offset of a compiled method (or its PLT stub) from the
@@ -44,21 +48,43 @@ public final class SubstrateMethodOffsetConstant implements SubstrateMethodRefCo
      * actual runtime usage of this class.
      */
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private final MethodOffset offset;
+    private final Object target;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateMethodOffsetConstant(MethodOffset offset) {
-        this.offset = Objects.requireNonNull(offset);
+        this.target = Objects.requireNonNull(offset);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public SubstrateMethodOffsetConstant(ResolvedJavaMethod method, boolean permitsRewriteToPLT) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            this.target = new Target(method, permitsRewriteToPLT);
+        } else {
+            this.target = MethodRefSupport.createMethodOffset(method, permitsRewriteToPLT);
+        }
     }
 
     @Override
     public MethodOffset getMethodRef() {
-        return offset;
+        if (ImageInfo.inImageRuntimeCode()) {
+            throw VMError.shouldNotReachHere("Cannot materialize a symbolic method offset as a hosted word");
+        }
+        return (MethodOffset) target;
+    }
+
+    @Override
+    public ResolvedJavaMethod getMethod() {
+        return ImageInfo.inImageRuntimeCode() ? ((Target) target).method() : MethodRefSupport.getMethod(getMethodRef());
+    }
+
+    @Override
+    public boolean permitsRewriteToPLT() {
+        return ImageInfo.inImageRuntimeCode() ? ((Target) target).permitsRewriteToPLT() : getMethodRef().permitsRewriteToPLT();
     }
 
     @Override
     public SubstrateMethodPointerConstant toMethodPointerConstant() {
-        return new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(MethodRefSupport.getMethod(offset), offset.permitsRewriteToPLT()));
+        return new SubstrateMethodPointerConstant(getMethod(), permitsRewriteToPLT());
     }
 
     @Override
@@ -73,7 +99,7 @@ public final class SubstrateMethodOffsetConstant implements SubstrateMethodRefCo
 
     @Override
     public String toString() {
-        return "method offset: " + MethodRefSupport.getMethod(offset).format("%H.%n");
+        return "method offset: " + getMethod().format("%H.%n");
     }
 
     @Override
@@ -82,12 +108,12 @@ public final class SubstrateMethodOffsetConstant implements SubstrateMethodRefCo
             return true;
         }
         return obj instanceof SubstrateMethodOffsetConstant other &&
-                        MethodRefSupport.getMethod(offset).equals(MethodRefSupport.getMethod(other.offset)) &&
-                        offset.permitsRewriteToPLT() == other.offset.permitsRewriteToPLT();
+                        getMethod().equals(other.getMethod()) &&
+                        permitsRewriteToPLT() == other.permitsRewriteToPLT();
     }
 
     @Override
     public int hashCode() {
-        return Objects.hashCode(MethodRefSupport.getMethod(offset));
+        return Objects.hashCode(getMethod());
     }
 }

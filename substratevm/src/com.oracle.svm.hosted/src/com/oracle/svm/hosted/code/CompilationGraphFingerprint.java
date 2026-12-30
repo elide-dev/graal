@@ -390,14 +390,16 @@ final class CompilationGraphFingerprint {
             };
             case "jdk.graal.compiler.nodes.calc" -> switch (ClassUtil.getUnqualifiedName(node)) {
                 case "AbsNode", "AddNode", "AndNode", "ConditionalNode", "CopySignNode", "FloatConvertNode", "FloatDivNode", "FloatEqualsNode", "FloatLessThanNode",
-                                "IntegerBelowNode", "IntegerEqualsNode", "IntegerNormalizeCompareNode", "IntegerLessThanNode", "IntegerTestNode", "IsNullNode", "LeftShiftNode", "MaxNode", "MinNode", "MulNode",
+                                "IntegerBelowNode", "IntegerEqualsNode", "IntegerNormalizeCompareNode", "IntegerLessThanNode", "IntegerTestNode", "IsNullNode", "LeftShiftNode", "MaxNode", "MinNode",
+                                "MulNode",
                                 "ReverseBytesNode", "NarrowNode", "NegateNode", "NotNode", "ObjectEqualsNode", "OrNode", "ReinterpretNode", "RightShiftNode", "SignExtendNode", "SubNode",
                                 "UnsignedRightShiftNode", "XorNode", "ZeroExtendNode", "UnsignedMinNode", "UnsignedMaxNode", "IntegerMulHighNode", "RoundFloatToIntegerNode",
                                 "SignedDivNode", "UnsignedDivNode", "SignedRemNode", "UnsignedRemNode", "SignedFloatingIntegerDivNode", "SignedFloatingIntegerRemNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.java" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode", "InstanceOfDynamicNode",
+                case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode",
+                                "InstanceOfDynamicNode",
                                 "MonitorEnterNode", "MonitorExitNode", "MonitorIdNode", "NewInstanceNode", "NewArrayNode", "FinalFieldBarrierNode", "ReachabilityFenceNode",
                                 "ClassIsAssignableFromNode" -> true;
                 default -> false;
@@ -876,7 +878,7 @@ final class CompilationGraphFingerprint {
                             target.isCompiledInPriorLayer() || !writeMethod(out, target)) {
                 return false;
             }
-            out.writeBoolean(pointer.getMethodRef().permitsRewriteToPLT());
+            out.writeBoolean(pointer.permitsRewriteToPLT());
             bindings.methodPointers.add(pointer);
         } else if (value instanceof SubstrateMethodRefStamp stamp) {
             out.writeBoolean(stamp.isOffset());
