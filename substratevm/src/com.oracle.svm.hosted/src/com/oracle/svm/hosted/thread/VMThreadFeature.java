@@ -32,7 +32,6 @@ import org.graalvm.nativeimage.impl.InternalPlatform;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ParsingReason;
-import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.isolated.IsolatedCompilationExceptionDispatch;
@@ -49,7 +48,6 @@ import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfos;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
-import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
 import com.oracle.svm.guest.staging.core.thread.MonitorThreadAccess;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
@@ -351,9 +349,7 @@ public class VMThreadFeature implements InternalFeature {
             var referenceMap = threadLocalCollector.getReferenceMap();
             InstanceReferenceMapEncoder encoder = new InstanceReferenceMapEncoder();
             encoder.add(referenceMap);
-            NonmovableArray<Byte> referenceMapEncoding = encoder.encodeAll();
-
-            byte[] encoding = NonmovableArrays.getHostedArray(referenceMapEncoding);
+            byte[] encoding = encoder.encodeAllToByteArray();
             long mapIndex = encoder.lookupEncoding(referenceMap);
             ImageSingletons.lookup(VMThreadLocalSupport.class).installLayout(encoding, mapIndex, nextOffset);
             GuestAccess guest = GuestAccess.get();
