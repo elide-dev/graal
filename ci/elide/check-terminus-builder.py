@@ -56,7 +56,10 @@ public class Hello {
         "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
         "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
+    # Discovery retains all feature classes. Constructor reachability also brings in their
+    # lifecycle methods, so enable the first CE feature explicitly while porting those hooks.
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
+                    "com.oracle.svm.core.DumpRuntimeCompilationOnSignalFeature",
                     "org.graalvm.nativeimage.Platform$LINUX_AMD64",
                     loader + "$NativeImageForkJoinWorkerThreadFactory",
                     "com.oracle.svm.hosted.CommonPoolUncaughtExceptionHandler"]
