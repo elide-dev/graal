@@ -37,8 +37,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -107,6 +109,8 @@ public final class ImageClassLoader {
     public final NativeImageClassLoaderSupport classLoaderSupport;
     /** The module path used to create the guest, including modules invisible to the builder. */
     final ModuleFinder guestModules;
+    /** Application roots and resolved system modules, excluding private VMAccess modules. */
+    final Map<String, ModuleReference> guestImageModules;
 
     /** Guest-only modules are represented by the prototypes maintained by ModuleLayerFeature. */
     private Function<ResolvedJavaType, Module> resourceModule = type -> OriginalClassProvider.getJavaClass(type).getModule();
@@ -139,7 +143,7 @@ public final class ImageClassLoader {
      */
     boolean isBuildTimeOnlyGuestModule(String name) {
         GuestAccess guest = GuestAccess.get();
-        return guest.isFullyIsolated() && guestModules.find(name).isEmpty() && ModuleFinder.ofSystem().find(name).isEmpty() && guest.bootModuleLayer().findModule(name).isPresent();
+        return guest.isFullyIsolated() && !guestImageModules.containsKey(name) && guest.bootModuleLayer().findModule(name).isPresent();
     }
 
     Optional<Module> findResourceModule(String name) {
@@ -211,7 +215,26 @@ public final class ImageClassLoader {
         boolean watchdogExitOnTimeout = SubstrateOptions.DeadlockWatchdogExitOnTimeout.getValue(parsedHostedOptions);
         this.watchdog = new DeadlockWatchdog(watchdogInterval, watchdogExitOnTimeout);
         this.guestTypes = new GuestTypes(GuestAccess.get(), platform);
+        this.guestImageModules = collectGuestImageModules(GuestAccess.get());
         classLoaderSupport.getBuildClassPath().stream().map(Path::toUri).forEach(this.guestTypes.builderURILocations::add);
+    }
+
+    private Map<String, ModuleReference> collectGuestImageModules(GuestAccess guest) {
+        if (!guest.isFullyIsolated()) {
+            return Map.of();
+        }
+        // The native builder's boot layer can differ from the guest's in both directions.
+        // Keep system providers first and let guest path entries supply their own bytes.
+        Map<String, ModuleReference> modules = new LinkedHashMap<>();
+        var boot = guest.bootModuleLayer();
+        for (ModuleReference ref : classLoaderSupport.upgradeAndSystemModuleFinder.findAll()) {
+            String name = ref.descriptor().name();
+            if (boot.findModule(name).isPresent()) {
+                modules.put(name, ref);
+            }
+        }
+        guestModules.findAll().forEach(ref -> modules.put(ref.descriptor().name(), ref));
+        return Collections.unmodifiableMap(modules);
     }
 
     @SuppressWarnings("unused")

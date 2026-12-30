@@ -383,6 +383,10 @@ public class NativeImageGeneratorRunner {
         guestModules.findAll().forEach(ref -> builder.addModule(ref.descriptor().name()));
 
         if (builder.isFullyIsolated()) {
+            // The driver conveys --add-modules as a property when the builder and guest are separate.
+            HostedModuleSupport.parseModuleSetModifierProperty(HostedModuleSupport.PROPERTY_IMAGE_EXPLICITLY_ADDED_MODULES).stream()
+                            .filter(name -> guestModules.find(name).isEmpty())
+                            .forEach(builder::addModule);
             /*
              * The isolated guest does not inherit system properties from the builder VM. Mark code
              * in the guest as image build-time code so that the ImageInfo API reports the correct

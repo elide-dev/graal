@@ -29,7 +29,6 @@ import static com.oracle.svm.core.jdk.Resources.RESOURCES_INTERNAL_PATH_SEPARATO
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.lang.module.ModuleReader;
 import java.lang.module.ModuleReference;
 import java.lang.module.ResolvedModule;
@@ -44,7 +43,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.function.Predicate;
 import java.util.jar.JarEntry;
@@ -125,18 +123,22 @@ public class ClassLoaderSupportImpl extends ClassLoaderSupport {
     @Override
     public void collectResources(ResourceCollector resourceCollector) {
         /* Collect resources from modules */
-        Stream<ResourceLookupInfo> modules = NativeImageClassLoaderSupport.allLayers(classLoaderSupport.moduleLayerForImageBuild).stream()
-                        .flatMap(ClassLoaderSupportImpl::extractModuleLookupData);
+        Stream<ResourceLookupInfo> modules;
         if (GuestAccess.get().isFullyIsolated()) {
-            // A guest-only module has a resource reader and a runtime module, but no builder layer.
-            Stream<ResourceLookupInfo> application = loader.guestModules.findAll().stream()
-                            .flatMap(ref -> loader.findResourceModule(ref.descriptor().name()).stream().map(module -> new ResourceLookupInfo(ref, module)));
-            modules = Stream.concat(modules, application);
+            modules = loader.guestImageModules.values().stream().map(ref -> {
+                String name = ref.descriptor().name();
+                Module module = loader.findResourceModule(name).orElseThrow(() -> VMError.shouldNotReachHere("Missing resource module for %s", name));
+                return new ResourceLookupInfo(ref, module);
+            });
+        } else {
+            modules = NativeImageClassLoaderSupport.allLayers(classLoaderSupport.moduleLayerForImageBuild).stream()
+                            .flatMap(ClassLoaderSupportImpl::extractModuleLookupData);
         }
         modules.parallel().forEach(lookup -> collectResourceFromModule(resourceCollector, lookup));
 
         /* Collect remaining resources from classpath */
-        classLoaderSupport.classpath().stream().parallel().forEach(classpathFile -> {
+        List<Path> roots = GuestAccess.get().isFullyIsolated() ? classLoaderSupport.applicationClassPath() : classLoaderSupport.classpath();
+        roots.parallelStream().forEach(classpathFile -> {
             boolean preserveCurrent = classLoaderSupport.getClassPathEntriesToPreserve().contains(classpathFile);
             boolean includeCurrent = classLoaderSupport.getJavaPathsToInclude().contains(classpathFile) || preserveCurrent;
             try {
@@ -171,8 +173,7 @@ public class ClassLoaderSupportImpl extends ClassLoaderSupport {
                     continue;
                 }
 
-                Optional<InputStream> content = moduleReader.open(resName);
-                if (content.isEmpty()) {
+                if (moduleReader.find(resName).isEmpty()) {
                     /* This is to be resilient, but the resources returned by list() should exist */
                     resourceCollector.registerNegativeQuery(info.module, resName);
                     continue;

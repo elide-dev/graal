@@ -352,22 +352,8 @@ final class NativeImageClassLoader extends SecureClassLoader {
      */
     @Override
     public Enumeration<URL> getResources(String name) throws IOException {
-        return getResources(name, List.of());
-    }
-
-    /**
-     * Configuration lookup can also consult the isolated application's module path. Only read
-     * resources here. Defining these modules in the builder would also make their classes visible.
-     */
-    Enumeration<URL> getResources(String name, Collection<ModuleReference> guestModules) throws IOException {
         Objects.requireNonNull(name);
-
         List<URL> urls = findResourcesAsList(name);
-        if (!guestModules.isEmpty()) {
-            String pn = Resources.toPackageName(name);
-            ModuleReference owner = guestModules.stream().filter(ref -> ref.descriptor().packages().contains(pn)).findFirst().orElse(null);
-            addModuleResources(urls, name, pn, owner, guestModules);
-        }
         Enumeration<URL> e = parent.getResources(name);
 
         return new Enumeration<>() {
@@ -387,6 +373,19 @@ final class NativeImageClassLoader extends SecureClassLoader {
                 }
             }
         };
+    }
+
+    /** Only the application path is visible to a separate guest. No builder parent delegation. */
+    Enumeration<URL> findGuestResources(String name, Collection<ModuleReference> modules) throws IOException {
+        Enumeration<URL> classPath = ucp.findResources(name);
+        if (modules.isEmpty()) {
+            return classPath;
+        }
+        List<URL> urls = Collections.list(classPath);
+        String pn = Resources.toPackageName(name);
+        ModuleReference owner = modules.stream().filter(ref -> ref.descriptor().packages().contains(pn)).findFirst().orElse(null);
+        addModuleResources(urls, name, pn, owner, modules);
+        return Collections.enumeration(urls);
     }
 
     /**

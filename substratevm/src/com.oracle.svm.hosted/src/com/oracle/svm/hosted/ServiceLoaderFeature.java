@@ -176,27 +176,22 @@ public class ServiceLoaderFeature implements InternalFeature {
                      * If the service should not end up in the image, we remove all the providers with
                      * it.
                      */
-                    boolean skipService = false;
                     ResolvedJavaType serviceClass = accessImpl.findTypeByName(serviceName);
-                    if (serviceClass == null || serviceClass.isArray() || serviceClass.isPrimitive()) {
-                        skipService = true;
-                    } else if (!accessImpl.getHostVM().platformSupported(serviceClass)) {
-                        skipService = true;
-                    } else {
-                        providersToSkip = providers.stream().filter(serviceProvidersToSkip::contains).collect(Collectors.toList());
-                        if (!providersToSkip.isEmpty()) {
-                            skipService = true;
+                    if (serviceClass != null && !serviceClass.isArray() && !serviceClass.isPrimitive() && accessImpl.getHostVM().platformSupported(serviceClass)) {
+                        providersToSkip = providers.stream().filter(serviceProvidersToSkip::contains).toList();
+                        if (providersToSkip.size() < providers.size()) {
+                            // The reachability handler filters individual providers from the synthesized
+                            // service file. The module catalog must omit those same providers below.
+                            access.registerReachabilityHandler(a -> handleServiceClassIsReachable(a, serviceClass, providers), serviceClass);
                         }
-                    }
-                    if (!skipService) {
-                        access.registerReachabilityHandler(a -> handleServiceClassIsReachable(a, serviceClass, providers), serviceClass);
-                        return;
+                        if (providersToSkip.isEmpty()) {
+                            return;
+                        }
                     }
                 }
             } catch (UnsupportedPlatformException e) {
                 // Service class is not supported - skipping
             }
-            // skip service
             ServiceCatalogSupport.singleton().removeServicesFromServicesCatalog(serviceName, new HashSet<>(providersToSkip)); // noEconomicSet(concurrency)
         });
     }

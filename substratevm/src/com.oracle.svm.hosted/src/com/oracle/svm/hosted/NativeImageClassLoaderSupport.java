@@ -329,7 +329,7 @@ public final class NativeImageClassLoaderSupport {
     }
 
     Enumeration<URL> findConfigurationResources(String name, ModuleFinder guestModules) throws IOException {
-        return classLoader.getResources(name, GuestAccess.get().isFullyIsolated() ? guestModules.findAll() : Set.of());
+        return GuestAccess.get().isFullyIsolated() ? classLoader.findGuestResources(name, guestModules.findAll()) : classLoader.getResources(name);
     }
 
     /**
@@ -491,13 +491,7 @@ public final class NativeImageClassLoaderSupport {
 
         GuestAccess guest = imageClassLoader.guestTypes.getGuestAccess();
         if (guest.isFullyIsolated()) {
-            /* Only services from resolved guest system modules belong here. Guest module-path
-             * providers are registered when scanning the corresponding guest references. */
-            var boot = guest.bootModuleLayer();
-            upgradeAndSystemModuleFinder.findAll().stream()
-                            .map(ModuleReference::descriptor)
-                            .filter(descriptor -> boot.findModule(descriptor.name()).isPresent())
-                            .forEach(this::registerModulePathServiceProviders);
+            imageClassLoader.guestImageModules.values().forEach(ref -> registerModulePathServiceProviders(ref.descriptor()));
         } else {
             allLayers(moduleLayerForImageBuild).stream()
                             .flatMap(layer -> layer.modules().stream())
@@ -1239,7 +1233,6 @@ public final class NativeImageClassLoaderSupport {
                      * modules we passed to VMAccess without resolving them in the builder.
                      */
                     for (ModuleReference guestModule : imageClassLoader.guestModules.findAll()) {
-                        registerModulePathServiceProviders(guestModule.descriptor());
                         scanModule(guestModule, null, true);
                     }
                 }
@@ -1381,7 +1374,9 @@ public final class NativeImageClassLoaderSupport {
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     assert !excludes.contains(file.getParent()) : "Visiting file '" + file + "' with excluded parent directory";
                     String fileName = root.relativize(file).toString();
-                    registerClassPathServiceProviders(fileName, file);
+                    if (scanGuest) {
+                        registerClassPathServiceProviders(fileName, file);
+                    }
                     String className = extractClassName(fileName, fileSystemSeparatorChar);
                     if (className != null) {
                         currentlyProcessedEntry = file.toUri().toString();
