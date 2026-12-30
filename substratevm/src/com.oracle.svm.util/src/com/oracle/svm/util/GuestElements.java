@@ -195,6 +195,8 @@ public abstract sealed class GuestElements permits GuestAccess.GuestElementsImpl
 
     public final ResolvedJavaType java_lang_invoke_VarHandle = lookupType(VarHandle.class);
 
+    public final ResolvedJavaField java_lang_Module_enableNativeAccess = JVMCIReflectionUtil.getUniqueDeclaredField(true, lookupType(Module.class), "enableNativeAccess");
+
     public final ResolvedJavaType java_lang_NoClassDefFoundError = lookupType(NoClassDefFoundError.class);
 
     public final ResolvedJavaType java_lang_Object = lookupType(Object.class);
