@@ -43,6 +43,8 @@ public class GraalIsolateHeader implements CHeader.Header {
     }
 
     public static List<String> getGraalIsolatePreamble() {
-        return NativeImageHeaderPreamble.read(NativeImageHeaderPreamble.class.getClassLoader(), "graal_isolate.preamble");
+        // Anchor the resource to its owning module. A compiled builder can have a null loader.
+        String resource = "/graal_isolate.preamble";
+        return NativeImageHeaderPreamble.readResource(GraalIsolateHeader.class.getResourceAsStream(resource), resource);
     }
 }

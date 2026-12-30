@@ -45,11 +45,12 @@ import com.oracle.svm.shared.util.VMError;
 public class NativeImageHeaderPreamble {
 
     public static List<String> read(ClassLoader imageClassloader, String preambleResource) {
-        return getResource(imageClassloader, preambleResource);
+        return readResource(imageClassloader.getResourceAsStream(preambleResource), preambleResource);
     }
 
-    private static List<String> getResource(ClassLoader imageClassloader, String resourceName) {
-        try (InputStream input = imageClassloader.getResourceAsStream(resourceName)) {
+    public static List<String> readResource(InputStream input, String resourceName) {
+        VMError.guarantee(input != null, "Missing C header preamble resource %s", resourceName);
+        try (input) {
             BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
             return reader.lines().collect(Collectors.toList());
         } catch (IOException e) {

@@ -134,11 +134,11 @@ public final class JNINativeLinkage {
     private String getBuiltInSymbol() {
         if (builtInSymbol == null) {
             String shortSymbol = getShortSymbol();
-            if (JNIPlatformNativeLibrarySupport.singleton().isBuiltinNative(shortSymbol)) {
+            if (JNIPlatformNativeLibrarySupport.hostedSingleton().isBuiltinNative(shortSymbol)) {
                 builtInSymbol = shortSymbol;
             } else {
                 String longSymbol = getLongSymbol();
-                if (JNIPlatformNativeLibrarySupport.singleton().isBuiltinNative(longSymbol)) {
+                if (JNIPlatformNativeLibrarySupport.hostedSingleton().isBuiltinNative(longSymbol)) {
                     builtInSymbol = longSymbol;
                 }
             }
