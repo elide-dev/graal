@@ -30,9 +30,9 @@ import java.security.cert.X509Certificate;
 import java.util.Set;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import com.oracle.svm.core.FutureDefaultsOptions;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
@@ -47,6 +47,9 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import sun.security.ssl.SSLLogger;
 
@@ -102,15 +105,27 @@ final class TrustStoreManagerFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            try {
-                Class<?> trustStoreManagerClass = access.findClassByName(TRUST_STORE_MANAGER_CLASS_NAME);
-                @SuppressWarnings("unchecked")
-                Set<X509Certificate> trustedCerts = (Set<X509Certificate>) ReflectionUtil.lookupMethod(trustStoreManagerClass, "getTrustedCerts").invoke(null);
-                KeyStore trustedKeyStore = (KeyStore) ReflectionUtil.lookupMethod(trustStoreManagerClass, "getTrustedKeyStore").invoke(null);
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                // Read the application JDK's trust configuration in its VM. Both objects must
+                // stay in that VM so the guest heap scanner can follow their references.
+                var manager = guest.lookupBootClassLoaderType(TRUST_STORE_MANAGER_CLASS_NAME);
+                var certificates = guest.invokeStatic(guest.lookupMethod(manager, "getTrustedCerts"));
+                var keyStore = guest.invokeStatic(guest.lookupMethod(manager, "getTrustedKeyStore"));
+                var support = guest.lookupType(TrustStoreManagerSupport.class);
+                var constructor = JVMCIReflectionUtil.getDeclaredConstructor(support, guest.lookupType(Set.class), guest.lookupType(KeyStore.class));
+                GuestImageSingletonSupport.add(support, guest.invoke(constructor, null, certificates, keyStore));
+            } else {
+                try {
+                    Class<?> trustStoreManagerClass = access.findClassByName(TRUST_STORE_MANAGER_CLASS_NAME);
+                    @SuppressWarnings("unchecked")
+                    Set<X509Certificate> trustedCerts = (Set<X509Certificate>) ReflectionUtil.lookupMethod(trustStoreManagerClass, "getTrustedCerts").invoke(null);
+                    KeyStore trustedKeyStore = (KeyStore) ReflectionUtil.lookupMethod(trustStoreManagerClass, "getTrustedKeyStore").invoke(null);
 
-                ImageSingletons.add(TrustStoreManagerSupport.class, new TrustStoreManagerSupport(trustedCerts, trustedKeyStore));
-            } catch (ReflectiveOperationException ex) {
-                throw VMError.shouldNotReachHere(ex);
+                    ImageSingletons.add(TrustStoreManagerSupport.class, new TrustStoreManagerSupport(trustedCerts, trustedKeyStore));
+                } catch (ReflectiveOperationException ex) {
+                    throw VMError.shouldNotReachHere(ex);
+                }
             }
         }
 
