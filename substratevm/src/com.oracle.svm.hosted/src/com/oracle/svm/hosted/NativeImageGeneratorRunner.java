@@ -91,6 +91,7 @@ import jdk.graal.compiler.options.OptionDescriptors;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.graal.compiler.vmaccess.VMAccess;
+import jdk.internal.misc.VM;
 import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.amd64.AMD64;
 import jdk.vm.ci.code.Architecture;
@@ -528,7 +529,9 @@ public class NativeImageGeneratorRunner {
      */
     public static ImageClassLoader installNativeImageClassLoader(String[] classpath, String[] modulepath, List<String> arguments) {
         NativeImageSystemClassLoader nativeImageSystemClassLoader = NativeImageSystemClassLoader.singleton();
-        VMAccess.Builder vmAccessBuilder = GuestAccess.getVmAccessBuilder();
+        // Initializing GraalServices here can start HotSpot JVMCI before the guest VM is
+        // selected. The launcher already has access to the JDK's immutable startup properties.
+        VMAccess.Builder vmAccessBuilder = GuestAccess.getVmAccessBuilder(VM.getSavedProperty(GuestAccess.NAME_PROPERTY), VM.getSavedProperty(GuestAccess.OPTIONS_PROPERTY));
         final String[] builderImageModulePath;
         final Predicate<OptionDescriptors> builderOptionFilter;
         if (vmAccessBuilder.isFullyIsolated()) {

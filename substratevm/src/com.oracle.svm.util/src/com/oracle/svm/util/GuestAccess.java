@@ -165,11 +165,15 @@ public final class GuestAccess implements VMAccess {
     ///
     /// @throws GraalError if the requested builder cannot be found
     public static VMAccess.Builder getVmAccessBuilder() {
+        return getVmAccessBuilder(GraalServices.getSavedProperty(NAME_PROPERTY), GraalServices.getSavedProperty(OPTIONS_PROPERTY));
+    }
+
+    /// Select a provider from the launcher's saved properties before initializing the compiler.
+    public static VMAccess.Builder getVmAccessBuilder(String requestedAccessName, String options) {
         String oldProp = NAME_PROPERTY.replace(".name", "name");
         if (System.getProperty(oldProp) != null) {
             throw new GraalError("Use %s instead of %s to select VMAccess implementation", NAME_PROPERTY, oldProp);
         }
-        String requestedAccessName = GraalServices.getSavedProperty(NAME_PROPERTY);
         String accessName = requestedAccessName == null ? "host" : requestedAccessName;
         Module vmAccessModule = Builder.class.getModule();
         ModuleLayer vmAccessLayer = vmAccessModule.getLayer();
@@ -209,7 +213,6 @@ public final class GuestAccess implements VMAccess {
             // This is needed for Word types:
             selected.addModule("org.graalvm.word");
         }
-        String options = GraalServices.getSavedProperty(OPTIONS_PROPERTY);
         if (options != null && !options.isEmpty()) {
             char char0 = options.charAt(0);
             if (!Character.isLetterOrDigit(char0) && char0 != File.separatorChar) {
