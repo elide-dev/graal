@@ -25,7 +25,6 @@
 package com.oracle.svm.hosted.code;
 
 import com.oracle.svm.hosted.RestrictHeapAccessGuestValue;
-import java.lang.reflect.Constructor;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -52,6 +51,7 @@ import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.code.BytecodePosition;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -312,12 +312,8 @@ class RestrictHeapAccessCalleesFeature implements InternalFeature {
 
     /** Look up an AssertionError constructor. */
     private static ResolvedJavaMethod findAssertionConstructor(DuringAnalysisAccess access, Class<?>... parameterTypes) {
-        try {
-            final Constructor<AssertionError> reflectiveConstructor = AssertionError.class.getConstructor(parameterTypes);
-            final ResolvedJavaMethod resolvedConstructor = ((DuringAnalysisAccessImpl) access).getMetaAccess().lookupJavaMethod(reflectiveConstructor);
-            return resolvedConstructor;
-        } catch (NoSuchMethodException | SecurityException ex) {
-            throw VMError.shouldNotReachHere("Should have found AssertionError constructor." + ex);
-        }
+        var metaAccess = ((DuringAnalysisAccessImpl) access).getMetaAccess();
+        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(metaAccess.getWrapped(), AssertionError.class, parameterTypes);
+        return metaAccess.getUniverse().lookup(constructor);
     }
 }
