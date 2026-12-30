@@ -89,6 +89,20 @@ public abstract class ReferenceMapEncoder {
     }
 
     public NonmovableArray<Byte> encodeAll() {
+        encodeEntries();
+        int length = TypeConversion.asS4(writeBuffer.getBytesWritten());
+        NonmovableArray<Byte> array = NonmovableArrays.createByteArray(length, NmtCategory.Code);
+        writeBuffer.toByteBuffer(NonmovableArrays.asByteBuffer(array));
+        return array;
+    }
+
+    /** Encode directly into the Java array that will be installed in the image heap. */
+    public byte[] encodeAllToByteArray() {
+        encodeEntries();
+        return writeBuffer.toArray();
+    }
+
+    private void encodeEntries() {
         assert writeBuffer.getBytesWritten() == 0 : "encodeAll() must not be called multiple times";
 
         /*
@@ -99,11 +113,6 @@ public abstract class ReferenceMapEncoder {
         sortedEntries.sort((o1, o2) -> -Long.compare(o1.getValue(), o2.getValue()));
 
         encodeAll(sortedEntries);
-
-        int length = TypeConversion.asS4(writeBuffer.getBytesWritten());
-        NonmovableArray<Byte> array = NonmovableArrays.createByteArray(length, NmtCategory.Code);
-        writeBuffer.toByteBuffer(NonmovableArrays.asByteBuffer(array));
-        return array;
     }
 
     public long lookupEncoding(ReferenceMapEncoder.Input referenceMap) {
