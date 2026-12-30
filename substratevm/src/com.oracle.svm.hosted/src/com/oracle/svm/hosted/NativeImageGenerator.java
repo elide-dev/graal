@@ -33,6 +33,7 @@ import static jdk.graal.compiler.vector.phases.LoopVectorizationPhase.Options.Ve
 
 import java.io.IOException;
 import java.lang.annotation.Annotation;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -49,12 +50,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
@@ -126,6 +129,7 @@ import com.oracle.svm.core.OS;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.core.c.struct.BuilderSizeOfSupport;
 import com.oracle.svm.core.c.struct.OffsetOf;
 import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheck;
@@ -151,6 +155,7 @@ import com.oracle.svm.core.graal.word.SubstrateWordOperationPlugins;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
+import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -222,7 +227,6 @@ import com.oracle.svm.hosted.code.HostedRuntimeConfigurationBuilder;
 import com.oracle.svm.hosted.code.NativeMethodSubstitutionProcessor;
 import com.oracle.svm.hosted.code.RestrictHeapAccessCalleesImpl;
 import com.oracle.svm.hosted.code.SnippetCompilationPolicy;
-import com.oracle.svm.hosted.codecompression.CodeCompressionOptions;
 import com.oracle.svm.hosted.diagnostic.HostedHeapDumpHandler;
 import com.oracle.svm.hosted.heap.ObservableImageHeapMapProviderImpl;
 import com.oracle.svm.hosted.heap.SVMImageHeapScanner;
@@ -240,6 +244,7 @@ import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerWriter;
 import com.oracle.svm.hosted.jdk.localization.LocalizationFeature;
+import com.oracle.svm.hosted.lambda.LambdaParser;
 import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -298,6 +303,7 @@ import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.NativeImageSupport;
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
 import jdk.graal.compiler.core.common.util.CompilationAlarm;
+import jdk.graal.compiler.core.match.MatchRuleRegistry;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Builder;
@@ -360,6 +366,7 @@ import jdk.vm.ci.meta.MethodHandleAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.riscv64.RISCV64;
+import jdk.vm.ci.runtime.JVMCI;
 
 public class NativeImageGenerator {
     protected final FeatureHandler featureHandler;
@@ -599,10 +606,7 @@ public class NativeImageGenerator {
                         HostedImageLayerBuildingSupport imageLayerSupport = HostedImageLayerBuildingSupport.initialize(hostedOptionValues, loader,
                                         tempDirectoryProvider.getTemporaryBuildDirectory())) {
             if (ImageInfo.inImageRuntimeCode()) {
-                // Read the application options directly. The usual @Fold helpers describe the outer build.
-                UserError.guarantee(GuestAccess.get().isFullyIsolated() && !imageLayerSupport.buildingImageLayer &&
-                                !CodeCompressionOptions.ConcealedOptions.EnableCodeCompression.getValue(hostedOptionValues.get()),
-                                "The native builder requires an isolated guest and a single image without code compression");
+                NativeBuilderFeatures.validate(loader.platform, k, imageLayerSupport.buildingImageLayer, hostedOptionValues.get());
             }
             loader.initBuilderModules();
 
@@ -1579,9 +1583,12 @@ public class NativeImageGenerator {
         bb.getMetaAccess().lookupJavaType(com.oracle.svm.guest.staging.core.util.Counter.class).registerAsReachable(rootClassReason);
         bb.getMetaAccess().lookupJavaType(com.oracle.svm.guest.staging.core.allocationprofile.AllocationCounter.class).registerAsReachable(rootClassReason);
 
-        /* @GuaranteeFolded is not available in the public API, so it has to be injected. */
-        bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(ImageSingletons.class, "lookup", Class.class)).setGuaranteeFolded();
-        bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(ImageSingletons.class, "contains", Class.class)).setGuaranteeFolded();
+        // Inject @GuaranteeFolded on the guest methods. A compiled builder need not retain
+        // reflection metadata for the corresponding methods in its own copy of the API.
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType singletons = guest.lookupType(ImageSingletons.class);
+        bb.getUniverse().lookup(guest.lookupMethod(singletons, "lookup", Class.class)).setGuaranteeFolded();
+        bb.getUniverse().lookup(guest.lookupMethod(singletons, "contains", Class.class)).setGuaranteeFolded();
     }
 
     public static void performSnippetGraphAnalysis(Inflation bb, SubstrateReplacements replacements, OptionValues options, Function<Object, Object> objectTransformer) {
@@ -2241,34 +2248,68 @@ public class NativeImageGenerator {
                     }
                 }
             }
+            resetBootstrapState(access);
+        }
+
+        private static void resetBootstrapState(BeforeAnalysisAccess access) {
+            // Both caches are populated while compiling the runner, after analysis closes.
+            // Lambda keys also refer to the bootstrap VM's types.
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(LambdaParser.class, "captureSitesByCapturingClass"), (receiver, original) -> new ConcurrentHashMap<>());
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(MatchRuleRegistry.class, "registry"), (receiver, original) -> EconomicMap.create(Equivalence.IDENTITY));
+            // These public API adapters retain the active build's registration services.
+            for (Class<?> provider : List.of(ForeignAccessImpl.class, ResourceAccessImpl.class, InternalResourceAccess.class,
+                            InternalReflectiveAccess.class, ReflectiveAccessImpl.class, JNIAccessImpl.class)) {
+                reset(access, provider, "instance");
+            }
             reset(access, HostedManagement.class, "singletonDuringImageBuild");
             reset(access, GuestAccess.class, "singleton");
             reset(access, GuestAccess.class, "providersInit");
             reset(access, GuestAnnotationAccess.class, "instanceIsSingleton");
             reset(access, GuestAnnotationAccess.class, "builderToGuestBackend");
-            // Live JVMCI caches retain the bootstrap process's type universe and keep changing
-            // after analysis closes. Do not persist either runtime or the compiler's cached copy.
-            reset(access, jdk.vm.ci.runtime.JVMCI.class, "runtime");
-            reset(access, jdk.vm.ci.runtime.JVMCI.getRuntime().getClass(), "instance");
+            reset(access, ReflectionUtil.lookupClass("com.oracle.svm.interpreter.hosted.BuildTimeInterpreterUniverse"), "INSTANCE");
+
+            // These callbacks capture the bootstrap analysis. The hosted null-array sentinel
+            // also cannot cross the boundary because it implements a word interface.
+            Class<?> foreignRuntime = ReflectionUtil.lookupClass(true, "com.oracle.svm.core.foreign.ForeignFunctionsRuntime");
+            if (foreignRuntime != null) {
+                reset(access, foreignRuntime, "ensureDowncallStubCreated");
+                reset(access, foreignRuntime, "ensureDowncallStubInvokerCreated");
+            }
+            reset(access, PredefinedClassesSupport.class, "validator");
+            reset(access, NonmovableArrays.class, "HOSTED_NULL_VALUE");
+
+            // Live JVMCI caches retain the bootstrap type universe and change after analysis.
+            // Leave the holder with a usable, empty reference.
+            Class<?> holder = ReflectionUtil.lookupClass("jdk.vm.ci.hotspot.HotSpotJVMCIRuntime$WeakReferenceHolder");
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(holder, "ref"), (receiver, original) -> new WeakReference<>(null));
+            reset(access, JVMCI.class, "runtime");
+            reset(access, JVMCI.getRuntime().getClass(), "instance");
             reset(access, ReflectionUtil.lookupClass("jdk.graal.compiler.hotspot.HotSpotGraalJVMCIServiceLocator$Shared"), "graalRuntime");
         }
 
         private static void reset(BeforeAnalysisAccess access, Class<?> owner, String field) {
-            access.registerFieldValueTransformer(ReflectionUtil.lookupField(owner, field), (receiver, original) -> null);
+            var target = ReflectionUtil.lookupField(owner, field);
+            VMError.guarantee(!GuestAccess.get().lookupType(target.getType()).isPrimitive(), "Cannot clear a primitive bootstrap field: %s", target);
+            access.registerFieldValueTransformer(target, (receiver, original) -> null);
         }
 
         /** Intercept builder operations before the ordinary application plugins fold them. */
         static final class BuilderCalls implements NodePlugin {
             private final ImageClassLoader loader;
+            private final ResolvedJavaType featureType;
 
             BuilderCalls(ImageClassLoader loader) {
                 this.loader = loader;
+                this.featureType = GuestAccess.get().lookupType(Feature.class);
             }
 
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod target, ValueNode[] args) {
                 String name = target.getName();
                 Class<?> parameter;
+                if (args.length != 1) {
+                    return false;
+                }
                 if ((name.equals("lookup") || name.equals("contains")) && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(ImageSingletons.class))) {
                     if (!isHostedCaller(b)) {
                         if (!args[0].isJavaConstant()) {
@@ -2280,8 +2321,12 @@ public class NativeImageGenerator {
                         }
                     }
                     parameter = Class.class;
-                } else if ((name.equals("getValue") || name.equals("hasBeenSet")) && args.length == 1 &&
-                                target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(HostedOptionKey.class)) && isHostedCaller(b)) {
+                } else if ((name.equals("getValue") || name.equals("hasBeenSet")) && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(HostedOptionKey.class))) {
+                    // Option validators receive their key dynamically. Only constant keys in
+                    // runtime code should be folded against the bootstrap configuration.
+                    if (args[0].isJavaConstant() && !isHostedCaller(b)) {
+                        return false;
+                    }
                     parameter = HostedOptionKey.class;
                 } else {
                     return false;
@@ -2292,9 +2337,12 @@ public class NativeImageGenerator {
             }
 
             private boolean isHostedCaller(GraphBuilderContext b) {
-                var owner = OriginalClassProvider.getOriginalType(b.getGraph().method().getDeclaringClass());
-                // FeatureHandlerBase registers explicit application features under dynamic keys.
-                return owner.toClassName().equals(FeatureHandlerBase.class.getName()) || loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
+                var owner = OriginalClassProvider.getOriginalType(b.getMethod().getDeclaringClass());
+                // Classify the caller at the invoke, including inlined compiler callbacks. Some
+                // builder packages (such as JNI) have no package-level @Platforms annotation.
+                String name = owner.toClassName();
+                return name.startsWith("com.oracle.svm.hosted.") || featureType.isAssignableFrom(owner) || name.equals(FeatureHandlerBase.class.getName()) ||
+                                loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
             }
 
             static Object lookup(Class<?> key) {
