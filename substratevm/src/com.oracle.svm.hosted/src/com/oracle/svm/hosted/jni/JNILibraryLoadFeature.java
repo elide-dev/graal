@@ -106,7 +106,7 @@ public class JNILibraryLoadFeature implements Feature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        JNIPlatformNativeLibrarySupport platformNativeLibrarySupport = JNIPlatformNativeLibrarySupport.singleton();
+        JNIPlatformNativeLibrarySupport platformNativeLibrarySupport = JNIPlatformNativeLibrarySupport.hostedSingleton();
         linkagePlan.prepareBeforeAnalysis();
         List<String> javaSymbols = linkagePlan.getBuiltinSymbols("java");
         platformNativeLibrarySupport.setLibjavaSymbols(javaSymbols);
@@ -165,7 +165,7 @@ public class JNILibraryLoadFeature implements Feature {
             return;
         }
 
-        JNIPlatformNativeLibrarySupport platformNativeLibrarySupport = JNIPlatformNativeLibrarySupport.singleton();
+        JNIPlatformNativeLibrarySupport platformNativeLibrarySupport = JNIPlatformNativeLibrarySupport.hostedSingleton();
         AfterAnalysisAccessImpl accessImpl = (AfterAnalysisAccessImpl) access;
         AnnotationSubstitutionProcessor substitutions = ((Inflation) accessImpl.getBigBang()).getAnnotationSubstitutionProcessor();
         /*
@@ -294,7 +294,7 @@ public class JNILibraryLoadFeature implements Feature {
         void installSymbols(JNIPlatformNativeLibrarySupport platform, List<String> javaSymbols) {
             var install = guest.lookupMethod(guest.lookupType(JNIPlatformNativeLibrarySupport.class), "installSymbols", String[].class, String[].class, boolean.class);
             guest.invoke(install, GuestImageSingletonSupport.lookup(PlatformNativeLibrarySupport.class), guest.asGuestStringArray(platform.builtinNativeNames()),
-                            guest.asGuestStringArray(javaSymbols.toArray(String[]::new)), JavaConstant.forBoolean(JNIPlatformNativeLibrarySupport.isLibjavaDynamic()));
+                            guest.asGuestStringArray(javaSymbols.toArray(String[]::new)), JavaConstant.forBoolean(platform.getLibjavaDynamic()));
         }
 
         void registerOnLoadSymbol(String library) {

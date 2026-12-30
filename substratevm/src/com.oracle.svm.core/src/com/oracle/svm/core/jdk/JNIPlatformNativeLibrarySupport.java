@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.graalvm.nativeimage.CurrentIsolate;
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunction;
@@ -74,6 +75,12 @@ public abstract class JNIPlatformNativeLibrarySupport extends PlatformNativeLibr
     private Boolean libjavaDynamic;
 
     private volatile NativeLibrary dynamicLibjava;
+
+    /** The application linkage plan must not update the compiled builder's own library tables. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static JNIPlatformNativeLibrarySupport hostedSingleton() {
+        return (JNIPlatformNativeLibrarySupport) ImageSingletons.lookup(PlatformNativeLibrarySupport.class);
+    }
 
     public static JNIPlatformNativeLibrarySupport singleton() {
         return (JNIPlatformNativeLibrarySupport) PlatformNativeLibrarySupport.singleton();
@@ -132,9 +139,13 @@ public abstract class JNIPlatformNativeLibrarySupport extends PlatformNativeLibr
 
     @Fold
     public static boolean isLibjavaDynamic() {
-        Boolean dynamic = singleton().libjavaDynamic;
-        VMError.guarantee(dynamic != null);
-        return dynamic;
+        return singleton().getLibjavaDynamic();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public boolean getLibjavaDynamic() {
+        VMError.guarantee(libjavaDynamic != null);
+        return libjavaDynamic;
     }
 
     static PointerBase findStaticLibrarySymbol(String name) {
