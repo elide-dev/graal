@@ -35,7 +35,7 @@ import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
-import com.oracle.svm.core.heap.ReferenceAccess;
+import com.oracle.svm.shared.config.ObjectLayout;
 
 /**
  * Determines which native libraries are included when building a native image that uses Shenandoah.
@@ -48,7 +48,9 @@ public class ShenandoahLibraryDependencies implements CContext.Directives {
 
     @Override
     public List<String> getLibraries() {
-        boolean useCompressedReferences = ReferenceAccess.singleton().getCompressionShift() > 0;
+        // Shenandoah requires a shift for compressed references. The guest shares the
+        // selected layout, while CompressEncoding belongs to the compiler.
+        boolean useCompressedReferences = ObjectLayout.singleton().getReferenceSize() == Integer.BYTES;
         String compressedReferenceSuffix = useCompressedReferences ? "-cr" : "-ur";
         String toolchainSuffix = LibCBase.targetLibCIs(MuslLibC.class) || LibCBase.targetLibCIs(CosmoLibC.class) ? "-" + LibCBase.singleton().getName() : "";
 

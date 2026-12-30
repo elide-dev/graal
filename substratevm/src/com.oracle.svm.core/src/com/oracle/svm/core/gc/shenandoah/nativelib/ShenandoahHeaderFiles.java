@@ -27,10 +27,11 @@ package com.oracle.svm.core.gc.shenandoah.nativelib;
 import java.util.Collections;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.CContext;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.c.ProjectHeaderFile;
+import com.oracle.svm.guest.staging.core.c.ProjectHeaderResolver;
 
 /** Determines which header files are included when building a native image that uses Shenandoah. */
 public class ShenandoahHeaderFiles implements CContext.Directives {
@@ -41,6 +42,6 @@ public class ShenandoahHeaderFiles implements CContext.Directives {
 
     @Override
     public List<String> getHeaderFiles() {
-        return Collections.singletonList(ProjectHeaderFile.resolve("", "include/shenandoahGCStructs.h"));
+        return Collections.singletonList(ImageSingletons.lookup(ProjectHeaderResolver.class).resolve("", "include/shenandoahGCStructs.h"));
     }
 }

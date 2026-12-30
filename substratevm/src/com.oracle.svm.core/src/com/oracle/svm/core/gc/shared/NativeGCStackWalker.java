@@ -92,10 +92,15 @@ public final class NativeGCStackWalker {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public NativeGCStackWalker() {
+        this(ContinuationSupport.isSupported(), RuntimeCodeInstallation.isEnabled());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public NativeGCStackWalker(boolean continuations, boolean runtimeCodeInstallation) {
         funcFetchThreadStackFrames = CEntryPointLiteral.create(NativeGCStackWalker.class, "fetchThreadStackFrames", Isolate.class, IsolateThread.class);
         funcFreeThreadStackFrames = CEntryPointLiteral.create(NativeGCStackWalker.class, "freeThreadStackFrames", Isolate.class, IsolateThread.class, StackFramesPerThread.class);
 
-        if (ContinuationSupport.isSupported()) {
+        if (continuations) {
             funcFetchContinuationStackFrames = CEntryPointLiteral.create(NativeGCStackWalker.class, "fetchContinuationStackFrames", Isolate.class, Pointer.class);
             funcFreeContinuationStackFrames = CEntryPointLiteral.create(NativeGCStackWalker.class, "freeContinuationStackFrames", Isolate.class, StackFrames.class);
         } else {
@@ -103,7 +108,7 @@ public final class NativeGCStackWalker {
             funcFreeContinuationStackFrames = null;
         }
 
-        if (RuntimeCodeInstallation.isEnabled()) {
+        if (runtimeCodeInstallation) {
             funcFetchCodeInfos = CEntryPointLiteral.create(NativeGCStackWalker.class, "fetchCodeInfos", Isolate.class, IsolateThread.class);
             funcFreeCodeInfos = CEntryPointLiteral.create(NativeGCStackWalker.class, "freeCodeInfos", Isolate.class, IsolateThread.class, CodeInfosPerThread.class);
         } else {

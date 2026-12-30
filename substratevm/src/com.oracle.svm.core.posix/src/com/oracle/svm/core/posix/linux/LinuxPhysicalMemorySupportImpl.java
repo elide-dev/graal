@@ -36,11 +36,13 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.container.Container;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.heap.PhysicalMemory;
 import com.oracle.svm.core.heap.PlatformPhysicalMemorySupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.posix.linux.shenandoah.ShenandoahPhysicalMemorySupport;
 import com.oracle.svm.guest.staging.core.posix.headers.Unistd;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
@@ -131,7 +133,10 @@ class LinuxPhysicalMemorySupportFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        if (!ImageSingletons.contains(PlatformPhysicalMemorySupport.class)) {
+        if (SubstrateOptions.useShenandoahGC()) {
+            // Shenandoah registers its custom memory accounting automatically in the builder.
+            GuestImageSingletonSupport.installRuntimeInstance(ShenandoahPhysicalMemorySupport.class, PlatformPhysicalMemorySupport.class);
+        } else if (!ImageSingletons.contains(PlatformPhysicalMemorySupport.class)) {
             ImageSingletons.add(PlatformPhysicalMemorySupport.class, new LinuxPhysicalMemorySupportImpl());
             GuestImageSingletonSupport.installRuntimeInstance(LinuxPhysicalMemorySupportImpl.class, PlatformPhysicalMemorySupport.class);
         }

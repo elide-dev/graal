@@ -144,8 +144,8 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
         if (!useSharedFilter()) {
             return;
         }
-        boolean compressed = method.equals(((SubstrateForeignCallLinkage) crb.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_NARROW)).getMethod());
-        if (!compressed && !method.equals(((SubstrateForeignCallLinkage) crb.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER)).getMethod())) {
+        boolean compressed = method.equals(((SubstrateForeignCallLinkage) crb.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_NARROW)).getMethod());
+        if (!compressed && !method.equals(((SubstrateForeignCallLinkage) crb.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER)).getMethod())) {
             return;
         }
         Register obj = asRegister(convention.getArgument(0));

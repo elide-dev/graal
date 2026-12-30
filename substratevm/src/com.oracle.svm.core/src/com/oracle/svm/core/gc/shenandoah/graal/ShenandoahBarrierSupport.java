@@ -51,20 +51,28 @@ import org.graalvm.word.impl.Word;
  */
 public final class ShenandoahBarrierSupport {
 
-    public static final SubstrateForeignCallDescriptor PRE_WRITE_BARRIER_NARROW = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "preWriteBarrierNarrow", HAS_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor PRE_WRITE_BARRIER_WIDE = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "preWriteBarrierWide", HAS_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrier", HAS_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_NARROW = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierNarrow", HAS_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_WEAK = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierWeak", HAS_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_PHANTOM = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierPhantom", HAS_SIDE_EFFECT);
-    public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_HEAL = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierHeal", HAS_SIDE_EFFECT);
+    /** The compiler owns these descriptors. Initializing a barrier target needs no compiler state. */
+    public static final class ForeignCalls {
+        public static final SubstrateForeignCallDescriptor PRE_WRITE_BARRIER_NARROW = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "preWriteBarrierNarrow", HAS_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor PRE_WRITE_BARRIER_WIDE = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "preWriteBarrierWide", HAS_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrier", HAS_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_NARROW = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierNarrow",
+                        HAS_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_WEAK = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierWeak", HAS_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_PHANTOM = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierPhantom",
+                        HAS_SIDE_EFFECT);
+        public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_HEAL = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierHeal", HAS_SIDE_EFFECT);
 
-    public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = {
-                    PRE_WRITE_BARRIER_NARROW, PRE_WRITE_BARRIER_WIDE, LOAD_REFERENCE_BARRIER, LOAD_REFERENCE_BARRIER_NARROW,
-                    LOAD_REFERENCE_BARRIER_WEAK, LOAD_REFERENCE_BARRIER_PHANTOM, LOAD_REFERENCE_BARRIER_HEAL};
+        public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = {
+                        PRE_WRITE_BARRIER_NARROW, PRE_WRITE_BARRIER_WIDE, LOAD_REFERENCE_BARRIER, LOAD_REFERENCE_BARRIER_NARROW,
+                        LOAD_REFERENCE_BARRIER_WEAK, LOAD_REFERENCE_BARRIER_PHANTOM, LOAD_REFERENCE_BARRIER_HEAL};
+
+        private ForeignCalls() {
+        }
+    }
 
     public static void registerForeignCalls(com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider foreignCalls) {
-        foreignCalls.register(FOREIGN_CALLS);
+        foreignCalls.register(ForeignCalls.FOREIGN_CALLS);
     }
 
     /**

@@ -38,6 +38,7 @@ import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.RuntimeCompilation;
@@ -60,6 +61,7 @@ import com.oracle.svm.hosted.imagelayer.LayeredImageUtils;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.MultiOptionValue;
+import com.oracle.svm.shared.option.ReplacingLocatableMultiOptionValue;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
@@ -231,9 +233,9 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         for (OptionDescriptor descriptor : loader.classLoaderSupport.getHostedOptionParser().getAllHostedOptions().getValues()) {
             OptionKey<?> key = descriptor.getOptionKey();
             Class<?> holder = descriptor.getDeclaringClass();
-            // Lists of build inputs (header search paths, metadata resources, etc.) are
-            // consumed by builder features. Only scalar overrides are needed by guest folds.
-            if (options.containsKey(key) && !(options.get(key) instanceof MultiOptionValue<?>)) {
+            // Leave lists of build inputs (search paths, metadata resources, etc.) in the
+            // builder. Guest C directives also need the selected garbage collectors.
+            if (options.containsKey(key) && (key == SubstrateOptions.SupportedGCs || !(options.get(key) instanceof MultiOptionValue<?>))) {
                 boolean packaged = loader.hasGuestRuntimeBytecodes(holder);
                 var guestHolder = packaged ? guest.lookupType(holder) : guest.optionalLookupType(holder);
                 if (!packaged && (guestHolder == null || !stagingModule.equals(guest.getModule(guestHolder)))) {
@@ -241,7 +243,13 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
                 }
                 guestHolder.initialize();
                 keys.add(JVMCIReflectionUtil.readStaticField(guestHolder, descriptor.getFieldName()));
-                values.add(asGuestValue(guest, options.get(key)));
+                if (key == SubstrateOptions.SupportedGCs) {
+                    var collectors = (ReplacingLocatableMultiOptionValue.DelimitedString) options.get(key);
+                    var factory = guest.lookupMethod(guest.lookupType(ReplacingLocatableMultiOptionValue.DelimitedString.class), "buildWithCommaDelimiter", String[].class);
+                    values.add(guest.invokeStatic(factory, guest.asGuestStringArray(collectors.values().toArray(String[]::new))));
+                } else {
+                    values.add(asGuestValue(guest, options.get(key)));
+                }
             }
         }
         var install = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "installHostedValues", OptionKey[].class, Object[].class);
