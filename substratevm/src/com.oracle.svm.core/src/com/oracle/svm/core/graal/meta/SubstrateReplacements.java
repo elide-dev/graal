@@ -52,6 +52,7 @@ import com.oracle.svm.core.imagelayer.LayeredFoldSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
@@ -284,7 +285,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
             graphDecoder.decode(method);
 
             // Delayed plugins must consume builder metadata before the snippet is transplanted.
-            if (args != null) {
+            if (SubstrateUtil.HOSTED && args != null) {
                 for (ConstantNode node : result.getNodes().filter(ConstantNode.class)) {
                     VMError.guarantee(!(node.getValue() instanceof SnippetObjectConstant) || node.hasNoUsages(), "Compiler constant escaped decoding of %s: %s", method, node);
                 }

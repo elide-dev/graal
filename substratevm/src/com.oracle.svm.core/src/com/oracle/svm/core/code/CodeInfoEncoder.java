@@ -450,7 +450,8 @@ public class CodeInfoEncoder {
          * @see CodeInfoDecoder#fillSourceFields
          */
         private NonmovableArray<Byte> encodeMethodTable() {
-            if (methods == null) {
+            // Runtime compilations reference image methods by id and never encode a class table.
+            if (!SubstrateUtil.HOSTED || methods == null) {
                 return NonmovableArrays.nullArray();
             }
             VMError.guarantee(encodedMethods == null, "encoded already");
