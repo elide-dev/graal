@@ -33,9 +33,6 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.security.AlgorithmParameterGenerator;
 import java.security.AlgorithmParameters;
 import java.security.KeyFactory;
@@ -50,8 +47,8 @@ import java.security.Signature;
 import java.security.cert.CertPathBuilder;
 import java.security.cert.CertPathValidator;
 import java.security.cert.CertStore;
-import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -80,7 +77,6 @@ import javax.security.auth.login.Configuration;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.reports.ReportUtils;
@@ -101,18 +97,20 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.analysis.Inflation;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.jdk.JNIRegistrationSupport;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.util.ModuleSupport;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestCollectionHelper;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.TypeResult;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeJNIAccess;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.options.Option;
 import jdk.internal.access.SharedSecrets;
@@ -204,15 +202,15 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     private static final boolean isMscapiModulePresent = JVMCIReflectionUtil.bootModuleLayer().findModule("jdk.crypto.mscapi").isPresent();
 
     private ImageClassLoader loader;
-    /** Given a service type will return its constructor parameters, if any. */
-    private Function<String, Class<?>> ctrParamClassAccessor;
-    /** Access Security.getSpiClass. */
-    private Method getSpiClassMethod;
-    /** All available services, organized by service type. */
-    private Map<String, EconomicSet<Service>> availableServices;
 
-    /** All providers deemed to be used by this feature. */
-    private final Set<Provider> usedProviders = ConcurrentHashMap.newKeySet();
+    /** Service metadata is immutable on the builder side. The provider stays in its own VM. */
+    private record GuestService(JavaConstant provider, String providerName, String type, String algorithm, String className, String supportedKeyClasses) {
+    }
+
+    private Map<String, ResolvedJavaType> constructorParameterClasses;
+    private ResolvedJavaMethod getSpiClassMethod;
+    private Map<String, List<GuestService>> availableServices;
+    private final Set<JavaConstant> usedProviders = ConcurrentHashMap.newKeySet();
 
     /** Providers marked as used by the user. */
     private final EconomicSet<String> manuallyMarkedUsedProviderClassNames = EconomicSet.create();
@@ -221,8 +219,6 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     private JavaConstant guestProviderRegistrations;
     private ResolvedJavaField oidTableField;
     private ResolvedJavaField oidMapField;
-
-    private Class<?> jceSecurityClass;
 
     private final ScanReason scanReason = new OtherReason("Manual rescan triggered from " + SecurityServicesFeature.class);
 
@@ -245,11 +241,22 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         if (!FutureDefaultsOptions.securityProvidersInitializedAtRunTime()) {
             addManuallyConfiguredUsedProviders(access);
         } else {
-            Properties securityProperties = SharedSecrets.getJavaSecurityPropertiesAccess().getInitialProperties();
+            // Provider discovery and the runtime configuration must observe the same JDK and
+            // application overrides. Only the layer validation code needs a builder-side copy.
+            var accessor = guest.invokeStatic(guest.lookupMethod(guest.lookupType(SharedSecrets.class), "getJavaSecurityPropertiesAccess"));
+            var propertiesAccess = guest.lookupType("jdk.internal.access.JavaSecurityPropertiesAccess");
+            JavaConstant initialProperties = guest.invoke(guest.lookupMethod(propertiesAccess, "getInitialProperties"), accessor);
+            Properties securityProperties;
+            if (guest.isFullyIsolated()) {
+                securityProperties = new Properties();
+                GuestCollectionHelper.forEachMapEntry(initialProperties, (key, value) -> securityProperties.setProperty(guest.asHostString(key), guest.asHostString(value)));
+            } else {
+                securityProperties = guest.asHostObject(Properties.class, initialProperties);
+            }
             ImageSingletons.add(LayeredSecurityProvidersSupport.class, new LayeredSecurityProvidersSupport(Options.AdditionalSecurityProviders.getValue().values(), securityProperties));
             if (ImageLayerBuildingSupport.lastImageBuild()) {
                 if (guest.isFullyIsolated()) {
-                    installGuestProviderConfiguration(guest, securityProperties);
+                    installGuestProviderConfiguration(guest, initialProperties);
                 } else {
                     ImageSingletons.add(RuntimeSecurityProviderConfiguration.class, new RuntimeSecurityProviderConfiguration(securityProperties));
                 }
@@ -325,7 +332,6 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         BeforeAnalysisAccessImpl access = (BeforeAnalysisAccessImpl) a;
         loader = access.getImageClassLoader();
-        jceSecurityClass = loader.findClassOrFail("javax.crypto.JceSecurity");
 
         /* Ensure sun.security.provider.certpath.CertPathHelper.instance is initialized. */
         access.ensureInitialized("java.security.cert.TrustAnchor");
@@ -521,9 +527,10 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     }
 
     private void registerServiceReachabilityHandlers(BeforeAnalysisAccessImpl access) {
-        ctrParamClassAccessor = getConstructorParameterClassAccessor(loader);
-        getSpiClassMethod = getSpiClassMethod();
-        availableServices = computeAvailableServices();
+        GuestAccess guest = GuestAccess.get();
+        getSpiClassMethod = guest.lookupMethod(guest.lookupType(Security.class), "getSpiClass", String.class);
+        availableServices = computeAvailableServices(guest);
+        constructorParameterClasses = constructorParameterClasses(guest);
 
         /*
          * The JCA defines the list of standard service classes available in the JDK. Each service
@@ -541,7 +548,6 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
          * See: https://docs.oracle.com/en/java/javase/11/security/index.html for more details.
          */
 
-        GuestAccess guest = GuestAccess.get();
         for (ResolvedJavaType serviceClass : computeKnownServices()) {
             BiConsumer<JVMCIFeatureAccess.DuringAnalysisAccess, ResolvedJavaMethod> handler = (a, t) -> registerServices((DuringAnalysisAccessImpl) a, t, serviceClass);
             /* Class.getMethods also includes inherited public factory methods. */
@@ -610,10 +616,8 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
 
     private void doRegisterServices(DuringAnalysisAccess access, ResolvedJavaMethod trigger, String serviceType) {
         try (TracingAutoCloseable _ = trace(access, trigger, serviceType)) {
-            EconomicSet<Service> services = availableServices.get(serviceType);
-            VMError.guarantee(services != null);
-            for (Service service : services) {
-                registerService(access, service, null);
+            for (GuestService service : availableServices.getOrDefault(serviceType, List.of())) {
+                registerService(access, service);
             }
             if (serviceType.equals(KEM_SERVICE)) {
                 registerHybridProviderServices(access);
@@ -628,26 +632,11 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
             // Constant reflection does not initialize the class before reading static fields.
             originalType.initialize();
             JavaConstant providerConst = JVMCIReflectionUtil.readStaticField(originalType, "PROVIDER");
-            /*
-             * Service metadata and verification use the builder's JDK providers. This provider
-             * lives in a JDK field outside Security.getProviders(), so the guest cache needs the
-             * exact instance from that field rather than a lookup by provider name.
-             */
-            GuestAccess guest = GuestAccess.get();
-            Provider provider;
-            if (guest.isFullyIsolated()) {
-                provider = ReflectionUtil.readStaticField(ReflectionUtil.lookupClass(name), "PROVIDER");
-                var getName = guest.lookupMethod(guest.lookupType(Provider.class), "getName");
-                ResolvedJavaType providerType = guest.getProviders().getMetaAccess().lookupJavaType(providerConst);
-                VMError.guarantee(guest.lookupType(provider.getClass()).equals(providerType) && provider.getName().equals(guest.asHostString(guest.invoke(getName, providerConst))),
-                                "Guest provider differs from the selected provider %s", provider.getName());
-            } else {
-                provider = guest.getSnippetReflection().asObject(Provider.class, providerConst);
+            // This provider is outside Security.getProviders(). Retain the exact guest instance.
+            for (GuestService service : servicesOf(GuestAccess.get(), providerConst)) {
+                registerService(access, service);
             }
-            for (Service service : provider.getServices()) {
-                registerService(access, service, providerConst);
-            }
-            registerProvider(access, provider, providerConst);
+            registerProvider(access, providerConst);
         });
     }
 
@@ -662,201 +651,150 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
      * Collect available services, organized by service type. JDK doesn't have a way to iterate
      * services by type so we need to build our own structure.
      */
-    private static Map<String, EconomicSet<Service>> computeAvailableServices() {
-        Map<String, EconomicSet<Service>> availableServices = new HashMap<>();
-        for (Provider provider : Security.getProviders()) {
-            for (Service s : provider.getServices()) {
-                if (isValid(s)) {
-                    availableServices.computeIfAbsent(s.getType(), _ -> EconomicSet.create()).add(s);
-                }
+    private static Map<String, List<GuestService>> computeAvailableServices(GuestAccess guest) {
+        Map<String, List<GuestService>> services = new HashMap<>();
+        JavaConstant providers = guest.invokeStatic(guest.lookupMethod(guest.lookupType(Security.class), "getProviders"));
+        GuestCollectionHelper.forEachArrayElement(providers, provider -> {
+            for (GuestService service : servicesOf(guest, provider)) {
+                services.computeIfAbsent(service.type(), _ -> new ArrayList<>()).add(service);
             }
-        }
-        return availableServices;
+        });
+        return services;
     }
 
-    /**
-     * Check is service is valid. See {@code java.security.Provider.Service#isValid()}.
-     *
-     * Presumably, this is only needed due to an upstream bug introduced in JDK 19 [GR-40544].
-     */
-    private static boolean isValid(Service s) {
-        return (s.getType() != null) && (s.getAlgorithm() != null) && (s.getClassName() != null);
-    }
-
-    /**
-     * Return a Function which given the serviceType as a String will return the corresponding
-     * constructor parameter Class, or null.
-     */
-    private static Function<String, Class<?>> getConstructorParameterClassAccessor(ImageClassLoader loader) {
-        Map<String, /* EngineDescription */ Object> knownEngines = ReflectionUtil.readStaticField(Provider.class, "knownEngines");
-        Class<?> clazz = loader.findClassOrFail("java.security.Provider$EngineDescription");
-        Field consParamClassField = ReflectionUtil.lookupField(clazz, "constructorParameterClass");
-
-        /*
-         * The returned lambda captures the value of the Provider.knownEngines map retrieved above,
-         * and it uses it to find the parameterClass corresponding to the serviceType parameter.
-         */
-        return (serviceType) -> {
-            try {
-                /*
-                 * Access the Provider.knownEngines map and extract the EngineDescription
-                 * corresponding to the serviceType. Note that the map holds EngineDescription(s) of
-                 * only those service types that are shipped in the JDK. From the EngineDescription
-                 * object extract the value of the constructorParameterClassName field then, if the
-                 * class name is not null, get the corresponding Class<?> object and return it.
-                 */
-                /* EngineDescription */
-                Object engineDescription = knownEngines.get(serviceType);
-                /*
-                 * This isn't an engine known to the Provider (which actually means that it isn't
-                 * one that's shipped in the JDK), so we don't have the predetermined knowledge of
-                 * the constructor param class.
-                 */
-                if (engineDescription == null) {
-                    return null;
-                }
-                return (Class<?>) consParamClassField.get(engineDescription);
-            } catch (IllegalAccessException e) {
-                VMError.shouldNotReachHere(e);
+    private static List<GuestService> servicesOf(GuestAccess guest, JavaConstant provider) {
+        ResolvedJavaType providerType = guest.lookupType(Provider.class);
+        String providerName = guest.asHostString(guest.invoke(guest.lookupMethod(providerType, "getName"), provider));
+        JavaConstant services = guest.invoke(guest.lookupMethod(providerType, "getServices"), provider);
+        ResolvedJavaType serviceType = guest.lookupType(Service.class);
+        var getType = guest.lookupMethod(serviceType, "getType");
+        var getAlgorithm = guest.lookupMethod(serviceType, "getAlgorithm");
+        var getClassName = guest.lookupMethod(serviceType, "getClassName");
+        var getAttribute = guest.lookupMethod(serviceType, "getAttribute", String.class);
+        List<GuestService> result = new ArrayList<>();
+        GuestCollectionHelper.forEachCollectionElement(services, service -> {
+            String type = guest.asHostString(guest.invoke(getType, service));
+            String algorithm = guest.asHostString(guest.invoke(getAlgorithm, service));
+            String className = guest.asHostString(guest.invoke(getClassName, service));
+            // Ignore incomplete descriptors as in Provider.Service.isValid() (GR-40544).
+            if (type != null && algorithm != null && className != null) {
+                String keyClasses = supportsKeyClasses(type) ? guest.asHostString(guest.invoke(getAttribute, service, guest.asGuestString("SupportedKeyClasses"))) : null;
+                result.add(new GuestService(provider, providerName, type, algorithm, className, keyClasses));
             }
-            return null;
-        };
+        });
+        return result;
     }
 
-    private static Method getSpiClassMethod() {
-        try {
-            Method method = Security.class.getDeclaredMethod("getSpiClass", String.class);
-            method.setAccessible(true);
-            return method;
-        } catch (NoSuchMethodException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    /** Only engines known to this JDK have a predetermined constructor parameter type. */
+    private static Map<String, ResolvedJavaType> constructorParameterClasses(GuestAccess guest) {
+        ResolvedJavaType provider = guest.lookupType(Provider.class);
+        provider.initialize();
+        JavaConstant engines = JVMCIReflectionUtil.readStaticField(provider, "knownEngines");
+        ResolvedJavaType description = guest.lookupType("java.security.Provider$EngineDescription");
+        Map<String, ResolvedJavaType> parameters = new HashMap<>();
+        GuestCollectionHelper.forEachMapEntry(engines, (name, engine) -> {
+            JavaConstant parameter = JVMCIReflectionUtil.readInstanceField(engine, description, "constructorParameterClass");
+            if (!parameter.isNull()) {
+                parameters.put(guest.asHostString(name), guest.getProviders().getConstantReflection().asJavaType(parameter));
+            }
+        });
+        return parameters;
     }
 
-    /**
-     * Given a service class, e.g., MessageDigest, returns the corresponding SPI class, e.g.,
-     * MessageDigestSpi. Only available for SPIs in the java.security package, but not any of its
-     * sub-packages.
-     */
-    private static void registerSpiClass(Method getSpiClassMethod, String serviceType) {
-        try {
-            Class<?> spiClass = (Class<?>) getSpiClassMethod.invoke(null, serviceType);
-            /* The constructor doesn't need to be registered, objects are not allocated. */
-            RuntimeReflection.register(spiClass);
-        } catch (IllegalAccessException | InvocationTargetException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    private static void registerSpiClass(ResolvedJavaMethod getSpiClassMethod, String serviceType) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant spiClass = guest.invokeStatic(getSpiClassMethod, guest.asGuestString(serviceType));
+        // The constructor is not needed for the SPI type check.
+        JVMCIRuntimeReflection.register(guest.getProviders().getConstantReflection().asJavaType(spiClass));
     }
 
-    private void installGuestProviderConfiguration(GuestAccess guest, Properties securityProperties) {
-        String[] keys = securityProperties.stringPropertyNames().toArray(String[]::new);
-        String[] values = Arrays.stream(keys).map(securityProperties::getProperty).toArray(String[]::new);
+    private void installGuestProviderConfiguration(GuestAccess guest, JavaConstant properties) {
         ResolvedJavaType config = guest.lookupType(RuntimeSecurityProviderConfiguration.class);
-        ResolvedJavaMethod create = guest.lookupMethod(config, "create", String[].class, String[].class);
-        JavaConstant configuration = guest.invokeStatic(create, guest.asGuestStringArray(keys), guest.asGuestStringArray(values));
+        var configConstructor = JVMCIReflectionUtil.getDeclaredConstructor(config, guest.lookupType(Properties.class));
+        JavaConstant configuration = guest.invoke(configConstructor, null, properties);
         GuestImageSingletonSupport.add(config, configuration);
 
         // The runtime queries this layer's requested providers and verification outcomes. Keep
         // the builder's service discovery and layer validation state in the builder.
         String[] requested = Options.AdditionalSecurityProviders.getValue().values().toArray(String[]::new);
         JavaConstant providers = guest.invokeStatic(guest.lookupMethod(guest.lookupType(List.class), "of", Object[].class), guest.asGuestStringArray(requested));
-        JavaConstant properties = guest.invoke(guest.lookupMethod(config, "getSavedInitialSecurityProperties"), configuration);
         var type = guest.lookupType(LayeredSecurityProvidersSupport.class);
         var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), type, List.class, Properties.class);
         guestProviderRegistrations = guest.invoke(constructor, null, providers, properties);
         GuestImageSingletonSupport.add(type, guestProviderRegistrations);
     }
 
-    private void recordGuestProviderVerification(String name, Object verificationResult) {
-        GuestAccess guest = GuestAccess.get();
-        JavaConstant result;
-        if (verificationResult == Boolean.TRUE) {
-            result = JVMCIReflectionUtil.readStaticField(guest.lookupType(Boolean.class), "TRUE");
-        } else {
-            // Preserve the rejection without retaining the builder's exception or its provider.
-            VMError.guarantee(verificationResult instanceof Exception, "Unexpected verification result for %s", name);
-            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), guest.lookupType(SecurityException.class), String.class);
-            result = guest.invoke(constructor, null, guest.asGuestString(verificationResult.toString()));
+    private void registerProvider(DuringAnalysisAccess access, JavaConstant provider) {
+        if (!usedProviders.add(provider)) {
+            return;
         }
-        var add = guest.lookupMethod(guest.lookupType(LayeredSecurityProvidersSupport.class), "addVerifiedSecurityProvider", String.class, Object.class);
-        guest.invoke(add, guestProviderRegistrations, guest.asGuestString(name), result);
-    }
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType providerType = guest.lookupType(Provider.class);
+        ResolvedJavaType implementation = guest.getProviders().getMetaAccess().lookupJavaType(provider);
+        registerForReflection(implementation);
+        // Initialize the lazy entries and run the guest JDK's own provider verification. The
+        // verification cache keys refer to provider identities, not provider names or classes.
+        guest.invoke(guest.lookupMethod(providerType, "entrySet"), provider);
+        var verify = guest.lookupMethod(guest.lookupType("javax.crypto.JceSecurity"), "getVerificationResult", Provider.class);
+        JavaConstant result = guest.invokeStatic(verify, provider);
+        if (providerCache != null) {
+            providerCache.registerUsed(provider);
+            return;
+        }
 
-    private void registerProvider(DuringAnalysisAccess access, Provider provider, JavaConstant explicitInstance) {
-        if (usedProviders.add(provider)) {
-            registerForReflection(provider.getClass());
-            /* Trigger initialization of lazy field java.security.Provider.entrySet. */
-            provider.entrySet();
-            try {
-                Method getVerificationResult = ReflectionUtil.lookupMethod(jceSecurityClass, "getVerificationResult", Provider.class);
-                /*
-                 * Trigger initialization of JceSecurity.verificationResults used by
-                 * JceSecurity.canUseProvider() at runtime to check whether a provider is properly
-                 * signed and can be used by JCE. It does that via jar verification which we cannot
-                 * support. See also Target_javax_crypto_JceSecurity.
-                 */
-                Object result = getVerificationResult.invoke(null, provider);
-                if (providerCache != null) {
-                    providerCache.registerUsed(provider, explicitInstance);
-                } else {
-                    /*
-                     * Note that after verification, we move the result to a separate structure
-                     * since we don't want to keep the provider object in the image heap.
-                     *
-                     * The verification result can be either null, in case of success, or an
-                     * Exception, in case of failure. Null is interpreted as Boolean.TRUE at
-                     * runtime, signifying successful verification.
-                     */
-                    String providerName = provider.getName();
-                    LayeredSecurityProvidersSupport support = LayeredSecurityProvidersSupport.currentLayer();
-                    Object verificationResult = result instanceof Exception ? result : Boolean.TRUE;
-                    support.addVerifiedSecurityProvider(providerName, verificationResult);
-                    if (guestProviderRegistrations != null) {
-                        recordGuestProviderVerification(providerName, verificationResult);
-                    }
-
-                    /*
-                     * If this provider is not yet loaded via the service loading mechanism, we need
-                     * to manually prepare reflection metadata now, so that service loading works at
-                     * runtime (see sun.security.jca.ProviderConfig.doLoadProvider).
-                     */
-                    String providerFQName = provider.getClass().getName();
-                    if (support.isSecurityProviderNotLoaded(providerFQName)) {
-                        Set<String> registeredProviders = new HashSet<>(); // noEconomicSet(unimplemented)
-                        ServiceLoaderFeature.registerProviderForRuntimeReflectionAccess(access, providerFQName, registeredProviders);
-                        ServiceLoaderFeature.registerProviderForRuntimeResourceAccess(access.getApplicationClassLoader().getUnnamedModule(), Provider.class.getName(), registeredProviders);
-                    }
-                }
-            } catch (ReflectiveOperationException ex) {
-                throw VMError.shouldNotReachHere(ex);
+        String name = guest.asHostString(guest.invoke(guest.lookupMethod(providerType, "getName"), provider));
+        LayeredSecurityProvidersSupport support = LayeredSecurityProvidersSupport.currentLayer();
+        Object verificationResult = Boolean.TRUE;
+        if (!result.isNull()) {
+            VMError.guarantee(guest.lookupType(Exception.class).isInstance(result), "Unexpected verification result for %s", name);
+            if (guest.isFullyIsolated()) {
+                JavaConstant message = guest.invoke(guest.lookupMethod(guest.lookupType(Throwable.class), "toString"), result);
+                verificationResult = new SecurityException(guest.asHostString(message));
+            } else {
+                verificationResult = guest.asHostObject(Exception.class, result);
             }
         }
+        support.addVerifiedSecurityProvider(name, verificationResult);
+        if (guestProviderRegistrations != null) {
+            // A null verification result denotes success. Preserve any failure in the guest.
+            JavaConstant outcome = result.isNull() ? JVMCIReflectionUtil.readStaticField(guest.lookupType(Boolean.class), "TRUE") : result;
+            var add = guest.lookupMethod(guest.lookupType(LayeredSecurityProvidersSupport.class), "addVerifiedSecurityProvider", String.class, Object.class);
+            guest.invoke(add, guestProviderRegistrations, guest.asGuestString(name), outcome);
+        }
+
+        // Providers missed by automatic discovery still need reflection and a service descriptor.
+        String providerFQName = implementation.toClassName();
+        if (support.isSecurityProviderNotLoaded(providerFQName)) {
+            Set<String> registeredProviders = new HashSet<>(); // noEconomicSet(unimplemented)
+            ServiceLoaderFeature.registerProviderForRuntimeReflectionAccess(access, providerFQName, registeredProviders);
+            ServiceLoaderFeature.registerProviderForRuntimeResourceAccess(access.getApplicationClassLoader().getUnnamedModule(), Provider.class.getName(), registeredProviders);
+        }
     }
 
-    private void registerService(DuringAnalysisAccess a, Service service, JavaConstant explicitInstance) {
-        TypeResult<Class<?>> serviceClassResult = loader.findClass(service.getClassName());
+    private void registerService(DuringAnalysisAccess a, GuestService service) {
+        TypeResult<ResolvedJavaType> serviceClassResult = loader.guestTypes.findType(service.className());
         if (serviceClassResult.isPresent()) {
             try (TracingAutoCloseable _ = trace(service)) {
                 registerForReflection(serviceClassResult.get());
 
-                Class<?> ctrParamClass = ctrParamClassAccessor.apply(service.getType());
+                ResolvedJavaType ctrParamClass = constructorParameterClasses.get(service.type());
                 if (ctrParamClass != null) {
                     registerForReflection(ctrParamClass);
-                    trace("Registered service constructor parameter class: %s", ctrParamClass.getName());
+                    trace("Registered service constructor parameter class: %s", ctrParamClass.toClassName());
                 }
 
-                if (isSignature(service) || isCipher(service) || isKeyAgreement(service)) {
+                if (supportsKeyClasses(service.type())) {
                     for (String keyClassName : getSupportedKeyClasses(service)) {
-                        loader.findClass(keyClassName).ifPresent(SecurityServicesFeature::registerForReflection);
+                        loader.guestTypes.findType(keyClassName).ifPresent(SecurityServicesFeature::registerForReflection);
                     }
                 }
-                if (isKeyStore(service) && service.getAlgorithm().equals(JKS)) {
+                if (service.type().equals(KEY_STORE) && service.algorithm().equals(JKS)) {
                     registerJks(loader);
                 }
-                if (isCertificateFactory(service) && service.getAlgorithm().equals(X509)) {
+                if (service.type().equals(CERTIFICATE_FACTORY) && service.algorithm().equals(X509)) {
                     registerX509Extensions(a);
                 }
-                registerProvider(a, service.getProvider(), explicitInstance);
+                registerProvider(a, service.provider());
             }
         } else {
             trace("Cannot register service %s. Reason: %s.", asString(service), serviceClassResult.getException());
@@ -870,9 +808,9 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
      * and dynamically allocated by sun.security.provider.KeyStoreDelegator.engineLoad().
      */
     private static void registerJks(ImageClassLoader loader) {
-        Class<?> javaKeyStoreJks = loader.findClassOrFail("sun.security.provider.JavaKeyStore$JKS");
+        ResolvedJavaType javaKeyStoreJks = loader.guestTypes.findType("sun.security.provider.JavaKeyStore$JKS").getOrFail();
         registerForReflection(javaKeyStoreJks);
-        trace("Registered KeyStore.JKS implementation class: %s", javaKeyStoreJks.getName());
+        trace("Registered KeyStore.JKS implementation class: %s", javaKeyStoreJks.toClassName());
     }
 
     /**
@@ -885,17 +823,17 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
          * extension names through reflection, i.e., the keys in the map, and use the
          * OIDMap.getClass(name) API to get the extension classes.
          */
-        Map<String, Object> map = ReflectionUtil.readStaticField(OIDMap.class, "nameMap");
-        for (String name : map.keySet()) {
-            try {
-                Class<?> extensionClass = OIDMap.getClass(name);
-                assert sun.security.x509.Extension.class.isAssignableFrom(extensionClass);
-                registerForReflection(extensionClass);
-                trace("Registered X.509 extension class: %s", extensionClass.getName());
-            } catch (CertificateException e) {
-                throw VMError.shouldNotReachHere(e);
-            }
-        }
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType oidMap = guest.lookupType(OIDMap.class);
+        oidMap.initialize();
+        ResolvedJavaMethod getClass = guest.lookupMethod(oidMap, "getClass", String.class);
+        GuestCollectionHelper.forEachMapEntry(JVMCIReflectionUtil.readStaticField(oidMap, "nameMap"), (name, _) -> {
+            JavaConstant mirror = guest.invokeStatic(getClass, name);
+            ResolvedJavaType extensionClass = guest.getProviders().getConstantReflection().asJavaType(mirror);
+            assert guest.lookupType(sun.security.x509.Extension.class).isAssignableFrom(extensionClass);
+            registerForReflection(extensionClass);
+            trace("Registered X.509 extension class: %s", extensionClass.toClassName());
+        });
         access.rescanRoot(oidMapField, scanReason);
     }
 
@@ -913,34 +851,18 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         SecurityServicesPrinter.endTracing();
     }
 
-    private static void registerForReflection(Class<?> clazz) {
-        RuntimeReflection.register(clazz);
-        RuntimeReflection.register(clazz.getConstructors());
+    private static void registerForReflection(ResolvedJavaType type) {
+        JVMCIRuntimeReflection.register(type);
+        JVMCIRuntimeReflection.register(GuestClassQueries.constructors(type, false));
     }
 
-    private static boolean isSignature(Service s) {
-        return s.getType().equals(SIGNATURE_SERVICE);
+    private static boolean supportsKeyClasses(String type) {
+        return type.equals(SIGNATURE_SERVICE) || type.equals(CIPHER_SERVICE) || type.equals(KEY_AGREEMENT_SERVICE);
     }
 
-    private static boolean isCipher(Service s) {
-        return s.getType().equals(CIPHER_SERVICE);
-    }
-
-    private static boolean isKeyAgreement(Service s) {
-        return s.getType().equals(KEY_AGREEMENT_SERVICE);
-    }
-
-    private static boolean isKeyStore(Service s) {
-        return s.getType().equals(KEY_STORE);
-    }
-
-    private static boolean isCertificateFactory(Service s) {
-        return s.getType().equals(CERTIFICATE_FACTORY);
-    }
-
-    private static String[] getSupportedKeyClasses(Service s) {
-        assert isSignature(s) || isCipher(s) || isKeyAgreement(s);
-        String supportedKeyClasses = s.getAttribute("SupportedKeyClasses");
+    private static String[] getSupportedKeyClasses(GuestService service) {
+        assert supportsKeyClasses(service.type());
+        String supportedKeyClasses = service.supportedKeyClasses();
         if (supportedKeyClasses != null) {
             return supportedKeyClasses.split("\\|");
         }
@@ -957,7 +879,7 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         public abstract void close();
     }
 
-    private static TracingAutoCloseable trace(Service service) {
+    private static TracingAutoCloseable trace(GuestService service) {
         return new TracingAutoCloseable() {
             {
                 SecurityServicesPrinter.trace((indent) -> String.format("%s%s%n", indent, asString(service)));
@@ -995,13 +917,13 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         };
     }
 
-    private static String asString(Service s) {
+    private static String asString(GuestService s) {
         String str = "";
-        str += "Type: " + s.getType() + ", ";
-        str += "Provider: " + s.getProvider().getName() + ", ";
-        str += "Algorithm: " + s.getAlgorithm() + ", ";
-        str += "Class: " + s.getClassName();
-        if (isSignature(s) || isCipher(s) || isKeyAgreement(s)) {
+        str += "Type: " + s.type() + ", ";
+        str += "Provider: " + s.providerName() + ", ";
+        str += "Algorithm: " + s.algorithm() + ", ";
+        str += "Class: " + s.className();
+        if (supportsKeyClasses(s.type())) {
             str += ", " + "SupportedKeyClasses: " + Arrays.toString(getSupportedKeyClasses(s));
         }
         return str;
