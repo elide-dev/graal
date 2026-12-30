@@ -77,12 +77,17 @@ public class NativeImageClassLoaderSupportTest {
         };
         NativeImageClassLoader loader = new NativeImageClassLoader(List.of(), Configuration.empty(), ClassLoader.getPlatformClassLoader());
         List<ModuleReference> guest = List.of(application);
-        Assert.assertEquals(List.of(root.resolve(metadata).toURL()), Collections.list(loader.getResources(metadata, guest)));
-        Assert.assertEquals(List.of(root.resolve(lock).toURL()), Collections.list(loader.getResources(lock, guest)));
-        Assert.assertFalse(loader.getResources(closed, guest).hasMoreElements());
+        Assert.assertEquals(List.of(root.resolve(metadata).toURL()), Collections.list(loader.findGuestResources(metadata, guest)));
+        Assert.assertEquals(List.of(root.resolve(lock).toURL()), Collections.list(loader.findGuestResources(lock, guest)));
+        Assert.assertFalse(loader.findGuestResources(closed, guest).hasMoreElements());
         // The extra search is local to configuration parsing, even after opening the module reader.
         Assert.assertFalse(loader.getResources(metadata).hasMoreElements());
         Assert.assertNull(loader.getResource(lock));
+        // Configuration discovery must not inherit resources from the builder or its parents.
+        String parentResource = "java/lang/Object.class";
+        Assert.assertTrue(loader.getResources(parentResource).hasMoreElements());
+        Assert.assertFalse(loader.findGuestResources(parentResource, guest).hasMoreElements());
+        Assert.assertFalse(loader.findGuestResources(parentResource, List.of()).hasMoreElements());
     }
 
     @Test
