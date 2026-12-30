@@ -63,14 +63,13 @@ public class ClassLoaderFeature implements InternalFeature {
     private static final String APP_PACKAGE_KEY_NAME = "ClassLoader.Packages#App";
     private static final String PLATFORM_PACKAGE_KEY_NAME = "ClassLoader.Packages#Platform";
     private static final String BOOT_PACKAGE_KEY_NAME = "ClassLoader.Packages#Boot";
-    private static final NativeImageSystemClassLoader nativeImageSystemClassLoader = NativeImageSystemClassLoader.singleton();
 
     /**
      * Field {@link NativeImageSystemClassLoader#defaultSystemClassLoader} contains the original
      * {@code jdk.internal.loader.ClassLoaders.AppClassLoader} of the VM that runs the builder. This
      * is what we want in the image.
      */
-    private static final ClassLoader appClassLoader = nativeImageSystemClassLoader.defaultSystemClassLoader;
+    private static final ClassLoader appClassLoader = NativeImageSystemClassLoader.singleton().defaultSystemClassLoader;
 
     private static final ClassLoader platformClassLoader = ClassLoaders.platformClassLoader();
     private static final ClassLoader bootClassLoader = BootLoaderSupport.getBootLoader();
@@ -84,6 +83,9 @@ public class ClassLoaderFeature implements InternalFeature {
     }
 
     private static boolean replaceWithAppClassLoader(ClassLoader loader) {
+        // A compiled builder has its own wrapper. The bootstrap wrapper is replaced by the
+        // application loader in the image heap and cannot be retained as a hosted constant.
+        NativeImageSystemClassLoader nativeImageSystemClassLoader = NativeImageSystemClassLoader.singleton();
         if (loader == nativeImageSystemClassLoader) {
             return true;
         }
