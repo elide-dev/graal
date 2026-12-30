@@ -42,11 +42,13 @@ public class HostedDynamicHubFeature implements InternalFeature {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
         AnalysisMetaAccess metaAccess = access.getMetaAccess();
         SVMHost hostVM = access.getHostVM();
-        ConstantReflectionProvider reflection = GuestAccess.get().getProviders().getConstantReflection();
+        GuestAccess guest = GuestAccess.get();
+        ConstantReflectionProvider reflection = guest.getProviders().getConstantReflection();
 
-        // Both the class mirror and its replacement hub belong to the guest heap.
+        // Only replace guest class mirrors. HotSpot's asJavaType also accepts ResolvedJavaType
+        // objects, including interpreter metadata that must remain in the image heap.
         access.registerJVMCIObjectReplacer(source -> {
-            if (hostVM.isRelocatedPointer(source)) {
+            if (hostVM.isRelocatedPointer(source) || !guest.elements.java_lang_Class.isInstance(source)) {
                 return source;
             }
             ResolvedJavaType type = reflection.asJavaType(source);

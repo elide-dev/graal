@@ -103,8 +103,9 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
         return OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK;
     }
 
+    // Invocation plugins match the substituted signature, where DynamicHub is java.lang.Class.
     @NodeIntrinsic(ForeignCallNode.class)
-    private static native boolean callOutlinedIterativeInterfaceTypeCheck(@ConstantNodeParameter ForeignCallDescriptor descriptor, int interfaceID, Object checkedHub);
+    private static native boolean callOutlinedIterativeInterfaceTypeCheck(@ConstantNodeParameter ForeignCallDescriptor descriptor, int interfaceID, Class<?> checkedHub);
 
     @Snippet
     protected static SubstrateIntrinsics.Any typeEqualitySnippet(
@@ -306,7 +307,7 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
             return hashedInterfaceTypeCheck(interfaceID, checkedHub) ? trueValue : falseValue;
         }
         if (outlineIterativeTypeCheck) {
-            return callOutlinedIterativeInterfaceTypeCheck(interfaceTypeCheckDescriptor(), interfaceID, checkedHub) ? trueValue : falseValue;
+            return callOutlinedIterativeInterfaceTypeCheck(interfaceTypeCheckDescriptor(), interfaceID, DynamicHub.toClass(checkedHub)) ? trueValue : falseValue;
         } else {
             return OpenTypeWorldTypeCheck.iterativeInterfaceTypeCheck(interfaceID, checkedHub) ? trueValue : falseValue;
         }

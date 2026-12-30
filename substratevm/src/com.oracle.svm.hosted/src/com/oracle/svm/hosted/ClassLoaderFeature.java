@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
@@ -175,8 +176,8 @@ public class ClassLoaderFeature implements InternalFeature {
         var parallelLoaders = new ParallelLoaderTypesTransformer(config.getHostVM(), parallelLoadersType);
         config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(parallelLoadersType, "loaderTypes"), parallelLoaders);
         if (RuntimeClassLoading.isSupported()) {
-            parallelLoaders.reachableTypes.add(loaderType);
-            config.registerSubtypeReachabilityHandler((_, type) -> parallelLoaders.reachableTypes.add(OriginalClassProvider.getOriginalType(type)), loaderType);
+            parallelLoaders.reachableTypes.add(config.asAnalysisType(loaderType));
+            config.registerSubtypeReachabilityHandler((_, type) -> parallelLoaders.reachableTypes.add(config.asAnalysisType(type)), loaderType);
         }
         var packagesField = JVMCIReflectionUtil.getUniqueDeclaredField(loaderType, "packages");
         if (!ImageLayerBuildingSupport.buildingImageLayer()) {
@@ -234,7 +235,7 @@ public class ClassLoaderFeature implements InternalFeature {
     private static final class ParallelLoaderTypesTransformer implements JVMCIFieldValueTransformer {
         private final SVMHost hostVM;
         private final ResolvedJavaType parallelLoadersType;
-        private final Set<ResolvedJavaType> reachableTypes = ConcurrentHashMap.newKeySet();
+        private final Set<AnalysisType> reachableTypes = ConcurrentHashMap.newKeySet();
 
         private ParallelLoaderTypesTransformer(SVMHost hostVM, ResolvedJavaType parallelLoadersType) {
             this.hostVM = hostVM;
@@ -257,8 +258,8 @@ public class ClassLoaderFeature implements InternalFeature {
                 var getInfo = guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassInitializationInfo");
                 var isBuildTimeInitialized = guest.lookupMethod(guest.lookupType(ClassInitializationInfo.class), "isBuildTimeInitialized");
                 var add = guest.lookupMethod(guest.lookupType(Set.class), "add", Object.class);
-                for (ResolvedJavaType type : reachableTypes) {
-                    JavaConstant mirror = guest.getProviders().getConstantReflection().asJavaClass(type);
+                for (AnalysisType type : reachableTypes) {
+                    JavaConstant mirror = guest.getProviders().getConstantReflection().asJavaClass(OriginalClassProvider.getOriginalType(type));
                     if (guest.invokeStatic(isRegistered, mirror).asBoolean() &&
                                     guest.invoke(isBuildTimeInitialized, guest.invoke(getInfo, hostVM.dynamicHubConstant(type))).asBoolean()) {
                         guest.invoke(add, result, mirror);
