@@ -33,7 +33,7 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.graal.nodes.SubstrateCompressionNode;
 import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
 import com.oracle.svm.core.heap.ReferenceAccess;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.guest.staging.core.threadlocal.VMThreadLocalTable;
 import com.oracle.svm.shared.config.ObjectLayout;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
@@ -160,7 +160,7 @@ public class SubstrateShenandoahBarrierSet extends ShenandoahBarrierSet {
      */
     @Override
     protected boolean isInHeap(LocationIdentity location) {
-        return !(location instanceof FastThreadLocal.FastThreadLocalLocationIdentity);
+        return !VMThreadLocalTable.isThreadLocalLocation(location);
     }
 
     /**

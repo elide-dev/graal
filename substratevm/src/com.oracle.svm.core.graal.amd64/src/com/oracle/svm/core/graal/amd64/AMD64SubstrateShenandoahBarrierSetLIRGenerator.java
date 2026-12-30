@@ -188,9 +188,9 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
                             "Unexpected compressed load barrier operand");
         }
         SubstrateForeignCallDescriptor descriptor = switch (strength) {
-            case STRONG -> compressedInput ? ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_NARROW : ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER;
-            case WEAK -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_WEAK;
-            case PHANTOM -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_PHANTOM;
+            case STRONG -> compressedInput ? ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_NARROW : ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER;
+            case WEAK -> ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_WEAK;
+            case PHANTOM -> ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_PHANTOM;
         };
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(descriptor);
         // Both paths define the stub's return register. Give the move out of it to the
@@ -218,7 +218,7 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         // A value-passed pre-value is already uncompressed, so it is enqueued as a wide reference.
         boolean useNarrow = narrow && !valuePassed;
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(
-                        useNarrow ? ShenandoahBarrierSupport.PRE_WRITE_BARRIER_NARROW : ShenandoahBarrierSupport.PRE_WRITE_BARRIER_WIDE);
+                        useNarrow ? ShenandoahBarrierSupport.ForeignCalls.PRE_WRITE_BARRIER_NARROW : ShenandoahBarrierSupport.ForeignCalls.PRE_WRITE_BARRIER_WIDE);
         AMD64AddressValue addr = ((AMD64LIRGenerator) tool).asAddressValue(address);
         StubCall stubCall = StubCall.create(linkage);
         AllocatableValue preValue = valuePassed ? expectedObject : Value.ILLEGAL;
@@ -288,7 +288,7 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
      * {@link AMD64SubstrateShenandoahCASHealOp} and {@code svm_gc_load_reference_barrier_heal}.
      */
     private static void emitLocationHeal(LIRGeneratorTool tool, AMD64AddressValue address) {
-        ForeignCallLinkage healLinkage = tool.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_HEAL);
+        ForeignCallLinkage healLinkage = tool.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_HEAL);
         CompressEncoding oopEncoding = ImageSingletons.lookup(CompressEncoding.class);
         int narrowShift = oopEncoding.getShift();
         // The inline path needs a heap-base-relative encoding (always true for SubstrateVM Shenandoah)

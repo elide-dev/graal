@@ -52,7 +52,6 @@ import com.oracle.svm.guest.staging.core.ErrorContext;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
@@ -92,7 +91,6 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.NotifyGCRuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
-import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.Safepoint;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
@@ -103,6 +101,7 @@ import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -110,7 +109,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.nodes.extended.MembarNode;
 import jdk.graal.compiler.replacements.ReplacementsUtil;
 import org.graalvm.word.impl.Word;
@@ -124,10 +122,14 @@ public final class ShenandoahHeap extends Heap {
                     .setMaxOffset(FastThreadLocal.BYTE_OFFSET - ShenandoahConstants.cardTableOffsetRel());
     public static final FastThreadLocalBytes<Word> javaThreadTL = FastThreadLocalFactory.createBytes(ShenandoahConstants::javaThreadSize, "ShenandoahHeap.javaThread");
 
+    /* The builder owns the hosted options used to compute the layout in both VMs. */
+    private final int heapBaseAlignment;
+    private final int imageHeapAlignment;
+    private final int reservedMetaspaceSize;
     private final ShenandoahGC gc = new ShenandoahGC();
     private final ShenandoahImageHeapInfo imageHeapInfo = new ShenandoahImageHeapInfo();
-    private final ShenandoahRuntimeCodeInfoGCSupport runtimeCodeInfoGCSupport = new ShenandoahRuntimeCodeInfoGCSupport();
-    private final NativeGCStackWalker stackWalker = new NativeGCStackWalker();
+    private final ShenandoahRuntimeCodeInfoGCSupport runtimeCodeInfoGCSupport;
+    private final NativeGCStackWalker stackWalker;
     private final NativeGCThreadTransitions threadTransitions = new NativeGCThreadTransitions();
     private final NativeGCVMOperationSupport vmOperationSupport = new NativeGCVMOperationSupport();
     private final ShenandoahVMOperations vmOperations = new ShenandoahVMOperations();
@@ -142,16 +144,21 @@ public final class ShenandoahHeap extends Heap {
     @UnknownObjectField(availability = ReadyForCompilation.class) private byte[] accessedFieldOffsets;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public ShenandoahHeap(ShenandoahPerfData perfData) {
+    public ShenandoahHeap(ShenandoahPerfData perfData, boolean continuations, boolean runtimeCodeInstallation, int heapBaseAlignment, int imageHeapAlignment, int reservedMetaspaceSize) {
+        this.heapBaseAlignment = heapBaseAlignment;
+        this.imageHeapAlignment = imageHeapAlignment;
+        this.reservedMetaspaceSize = reservedMetaspaceSize;
+        this.stackWalker = new NativeGCStackWalker(continuations, runtimeCodeInstallation);
+        this.runtimeCodeInfoGCSupport = new ShenandoahRuntimeCodeInfoGCSupport(runtimeCodeInstallation);
         this.perfData = perfData;
     }
 
-    @Fold
+    @GuestFold
     public static ShenandoahHeap get() {
         return ImageSingletons.lookup(ShenandoahHeap.class);
     }
 
-    @Fold
+    @GuestFold
     public static ShenandoahImageHeapInfo getImageHeapInfo() {
         return ShenandoahHeap.get().imageHeapInfo;
     }
@@ -276,13 +283,13 @@ public final class ShenandoahHeap extends Heap {
         return NoAllocationVerifier.isActive() || SafepointBehavior.ignoresSafepoints();
     }
 
-    @Fold
+    @GuestFold
     @Override
     public GC getGC() {
         return gc;
     }
 
-    @Fold
+    @GuestFold
     @Override
     public RuntimeCodeInfoGCSupport getRuntimeCodeInfoGCSupport() {
         return runtimeCodeInfoGCSupport;
@@ -340,31 +347,25 @@ public final class ShenandoahHeap extends Heap {
 
     @Fold
     static int getReservedMetaspaceSize() {
-        if (!Metaspace.isSupported()) {
-            return 0;
-        }
-
-        int unalignedValue = SubstrateGCOptions.ConcealedOptions.getMaxMetaspaceSize();
-        return NumUtil.roundUp(unalignedValue, ShenandoahOptions.ShenandoahRegionSize.getValue());
+        return get().reservedMetaspaceSize;
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getHeapBaseAlignment() {
-        int buildTimePageSize = SubstrateOptions.getPageSize();
-        return Math.max(buildTimePageSize * ShenandoahConstants.cardSize(), ShenandoahRegionSize.getValue());
+        return heapBaseAlignment;
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getImageHeapAlignment() {
-        return ShenandoahRegionSize.getValue();
+        return imageHeapAlignment;
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getImageHeapOffsetInAddressSpace() {
-        int result = getNullRegionSize() + getReservedMetaspaceSize();
+        int result = heapBaseAlignment + reservedMetaspaceSize;
         assert result % getImageHeapAlignment() == 0 : "start of image heap must be aligned";
         return result;
     }

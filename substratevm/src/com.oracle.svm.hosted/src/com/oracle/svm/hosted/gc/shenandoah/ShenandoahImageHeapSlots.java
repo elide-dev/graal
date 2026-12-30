@@ -27,6 +27,8 @@ package com.oracle.svm.hosted.gc.shenandoah;
 import java.lang.ref.Reference;
 import java.nio.ByteBuffer;
 import java.util.BitSet;
+import java.util.IdentityHashMap;
+import java.util.Map;
 
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahHeap;
@@ -34,11 +36,12 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahImageHeapInfo;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahRegionType;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
+import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.hub.HubType;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.image.NativeImageHeap.ObjectInfo;
+import com.oracle.svm.hosted.meta.HostedClass;
 import com.oracle.svm.hosted.meta.HostedField;
 
 import jdk.vm.ci.meta.JavaKind;
@@ -50,6 +53,16 @@ import jdk.vm.ci.meta.JavaKind;
  */
 public final class ShenandoahImageHeapSlots {
     private ShenandoahImageHeapSlots() {
+    }
+
+    /** Read the same hub fields as the native collector, once per class in the open regions. */
+    private record HubLayout(byte type, int referenceMapCompressedOffset) {
+        static HubLayout read(NativeImageHeap heap, ImageHeapLayoutInfo layout, ByteBuffer image, HostedClass clazz) {
+            var hub = heap.aUniverse.getHeapScanner().getImageHeapConstant(clazz.getHubConstant());
+            int position = Math.toIntExact(heap.getConstantInfo(hub).getOffset() - layout.getStartOffset());
+            DynamicHubOffsets offsets = DynamicHubOffsets.singleton();
+            return new HubLayout(image.get(position + offsets.getHubTypeOffset()), image.getInt(position + offsets.getReferenceMapCompressedOffsetOffset()));
+        }
     }
 
     public static byte[] encode(NativeImageHeap heap, ImageHeapLayoutInfo layout, ByteBuffer image) {
@@ -66,6 +79,7 @@ public final class ShenandoahImageHeapSlots {
                 slots[i] = new BitSet(size / Integer.BYTES);
             }
         }
+        Map<HostedClass, HubLayout> hubs = new IdentityHashMap<>();
         for (ObjectInfo object : heap.getObjects()) {
             long offset = object.getOffset() - open;
             if (offset < 0) {
@@ -74,7 +88,8 @@ public final class ShenandoahImageHeapSlots {
             int region = Math.toIntExact(offset / size);
             int start = (int) (offset % size);
             if (slots[region] != null) {
-                if (object.getSize() > size - start || !record(heap, layout, image, object, slots[region], start)) {
+                HubLayout hub = hubs.computeIfAbsent(object.getClazz(), clazz -> HubLayout.read(heap, layout, image, clazz));
+                if (object.getSize() > size - start || !record(heap, layout, image, object, hub, slots[region], start)) {
                     slots[region] = null;
                 } else {
                     covered[region] += (int) object.getSize();
@@ -92,18 +107,18 @@ public final class ShenandoahImageHeapSlots {
         return result.array();
     }
 
-    private static boolean record(NativeImageHeap heap, ImageHeapLayoutInfo layout, ByteBuffer image, ObjectInfo object, BitSet slots, int start) {
-        DynamicHub hub = object.getClazz().getHub();
-        switch (hub.getHubType()) {
+    private static boolean record(NativeImageHeap heap, ImageHeapLayoutInfo layout, ByteBuffer image, ObjectInfo object, HubLayout hub, BitSet slots, int start) {
+        switch (hub.type()) {
             case HubType.INSTANCE:
             case HubType.REFERENCE_INSTANCE:
                 // InstanceKlass iterates the hub's map even for hybrid instances.
                 // Image references also visit referent and discovered on both root walks.
-                if (hub.getHubType() == HubType.REFERENCE_INSTANCE && !recordReferenceFields(object, slots, start)) {
+                if (hub.type() == HubType.REFERENCE_INSTANCE && !recordReferenceFields(heap, object, slots, start)) {
                     return false;
                 }
                 // Read the emitted instance map. This includes monitor slots and respects excluded fields.
-                long map = (long) hub.getReferenceMapCompressedOffset() << InstanceReferenceMapDecoder.REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
+                assert hub.referenceMapCompressedOffset() >= 0;
+                long map = (long) hub.referenceMapCompressedOffset() << InstanceReferenceMapDecoder.REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
                 int position = Math.toIntExact(map - layout.getStartOffset());
                 int entries = image.getInt(position);
                 if (entries < 0) {
@@ -131,10 +146,11 @@ public final class ShenandoahImageHeapSlots {
         }
     }
 
-    private static boolean recordReferenceFields(ObjectInfo object, BitSet slots, int start) {
+    private static boolean recordReferenceFields(NativeImageHeap heap, ObjectInfo object, BitSet slots, int start) {
         int fields = 0;
+        var reference = heap.hMetaAccess.lookupJavaType(Reference.class);
         for (HostedField field : object.getClazz().getInstanceFields(true)) {
-            if (field.getDeclaringClass().getJavaClass() == Reference.class && (field.getName().equals("referent") || field.getName().equals("discovered"))) {
+            if (field.getDeclaringClass().equals(reference) && (field.getName().equals("referent") || field.getName().equals("discovered"))) {
                 if (!field.hasLocation() || !recordRange(slots, start, object.getSize(), field.getLocation(), 1)) {
                     return false;
                 }

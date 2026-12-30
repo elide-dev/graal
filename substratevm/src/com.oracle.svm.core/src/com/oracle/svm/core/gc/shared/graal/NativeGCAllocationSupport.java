@@ -29,6 +29,7 @@ import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideE
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.VERY_SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
+import com.oracle.svm.core.jfr.HasJfrSupport;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
@@ -50,7 +51,7 @@ import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
 import com.oracle.svm.shared.Uninterruptible;
 
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.meta.GuestFold;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 
 /**
@@ -62,48 +63,50 @@ import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
  * last allocated object, which reduces code size.
  */
 public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
-    private static final SubstrateForeignCallDescriptor SLOW_NEW_INSTANCE = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewInstance", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor SLOW_NEW_ARRAY = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewArray", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor SLOW_NEW_STORED_CONTINUATION = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewStoredContinuation", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor SLOW_NEW_POD_INSTANCE = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewPodInstance", NO_SIDE_EFFECT);
-    private static final SubstrateForeignCallDescriptor[] UNCONDITIONAL_FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{SLOW_NEW_INSTANCE, SLOW_NEW_ARRAY};
+    /* The guest initializes the POD thread local without loading the compiler's descriptors. */
+    private static final class ForeignCalls {
+        static final SubstrateForeignCallDescriptor SLOW_NEW_INSTANCE = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewInstance", NO_SIDE_EFFECT);
+        static final SubstrateForeignCallDescriptor SLOW_NEW_ARRAY = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewArray", NO_SIDE_EFFECT);
+        static final SubstrateForeignCallDescriptor SLOW_NEW_STORED_CONTINUATION = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewStoredContinuation", NO_SIDE_EFFECT);
+        static final SubstrateForeignCallDescriptor SLOW_NEW_POD_INSTANCE = SnippetRuntime.findForeignCall(NativeGCAllocationSupport.class, "slowPathNewPodInstance", NO_SIDE_EFFECT);
+    }
 
     /* The following thread locals may only be accessed in uninterruptible code. */
     public static final FastThreadLocalObject<Object> podReferenceMapTL = FastThreadLocalFactory.createObject(Object.class, "podReferenceMap");
 
-    @Fold
+    @GuestFold
     public static NativeGCAllocationSupport singleton() {
         return ImageSingletons.lookup(NativeGCAllocationSupport.class);
     }
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
-        foreignCalls.register(UNCONDITIONAL_FOREIGN_CALLS);
+        foreignCalls.register(ForeignCalls.SLOW_NEW_INSTANCE, ForeignCalls.SLOW_NEW_ARRAY);
         if (ContinuationSupport.isSupported()) {
-            foreignCalls.register(SLOW_NEW_STORED_CONTINUATION);
+            foreignCalls.register(ForeignCalls.SLOW_NEW_STORED_CONTINUATION);
         }
         if (PodBuildTimeSupport.hasRuntimeSupport()) {
-            foreignCalls.register(SLOW_NEW_POD_INSTANCE);
+            foreignCalls.register(ForeignCalls.SLOW_NEW_POD_INSTANCE);
         }
     }
 
     @Override
     public ForeignCallDescriptor getNewInstanceStub() {
-        return SLOW_NEW_INSTANCE;
+        return ForeignCalls.SLOW_NEW_INSTANCE;
     }
 
     @Override
     public ForeignCallDescriptor getNewArrayStub() {
-        return SLOW_NEW_ARRAY;
+        return ForeignCalls.SLOW_NEW_ARRAY;
     }
 
     @Override
     public ForeignCallDescriptor getNewStoredContinuationStub() {
-        return SLOW_NEW_STORED_CONTINUATION;
+        return ForeignCalls.SLOW_NEW_STORED_CONTINUATION;
     }
 
     @Override
     public ForeignCallDescriptor getNewPodInstanceStub() {
-        return SLOW_NEW_POD_INSTANCE;
+        return ForeignCalls.SLOW_NEW_POD_INSTANCE;
     }
 
     @Override
@@ -122,7 +125,9 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
 
             Object result = NativeGCAllocationSupport.singleton().allocateInstance0(hub);
             checkForOOME(result);
-            JfrAllocationEvents.emitSample(hub);
+            if (HasJfrSupport.get()) {
+                JfrAllocationEvents.emitSample(hub);
+            }
             return result;
         } finally {
             StackOverflowCheck.singleton().protectYellowZone();
@@ -140,7 +145,9 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
 
             Object result = NativeGCAllocationSupport.singleton().allocateArray0(length, hub);
             checkForOOME(result);
-            JfrAllocationEvents.emitSample(hub);
+            if (HasJfrSupport.get()) {
+                JfrAllocationEvents.emitSample(hub);
+            }
             return result;
         } finally {
             StackOverflowCheck.singleton().protectYellowZone();
@@ -158,7 +165,9 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
 
             Object result = NativeGCAllocationSupport.singleton().allocateStoredContinuation0(length, hub);
             checkForOOME(result);
-            JfrAllocationEvents.emitSample(hub);
+            if (HasJfrSupport.get()) {
+                JfrAllocationEvents.emitSample(hub);
+            }
             return result;
         } finally {
             StackOverflowCheck.singleton().protectYellowZone();
@@ -179,7 +188,9 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
             Object result = NativeGCAllocationSupport.singleton().allocatePod0(length, hub);
             podReferenceMapTL.set(null);
             checkForOOME(result);
-            JfrAllocationEvents.emitSample(hub);
+            if (HasJfrSupport.get()) {
+                JfrAllocationEvents.emitSample(hub);
+            }
             return result;
         } finally {
             StackOverflowCheck.singleton().protectYellowZone();

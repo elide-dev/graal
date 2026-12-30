@@ -48,19 +48,25 @@ import com.oracle.svm.shared.config.ObjectLayout;
  * current mutator, which may still be absent during isolate creation.
  */
 public final class ShenandoahBitcodeBarrierSupport {
-    public static final SubstrateForeignCallDescriptor STRONG = descriptor("strong");
-    public static final SubstrateForeignCallDescriptor WEAK = descriptor("weak");
-    public static final SubstrateForeignCallDescriptor PHANTOM = descriptor("phantom");
-    public static final SubstrateForeignCallDescriptor HEAL = descriptor("heal");
-    public static final SubstrateForeignCallDescriptor PRE_VALUE = descriptor("preValue");
-    public static final SubstrateForeignCallDescriptor PRE_NARROW = descriptor("preNarrow");
-    public static final SubstrateForeignCallDescriptor PRE_WIDE = descriptor("preWide");
-    public static final SubstrateForeignCallDescriptor CARD = descriptor("card");
+    /** The compiler owns these descriptors. Initializing a barrier target needs no compiler state. */
+    public static final class ForeignCalls {
+        public static final SubstrateForeignCallDescriptor STRONG = descriptor("strong");
+        public static final SubstrateForeignCallDescriptor WEAK = descriptor("weak");
+        public static final SubstrateForeignCallDescriptor PHANTOM = descriptor("phantom");
+        public static final SubstrateForeignCallDescriptor HEAL = descriptor("heal");
+        public static final SubstrateForeignCallDescriptor PRE_VALUE = descriptor("preValue");
+        public static final SubstrateForeignCallDescriptor PRE_NARROW = descriptor("preNarrow");
+        public static final SubstrateForeignCallDescriptor PRE_WIDE = descriptor("preWide");
+        public static final SubstrateForeignCallDescriptor CARD = descriptor("card");
 
-    public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = {STRONG, WEAK, PHANTOM, HEAL, PRE_VALUE, PRE_NARROW, PRE_WIDE, CARD};
+        public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = {STRONG, WEAK, PHANTOM, HEAL, PRE_VALUE, PRE_NARROW, PRE_WIDE, CARD};
 
-    private static SubstrateForeignCallDescriptor descriptor(String name) {
-        return SnippetRuntime.findForeignCall(ShenandoahBitcodeBarrierSupport.class, name, HAS_SIDE_EFFECT);
+        private static SubstrateForeignCallDescriptor descriptor(String name) {
+            return SnippetRuntime.findForeignCall(ShenandoahBitcodeBarrierSupport.class, name, HAS_SIDE_EFFECT);
+        }
+
+        private ForeignCalls() {
+        }
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

@@ -24,6 +24,11 @@
  */
 package com.oracle.svm.hosted.gc.shenandoah;
 
+import com.oracle.svm.core.thread.ContinuationSupport;
+import com.oracle.svm.core.code.RuntimeCodeInstallation;
+import jdk.vm.ci.meta.JavaConstant;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -131,21 +136,26 @@ public class ShenandoahFeature implements InternalFeature {
         ShenandoahCommittedMemoryProvider memoryProvider = new ShenandoahCommittedMemoryProvider();
         ImageSingletons.add(CommittedMemoryProvider.class, memoryProvider);
         ImageSingletons.add(ShenandoahCommittedMemoryProvider.class, memoryProvider);
+        GuestImageSingletonSupport.installRuntimeInstance(ShenandoahCommittedMemoryProvider.class, CommittedMemoryProvider.class, ShenandoahCommittedMemoryProvider.class);
 
         if (RuntimeClassLoading.isSupported() && ImageLayerBuildingSupport.firstImageBuild()) {
             ImageSingletons.add(Metaspace.class, new ShenandoahMetaspace());
+            GuestImageSingletonSupport.installRuntimeInstance(ShenandoahMetaspace.class, Metaspace.class);
         }
 
         ImageSingletons.add(GCRelatedMXBeans.class, new ShenandoahRelatedMXBeans());
+        GuestImageSingletonSupport.installRuntimeInstance(ShenandoahRelatedMXBeans.class, GCRelatedMXBeans.class);
     }
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        int reservedMetaspaceSize = RuntimeClassLoading.isSupported()
+                        ? NumUtil.roundUp(SubstrateGCOptions.ConcealedOptions.getMaxMetaspaceSize(), ShenandoahOptions.ShenandoahRegionSize.getValue())
+                        : 0;
         if (RuntimeClassLoading.isSupported() && ImageLayerBuildingSupport.firstImageBuild()) {
             /* CompressEncoding is installed after feature registration, before setup. */
             /* The aligned metaspace reservation must leave room for image-heap hubs. */
-            int metaspaceSize = NumUtil.roundUp(SubstrateGCOptions.ConcealedOptions.getMaxMetaspaceSize(), ShenandoahOptions.ShenandoahRegionSize.getValue());
-            if (!new ShenandoahObjectHeader().isInHubAddressSpace(ShenandoahHeap.getNullRegionSize() + metaspaceSize)) {
+            if (!new ShenandoahObjectHeader().isInHubAddressSpace(ShenandoahHeap.getNullRegionSize() + reservedMetaspaceSize)) {
                 throw UserError.invalidOptionValue(SubstrateGCOptions.ConcealedOptions.MaxMetaspaceSize, SubstrateGCOptions.ConcealedOptions.MaxMetaspaceSize.getValue(),
                                 "The metaspace reservation leaves no address space for image-heap hubs with the selected Shenandoah object layout");
             }
@@ -156,10 +166,31 @@ public class ShenandoahFeature implements InternalFeature {
             perfData = new ShenandoahPerfData();
         }
 
-        ShenandoahHeap heap = new ShenandoahHeap(perfData);
+        // The builder selects these entry points from feature registrations, including when
+        // the runtime heap and its C entry point literals are created in the guest.
+        boolean continuations = ContinuationSupport.isSupported();
+        boolean runtimeCodeInstallation = RuntimeCodeInstallation.isEnabled();
+        int heapBaseAlignment = ShenandoahHeap.getNullRegionSize();
+        int imageHeapAlignment = ShenandoahOptions.ShenandoahRegionSize.getValue();
+        ShenandoahHeap heap = new ShenandoahHeap(perfData, continuations, runtimeCodeInstallation, heapBaseAlignment, imageHeapAlignment, reservedMetaspaceSize);
         ImageSingletons.add(Heap.class, heap);
         ImageSingletons.add(ShenandoahHeap.class, heap);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var heapType = guest.lookupType(ShenandoahHeap.class);
+            var perfType = guest.lookupType(ShenandoahPerfData.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(heapType, perfType, guest.elements.primitiveBoolean, guest.elements.primitiveBoolean,
+                            guest.elements.primitiveInt, guest.elements.primitiveInt, guest.elements.primitiveInt);
+            JavaConstant guestPerfData = perfData == null ? JavaConstant.NULL_POINTER : JVMCIReflectionUtil.newInstance(perfType);
+            JavaConstant guestHeap = guest.invoke(constructor, null, guestPerfData, JavaConstant.forBoolean(continuations), JavaConstant.forBoolean(runtimeCodeInstallation),
+                            JavaConstant.forInt(heapBaseAlignment), JavaConstant.forInt(imageHeapAlignment), JavaConstant.forInt(reservedMetaspaceSize));
+            // Startup, allocation and heap layout must all see the same heap and object header.
+            GuestImageSingletonSupport.add(Heap.class, guestHeap);
+            GuestImageSingletonSupport.add(heapType, guestHeap);
+            GuestImageSingletonSupport.add(ObjectHeader.class, guest.invoke(guest.lookupMethod(heapType, "getObjectHeader"), guestHeap));
+        }
         ImageSingletons.add(PinnedObjectSupport.class, new ShenandoahPinnedObjectSupport());
+        GuestImageSingletonSupport.installRuntimeInstance(ShenandoahPinnedObjectSupport.class, PinnedObjectSupport.class);
 
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             registerDiagnosticThunks();
@@ -168,6 +199,7 @@ public class ShenandoahFeature implements InternalFeature {
         ShenandoahAllocationSupport allocationSupport = new ShenandoahAllocationSupport();
         ImageSingletons.add(GCAllocationSupport.class, allocationSupport);
         ImageSingletons.add(NativeGCAllocationSupport.class, allocationSupport);
+        GuestImageSingletonSupport.installRuntimeInstance(ShenandoahAllocationSupport.class, NativeGCAllocationSupport.class);
     }
 
     private static void registerDiagnosticThunks() {
@@ -187,9 +219,13 @@ public class ShenandoahFeature implements InternalFeature {
         /* Ensure that thread locals whose offsets are only used by native code are discovered. */
         ResolvedJavaType shenandoahHeapType = accessImpl.getMetaAccess().lookupJavaType(ShenandoahHeap.class);
         accessImpl.registerAsRead((AnalysisField) JVMCIReflectionUtil.getUniqueDeclaredField(shenandoahHeapType, "barrierAndAllocationDataTL"),
-                                  "its offset is used by Shenandoah native code");
+                        "its offset is used by Shenandoah native code");
         accessImpl.registerAsRead((AnalysisField) JVMCIReflectionUtil.getUniqueDeclaredField(shenandoahHeapType, "javaThreadTL"),
-                                  "its offset is used by Shenandoah native code");
+                        "its offset is used by Shenandoah native code");
+
+        ResolvedJavaType allocationType = accessImpl.getMetaAccess().lookupJavaType(NativeGCAllocationSupport.class);
+        accessImpl.registerAsRead((AnalysisField) JVMCIReflectionUtil.getUniqueDeclaredField(allocationType, "podReferenceMapTL"),
+                        "its offset is used by Shenandoah native code");
 
         NativeGCAccessedFields.markAsAccessed(accessImpl, ShenandoahAccessedFields.ACCESSED_CLASSES);
 
@@ -243,19 +279,25 @@ public class ShenandoahFeature implements InternalFeature {
         assert hotThreadLocalDataHasSmallOffsets();
 
         BeforeCompilationAccessImpl access = (BeforeCompilationAccessImpl) a;
-        ShenandoahHeap heap = ShenandoahHeap.get();
+        GuestAccess guest = GuestAccess.get();
 
         /* Mark the image heap info as immutable. */
-        ShenandoahImageHeapInfo imageHeapInfo = ShenandoahHeap.getImageHeapInfo();
+        JavaConstant imageHeapInfo = ShenandoahImageHeapLayouter.guestImageHeapInfo();
+        ResolvedJavaType imageHeapInfoType = guest.lookupType(ShenandoahImageHeapInfo.class);
         access.registerAsImmutable(imageHeapInfo);
-        access.registerAsImmutable(imageHeapInfo.getRegionTypes());
-        access.registerAsImmutable(imageHeapInfo.getRegionFreeSpaces());
+        access.registerAsImmutable(JVMCIReflectionUtil.readInstanceField(imageHeapInfo, imageHeapInfoType, "regionTypes"));
+        access.registerAsImmutable(JVMCIReflectionUtil.readInstanceField(imageHeapInfo, imageHeapInfoType, "regionFreeSpaces"));
 
         /* Collect data and offsets that are needed when initializing Shenandoah. */
         byte[] fieldOffsets = NativeGCAccessedFields.writeOffsets(access, ShenandoahObjectHeader.getMarkWordOffset(), ShenandoahHeap.barrierAndAllocationDataTL,
                         ShenandoahHeap.javaThreadTL, ShenandoahAllocationSupport.podReferenceMapTL, ShenandoahAccessedFields.ACCESSED_CLASSES);
-        heap.setAccessedFieldOffsets(fieldOffsets);
-        access.registerAsImmutable(fieldOffsets);
+        ShenandoahHeap.get().setAccessedFieldOffsets(fieldOffsets);
+        JavaConstant guestOffsets = guest.getSnippetReflection().forObject(fieldOffsets);
+        if (guest.isFullyIsolated()) {
+            var setter = guest.lookupMethod(guest.lookupType(ShenandoahHeap.class), "setAccessedFieldOffsets", byte[].class);
+            guest.invoke(setter, GuestImageSingletonSupport.lookup(ShenandoahHeap.class), guestOffsets);
+        }
+        access.registerAsImmutable(guestOffsets);
     }
 
     @Override
@@ -266,12 +308,12 @@ public class ShenandoahFeature implements InternalFeature {
 
     /** Updates the arrays in the image heap info, now that the layouting is done. */
     private static void finalizeImageHeapInfo(NativeImageHeap nativeImageHeap) {
-        ShenandoahImageHeapInfo imageHeapInfo = ShenandoahHeap.getImageHeapInfo();
+        JavaConstant imageHeapInfo = ShenandoahImageHeapLayouter.guestImageHeapInfo();
         ImageHeapScanner heapScanner = nativeImageHeap.aUniverse.getHeapScanner();
         ResolvedJavaType imageHeapInfoType = GuestAccess.get().lookupType(ShenandoahImageHeapInfo.class);
         ObjectScanner.ScanReason reason = new ObjectScanner.OtherReason("Manual rescan triggered from " + ShenandoahImageHeapLayouter.class);
-        heapScanner.rescanField(imageHeapInfo, JVMCIReflectionUtil.getUniqueDeclaredField(imageHeapInfoType, "regionTypes"), reason);
-        heapScanner.rescanField(imageHeapInfo, JVMCIReflectionUtil.getUniqueDeclaredField(imageHeapInfoType, "regionFreeSpaces"), reason);
+        heapScanner.rescanFieldConstant(imageHeapInfo, JVMCIReflectionUtil.getUniqueDeclaredField(imageHeapInfoType, "regionTypes"), reason);
+        heapScanner.rescanFieldConstant(imageHeapInfo, JVMCIReflectionUtil.getUniqueDeclaredField(imageHeapInfoType, "regionFreeSpaces"), reason);
     }
 
     @Override
@@ -281,7 +323,8 @@ public class ShenandoahFeature implements InternalFeature {
     }
 
     private static SubstrateForeignCallDescriptor[] barrierCalls() {
-        return SubstrateOptions.useLLVMCodegen() && SubstrateOptions.useBitcodeBackend() ? ShenandoahBitcodeBarrierSupport.FOREIGN_CALLS : ShenandoahBarrierSupport.FOREIGN_CALLS;
+        return SubstrateOptions.useLLVMCodegen() && SubstrateOptions.useBitcodeBackend() ? ShenandoahBitcodeBarrierSupport.ForeignCalls.FOREIGN_CALLS
+                        : ShenandoahBarrierSupport.ForeignCalls.FOREIGN_CALLS;
     }
 
     @Override
