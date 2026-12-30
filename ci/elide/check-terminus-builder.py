@@ -165,11 +165,19 @@ public class Hello {
     resource = {"glob": "plugin/message.txt"}
     resources = [resource, {"bundle": "plugin.Messages"}, {"bundle": "plugin.Labels", "classNames": ["plugin.Labels"]}]
     if modular:
+        # JPMS providers may use a static factory instead of implementing the service themselves.
+        (inputs / "Factory.java").write_text("""
+package plugin;
+public class Factory {
+    private Factory() {}
+    public static probe.Greeting provider() { return new Provider(); }
+}
+""")
         (inputs / "module-info.java").write_text("""
 module terminus.probe {
     requires jdk.httpserver;
     uses probe.Greeting;
-    provides probe.Greeting with plugin.Excluded, plugin.Provider;
+    provides probe.Greeting with plugin.Excluded, plugin.Factory;
     opens plugin;
 }
 """)
