@@ -108,16 +108,13 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
         VMThreadLocalInfo localInfo = threadLocals.get(threadLocal);
         if (localInfo == null) {
             checkNotSealed();
-            VMThreadLocalInfo newInfo = new VMThreadLocalInfo(threadLocal);
+            VMThreadLocalInfo newInfo = guestLocals == null ? new VMThreadLocalInfo(threadLocal) : guestLocals.forBuilderKey(this, threadLocal);
             localInfo = threadLocals.computeIfAbsent(threadLocal, _ -> {
                 infoToThreadLocals.putIfAbsent(newInfo, threadLocal);
                 return newInfo;
             });
-            if (localInfo == newInfo) {
+            if (localInfo == newInfo && guestLocals == null) {
                 checkName(newInfo.name);
-                if (guestLocals != null) {
-                    guestLocals.addBuilderKey(threadLocal, newInfo);
-                }
             }
         }
         return localInfo;

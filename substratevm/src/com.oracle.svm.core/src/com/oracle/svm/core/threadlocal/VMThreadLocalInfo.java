@@ -89,11 +89,19 @@ public class VMThreadLocalInfo extends VMThreadLocalTable.Entry {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public VMThreadLocalInfo(FastThreadLocal threadLocal) {
+        this(threadLocal, threadLocal.getMaxOffset(), threadLocal.getAllowFloatingReads(),
+                        threadLocal instanceof FastThreadLocalBytes<?> bytes ? bytes.getSizeSupplier() : null,
+                        threadLocal instanceof FastThreadLocalObject<?> object ? object.getValueClass() : null);
+    }
+
+    /** A shared snippet key retains its location identity even when its layout comes from a guest. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public VMThreadLocalInfo(FastThreadLocal threadLocal, int maxOffset, boolean allowFloatingReads, IntSupplier sizeSupplier, Class<?> valueClass) {
         super(threadLocal);
-        maxOffset = threadLocal.getMaxOffset();
-        allowFloatingReads = threadLocal.getAllowFloatingReads();
-        sizeSupplier = threadLocal instanceof FastThreadLocalBytes<?> bytes ? bytes.getSizeSupplier() : null;
-        valueClass = threadLocal instanceof FastThreadLocalObject<?> object ? object.getValueClass() : null;
+        this.maxOffset = maxOffset;
+        this.allowFloatingReads = allowFloatingReads;
+        this.sizeSupplier = sizeSupplier;
+        this.valueClass = valueClass;
         isObject = threadLocalClass == FastThreadLocalObject.class;
         storageKind = getStorageKind(threadLocalClass);
     }
