@@ -54,13 +54,20 @@ public interface SnippetReflectionProvider {
     JavaConstant forObject(Object object);
 
     /**
-     * Tries to create a {@link ValueNode} representing the content of the header of a newly created
-     * object. If there is no such constant, for example because the object header depends on the
-     * value of the heap base, which may be not available at build time, this method returns
-     * {@code null} and the header has to be calculated at runtime from the address of the type
-     * object.
+     * Returns the canonical string in the VM that owns the given non-null constant. Providers
+     * without a backing string can return {@code null} to leave the call in the graph.
      */
-    default ValueNode forTLABObjectHeader(@SuppressWarnings("unused") Object hub, @SuppressWarnings("unused") StructuredGraph graph) {
+    default JavaConstant internString(JavaConstant receiver) {
+        String string = asObject(String.class, receiver);
+        return string == null ? null : forObject(string.intern());
+    }
+
+    /**
+     * Given a class constant in the target VM, returns a node for the object header of a new
+     * instance. Returns {@code null} if the header must be computed at run time, for example
+     * when it depends on the address of the heap base.
+     */
+    default ValueNode forTLABObjectHeader(@SuppressWarnings("unused") JavaConstant hub, @SuppressWarnings("unused") StructuredGraph graph) {
         return null;
     }
 

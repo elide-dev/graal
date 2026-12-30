@@ -1,0 +1,169 @@
+/*
+ * Copyright (c) 2017, 2017, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.guest.staging.core.jni.access;
+
+import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
+import org.graalvm.collections.MapCursor;
+import org.graalvm.collections.UnmodifiableMapCursor;
+import org.graalvm.nativeimage.Platform.HOSTED_ONLY;
+import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.guest.staging.util.ImageHeapMap;
+import com.oracle.svm.shared.util.Utf8.WrappedAsciiCString;
+import com.oracle.svm.shared.util.VMError;
+
+/**
+ * Information on a class that can be looked up and accessed via JNI.
+ */
+public final class JNIAccessibleClass implements PreservableJNIElement {
+    /**
+     * Enables lookups with {@link WrappedAsciiCString}, which avoids many unnecessary character set
+     * conversions and allocations.
+     *
+     * However, such objects are not supposed to be stored or passed out in any way because their C
+     * memory might be freed. <em>Instead, regular {@link String} objects MUST be used for any other
+     * purpose,</em> also because {@link CharSequence} handling is error-prone since there are no
+     * guarantees that {@link Object#equals} and {@link Object#hashCode} are implemented and
+     * compatible between classes.
+     */
+    public static final Equivalence WRAPPED_CSTRING_EQUIVALENCE = new Equivalence() {
+        @Override
+        public boolean equals(Object a, Object b) {
+            return CharSequence.compare((CharSequence) a, (CharSequence) b) == 0;
+        }
+
+        @Override
+        public int hashCode(Object o) {
+            assert o instanceof String || o instanceof WrappedAsciiCString;
+            return o.hashCode();
+        }
+    };
+
+    private final Class<?> classObject;
+    private EconomicMap<JNIAccessibleMethodDescriptor, JNIAccessibleMethod> methods;
+    private EconomicMap<CharSequence, JNIAccessibleField> fields;
+    private boolean preserved;
+
+    @Platforms(HOSTED_ONLY.class)
+    public JNIAccessibleClass(Class<?> clazz, boolean preserved) {
+        assert clazz != null;
+        this.classObject = clazz;
+        this.preserved = preserved;
+    }
+
+    @Platforms(HOSTED_ONLY.class)
+    public JNIAccessibleClass() {
+        /* For negative queries */
+        this.classObject = null;
+    }
+
+    public boolean isNegative() {
+        return classObject == null;
+    }
+
+    public Class<?> getClassObject() {
+        return classObject;
+    }
+
+    public UnmodifiableMapCursor<CharSequence, JNIAccessibleField> getFields() {
+        return (fields != null) ? fields.getEntries() : EconomicMap.emptyCursor();
+    }
+
+    public JNIAccessibleField getField(CharSequence name) {
+        return (fields != null) ? fields.get(name) : null;
+    }
+
+    /** Returns the new entry, or null if the registration updated an existing entry. */
+    @Platforms(HOSTED_ONLY.class)
+    public JNIAccessibleField addOrUpdateField(String name, int modifiers, boolean updatedPreserved, boolean negative) {
+        if (fields == null) {
+            fields = ImageHeapMap.createNonLayeredMap(WRAPPED_CSTRING_EQUIVALENCE);
+        }
+        JNIAccessibleField existing = fields.get(name);
+        if (existing == null) {
+            JNIAccessibleField field = negative ? JNIAccessibleField.negativeFieldQuery(this) : new JNIAccessibleField(this, modifiers, updatedPreserved);
+            fields.put(name, field);
+            return field;
+        }
+        if (!updatedPreserved) {
+            existing.setNotPreserved();
+        }
+        return null;
+    }
+
+    /** Returns the new entry, or null if the registration updated an existing entry. */
+    @Platforms(HOSTED_ONLY.class)
+    public JNIAccessibleMethod addOrUpdateMethod(String name, String signature, int modifiers, boolean updatedPreserved, boolean negative) {
+        if (methods == null) {
+            methods = ImageHeapMap.createNonLayeredMap();
+        }
+        JNIAccessibleMethodDescriptor descriptor = JNIAccessibleMethodDescriptor.ofHosted(name, signature);
+        JNIAccessibleMethod existing = methods.get(descriptor);
+        if (existing == null) {
+            JNIAccessibleMethod method = negative ? JNIAccessibleMethod.negativeMethodQuery(this) : new JNIAccessibleMethod(this, modifiers, descriptor.isConstructor(), updatedPreserved);
+            methods.put(descriptor, method);
+            return method;
+        }
+        if (!updatedPreserved) {
+            existing.setNotPreserved();
+        }
+        return null;
+    }
+
+    public MapCursor<JNIAccessibleMethodDescriptor, JNIAccessibleMethod> getMethods() {
+        return (methods != null) ? methods.getEntries() : EconomicMap.emptyCursor();
+    }
+
+    public JNIAccessibleMethod getMethod(JNIAccessibleMethodDescriptor descriptor) {
+        if (methods == null) {
+            return null;
+        }
+        JNIAccessibleMethod method = methods.get(descriptor);
+        if (method == null) {
+            /*
+             * Negative method queries match any return type and are stored with only parameter
+             * types in their signature.
+             */
+            String signatureWithoutReturnType = descriptor.getSignatureWithoutReturnType();
+            if (signatureWithoutReturnType != null) {
+                /* We only need to perform the lookup on valid signatures */
+                method = methods.get(new JNIAccessibleMethodDescriptor(descriptor.getNameConvertToString(), signatureWithoutReturnType));
+                VMError.guarantee(method == null || method.isNegative(), "Only negative queries should have a signature without return type");
+            }
+        }
+        return method;
+    }
+
+    @Override
+    public boolean isPreserved() {
+        return preserved;
+    }
+
+    @Override
+    public void setNotPreserved() {
+        preserved = false;
+    }
+}

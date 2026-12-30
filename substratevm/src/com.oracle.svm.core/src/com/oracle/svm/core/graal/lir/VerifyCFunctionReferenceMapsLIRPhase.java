@@ -29,11 +29,13 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 
+import org.graalvm.collections.EconomicSet;
+
 import com.oracle.svm.core.graal.snippets.CFunctionSnippets;
 import com.oracle.svm.core.nodes.CFunctionEpilogueMarker;
 import com.oracle.svm.core.nodes.CFunctionPrologueMarker;
-import com.oracle.svm.core.stack.JavaFrameAnchor;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.cfg.BasicBlock;
@@ -44,7 +46,6 @@ import jdk.graal.compiler.lir.gen.LIRGenerationResult;
 import jdk.graal.compiler.lir.phases.FinalCodeAnalysisPhase;
 import jdk.vm.ci.code.ReferenceMap;
 import jdk.vm.ci.code.TargetDescription;
-import org.graalvm.collections.EconomicSet;
 
 /**
  * Verifies that reference maps for C function calls are correct. See {@link CFunctionSnippets} for

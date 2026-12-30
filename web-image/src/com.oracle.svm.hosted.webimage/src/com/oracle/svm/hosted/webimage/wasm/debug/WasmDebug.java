@@ -34,9 +34,9 @@ import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.guest.staging.core.jdk.SystemInOutErrSupport;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.core.jdk.SystemInOutErrSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;

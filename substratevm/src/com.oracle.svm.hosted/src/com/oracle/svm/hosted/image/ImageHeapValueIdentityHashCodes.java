@@ -101,15 +101,16 @@ public final class ImageHeapValueIdentityHashCodes {
         }
         JavaConstant uncompressed = CompressibleConstant.uncompress(constant);
         GuestAccess access = GuestAccess.get();
-        if (access.getSnippetReflection().asObject(Object.class, uncompressed) instanceof String string) {
+        if (access.elements.java_lang_String.isInstance(uncompressed)) {
+            String string = access.asHostString(uncompressed);
             ConstantReflectionProvider constantReflection = access.getProviders().getConstantReflection();
             int valueHash = string.hashCode();
             if (valueHash != 0) {
                 constantReflection.makeIdentityHashCode(uncompressed, IdentityHashCodeSupport.identityHashCodeFromValueHash(valueHash));
             }
             JavaConstant value = constantReflection.readFieldValue(stringValueField(access), uncompressed);
-            if (value != null && value.getJavaKind() == JavaKind.Object && !value.isNull() &&
-                            access.getSnippetReflection().asObject(Object.class, value) instanceof byte[] array) {
+            if (value != null && value.getJavaKind() == JavaKind.Object && !value.isNull()) {
+                byte[] array = access.asHostObject(byte[].class, value);
                 constantReflection.makeIdentityHashCode(value, byteArrayIdentityHashCode(array));
             }
         }

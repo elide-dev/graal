@@ -24,9 +24,6 @@
  */
 package com.oracle.svm.hosted.ameta;
 
-import com.oracle.svm.hosted.UnknownPrimitiveFieldGuestValue;
-import com.oracle.svm.hosted.UnknownObjectFieldGuestValue;
-import com.oracle.svm.hosted.LayeredFieldValueGuestValue;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -51,11 +48,14 @@ import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvaila
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithReceiverBasedAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
-import com.oracle.svm.guest.staging.layered.LayeredFieldValue;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
+import com.oracle.svm.guest.staging.layered.LayeredFieldValue;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValueTransformer;
+import com.oracle.svm.hosted.LayeredFieldValueGuestValue;
+import com.oracle.svm.hosted.UnknownObjectFieldGuestValue;
+import com.oracle.svm.hosted.UnknownPrimitiveFieldGuestValue;
 import com.oracle.svm.hosted.analysis.FieldValueComputer;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
@@ -164,7 +164,7 @@ public final class FieldValueInterceptionSupport {
         public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
             GuestAccess access = GuestAccess.get();
             JavaConstant result = access.invoke(access.elements.FieldValueTransformer_transform, fieldValueTransformer, asGuestObject(receiver), asGuestObject(originalValue));
-            if (!result.isNull() && access.lookupType(JavaConstantWrapper.class).equals(access.getProviders().getMetaAccess().lookupJavaType(result))) {
+            if (!access.isFullyIsolated() && !result.isNull() && access.lookupType(JavaConstantWrapper.class).equals(access.getProviders().getMetaAccess().lookupJavaType(result))) {
                 return access.getSnippetReflection().asObject(JavaConstantWrapper.class, result).constant();
             }
             return result;
@@ -216,7 +216,12 @@ public final class FieldValueInterceptionSupport {
             throw UserError.abort("Cannot register a field value transformer for field %s: %s", oField.format("%H.%n"),
                             "The field is marked as deleted, i.e., the field is not available on this platform");
         }
-        registerFieldValueTransformer(oField, OriginalClassProvider.getOriginalType(oField.getType()), transformer);
+        registerFieldValueTransformer(oField, getOriginalFieldType(oField), transformer);
+    }
+
+    private static ResolvedJavaType getOriginalFieldType(ResolvedJavaField field) {
+        /* A resolved JVMCI field can still have an unresolved descriptor in the guest. */
+        return OriginalClassProvider.getOriginalType(field.getType().resolve(field.getDeclaringClass()));
     }
 
     public void registerFieldValueTransformer(ResolvedJavaField oField, ResolvedJavaType transformedValueAllowedType, JVMCIFieldValueTransformer transformer) {
@@ -244,7 +249,7 @@ public final class FieldValueInterceptionSupport {
         VMError.guarantee(layeredSupport != null, "Layered field value transformers can only be registered in layered image builds.");
         ResolvedJavaField oField = OriginalFieldProvider.getOriginalField(aField);
         VMError.guarantee(oField != null, "Cannot register a layered field value transformer for synthetic field %s", aField);
-        registerFieldValueTransformer(oField, OriginalClassProvider.getOriginalType(oField.getType()), layeredSupport.createTransformer(aField, transformer));
+        registerFieldValueTransformer(oField, getOriginalFieldType(oField), layeredSupport.createTransformer(aField, transformer));
     }
 
     Object lookupFieldValueInterceptor(AnalysisField field) {
@@ -510,7 +515,7 @@ public final class FieldValueInterceptionSupport {
         LayeredFieldValueGuestValue layeredFieldValue = LayeredFieldValueGuestValue.get(aField);
         if (layeredFieldValue != null) {
             var transformer = layeredSupport.createTransformer(aField, layeredFieldValue);
-            return new FieldValueTransformation(OriginalClassProvider.getOriginalType(oField.getType()), transformer);
+            return new FieldValueTransformation(getOriginalFieldType(oField), transformer);
         }
         return null;
     }

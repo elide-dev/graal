@@ -25,9 +25,9 @@
 package com.oracle.svm.core;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -36,8 +36,16 @@ import org.graalvm.word.Pointer;
 import com.oracle.svm.core.code.FrameInfoEncoder;
 import com.oracle.svm.core.heap.SubstrateReferenceMapBuilder;
 import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.vm.ci.code.Register;
 
 /**
@@ -115,11 +123,51 @@ public class CalleeSavedRegisters {
     }
 
     /**
-     * Optional method for subclasses to implement. It is called during diagnostic printing to print
-     * the values of saved registers of the provided stack frame. The caller must ensure that the
-     * provided frame really has callee saved registers, since that cannot be checked automatically.
+     * Preserve the platform's display order without retaining the compiler's register descriptions
+     * or the register-to-offset map in the runtime image.
      */
-    @SuppressWarnings("unused")
-    public void dumpRegisters(Log log, Pointer callerSP, boolean printLocationInfo, boolean allowJavaHeapAccess, boolean allowUnsafeOperations) {
+    @Platforms(Platform.HOSTED_ONLY.class)
+    protected static void registerForDiagnostics(Register... registers) {
+        CalleeSavedRegisters saved = singleton();
+        String[] labels = new String[registers.length];
+        int[] offsets = new int[registers.length];
+        for (int i = 0; i < registers.length; i++) {
+            Register register = registers[i];
+            if (saved.calleeSaveable(register)) {
+                labels[i] = String.format(Locale.ROOT, "%-4S", register.name);
+                offsets[i] = saved.getOffsetInFrame(register);
+            } else {
+                labels[i] = "";
+            }
+        }
+        ImageSingletons.add(RegisterDump.class, new RegisterDump(labels, offsets));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(RegisterDump.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.lookupType(String[].class), guest.lookupType(int[].class));
+            GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, guest.asGuestStringArray(labels), guest.getSnippetReflection().forObject(offsets)));
+        }
+    }
+
+    @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
+    static final class RegisterDump {
+        private final String[] labels;
+        private final int[] offsets;
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        RegisterDump(String[] labels, int[] offsets) {
+            this.labels = labels;
+            this.offsets = offsets;
+        }
+
+        void dumpRegisters(Log log, Pointer callerSP, boolean printLocationInfo, boolean allowJavaHeapAccess, boolean allowUnsafeOperations) {
+            log.string("Callee saved registers (sp=").zhex(callerSP).string(")").indent(true);
+            for (int i = 0; i < offsets.length; i++) {
+                if (offsets[i] != 0) {
+                    RegisterDumper.dumpReg(log, labels[i], callerSP.readLong(offsets[i]), printLocationInfo, allowJavaHeapAccess, allowUnsafeOperations);
+                }
+            }
+            log.indent(false);
+        }
     }
 }

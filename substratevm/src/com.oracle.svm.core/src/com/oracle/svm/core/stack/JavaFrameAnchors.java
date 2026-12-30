@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.core.stack;
 
+import static com.oracle.svm.guest.staging.core.stack.JavaFrameAnchorSupport.lastAnchorTL;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
@@ -34,22 +35,19 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchorSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
-import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalInt;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.extended.ForeignCallNode;
@@ -61,12 +59,25 @@ import jdk.graal.compiler.nodes.extended.ForeignCallNode;
  * of other threads consistently while in a VM operation.
  */
 public class JavaFrameAnchors {
-    static final SnippetRuntime.SubstrateForeignCallDescriptor VERIFY_FRAME_ANCHOR_STUB = SnippetRuntime.findForeignCall(JavaFrameAnchors.class, "verifyFrameAnchorStub", NO_SIDE_EFFECT);
-    private static final FastThreadLocalWord<JavaFrameAnchor> lastAnchorTL = FastThreadLocalFactory.createWord("JavaFrameAnchors.lastAnchor").setMaxOffset(FastThreadLocal.BYTE_OFFSET);
-    private static final FastThreadLocalInt verificationInProgressTL = FastThreadLocalFactory.createInt("JavaFrameAnchors.verificationInProgress");
+    static final SnippetRuntime.SubstrateForeignCallDescriptor VERIFY_FRAME_ANCHOR_STUB = SnippetRuntime.findForeignCall(JavaFrameAnchorSupport.class, "verifyFrameAnchorStub", NO_SIDE_EFFECT);
+
+    @Fold
+    static FastThreadLocalWord<JavaFrameAnchor> lastAnchor() {
+        return lastAnchorTL;
+    }
+
+    @Fold
+    static boolean verifyFrameAnchors() {
+        return SubstrateOptions.VerifyFrameAnchors.getValue();
+    }
+
+    @Fold
+    static ForeignCallDescriptor verifyFrameAnchorDescriptor() {
+        return VERIFY_FRAME_ANCHOR_STUB;
+    }
 
     public static void pushFrameAnchor(JavaFrameAnchor newAnchor) {
-        if (SubstrateOptions.VerifyFrameAnchors.getValue()) {
+        if (verifyFrameAnchors()) {
             newAnchor.setMagicBefore(JavaFrameAnchor.MAGIC);
             newAnchor.setMagicAfter(JavaFrameAnchor.MAGIC);
         }
@@ -79,9 +90,9 @@ public class JavaFrameAnchors {
         newAnchor.setLastJavaIP(Word.nullPointer());
         newAnchor.setLastJavaSP(Word.nullPointer());
 
-        JavaFrameAnchor prev = lastAnchorTL.get();
+        JavaFrameAnchor prev = lastAnchor().get();
         newAnchor.setPreviousAnchor(prev);
-        lastAnchorTL.set(newAnchor);
+        lastAnchor().set(newAnchor);
 
         verifyFrameAnchor(true);
     }
@@ -90,9 +101,9 @@ public class JavaFrameAnchors {
     public static void popFrameAnchor() {
         verifyFrameAnchor(false);
 
-        JavaFrameAnchor cur = lastAnchorTL.get();
+        JavaFrameAnchor cur = lastAnchor().get();
         JavaFrameAnchor prev = cur.getPreviousAnchor();
-        lastAnchorTL.set(prev);
+        lastAnchor().set(prev);
     }
 
     /** Returns the last Java frame anchor for the current thread, or null if there is none. */
@@ -115,29 +126,8 @@ public class JavaFrameAnchors {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static void verifyFrameAnchor(boolean newAnchor) {
-        if (SubstrateOptions.VerifyFrameAnchors.getValue()) {
-            call(VERIFY_FRAME_ANCHOR_STUB, newAnchor);
-        }
-    }
-
-    @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static void verifyFrameAnchorStub(boolean newAnchor) {
-        if (verificationInProgressTL.get() != 0 || SubstrateDiagnostics.isFatalErrorHandlingThread()) {
-            return;
-        }
-
-        verificationInProgressTL.set(verificationInProgressTL.get() + 1);
-        try {
-            JavaFrameAnchor cur = lastAnchorTL.get();
-            verifyFrameAnchor(cur, newAnchor);
-
-            JavaFrameAnchor prev = cur.getPreviousAnchor();
-            if (prev.isNonNull()) {
-                verifyFrameAnchor(prev, false);
-            }
-        } finally {
-            verificationInProgressTL.set(verificationInProgressTL.get() - 1);
+        if (verifyFrameAnchors()) {
+            call(verifyFrameAnchorDescriptor(), newAnchor);
         }
     }
 
@@ -151,36 +141,6 @@ public class JavaFrameAnchors {
         if (anchor.isNonNull()) {
             VMError.guarantee(anchor.aboveOrEqual(safeStackBegin), "The frame anchor struct is outside of the stack that is safe to use.");
         }
-    }
-
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static void verifyFrameAnchor(JavaFrameAnchor cur, boolean newAnchor) {
-        VMError.guarantee(StatusSupport.getStatusVolatile() == StatusSupport.STATUS_IN_JAVA, "Invalid thread status.");
-        if (((Pointer) cur).belowThan(KnownIntrinsics.readStackPointer())) {
-            throw verificationFailed(cur, "The frame anchor struct is outside of the used stack.");
-        }
-        if (cur.getMagicBefore() != JavaFrameAnchor.MAGIC) {
-            throw verificationFailed(cur, "Magic number at the start of the frame anchor is corrupt.");
-        }
-        if (cur.getMagicAfter() != JavaFrameAnchor.MAGIC) {
-            throw verificationFailed(cur, "Magic number at the end of the frame anchor is corrupt.");
-        }
-        if (newAnchor != cur.getLastJavaIP().isNull()) {
-            throw verificationFailed(cur, "Invalid IP");
-        }
-        if (newAnchor != cur.getLastJavaSP().isNull()) {
-            throw verificationFailed(cur, "Invalid SP");
-        }
-    }
-
-    @Uninterruptible(reason = "No need to be uninterruptible because we are terminating with a fatal error.", mayBeInlined = true, calleeMustBe = false)
-    private static RuntimeException verificationFailed(JavaFrameAnchor cur, String msg) {
-        Log log = Log.log();
-        log.string("Frame anchor verification failed: ").string(msg).newline();
-        log.string("Anchor ").zhex(cur).string(" MagicBefore ").zhex(cur.getMagicBefore()).string(" LastJavaSP ").zhex(cur.getLastJavaSP()).string(" LastJavaIP ").zhex(cur.getLastJavaIP())
-                        .string(" Previous ").zhex(cur.getPreviousAnchor()).string(" MagicAfter ").zhex(cur.getMagicAfter()).newline();
-
-        throw VMError.shouldNotReachHere(msg);
     }
 
     @Node.NodeIntrinsic(value = ForeignCallNode.class)

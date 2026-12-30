@@ -27,10 +27,10 @@ package com.oracle.svm.core.meta;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.truffle.nodes.ObjectLocationIdentity;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 
@@ -45,7 +45,7 @@ import jdk.vm.ci.meta.ConstantReflectionProvider;
  * which is crucial for the alias analysis of memory accesses during compilation.
  */
 public interface ObjectConstantEquality {
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     static ObjectConstantEquality get() {
         if (SubstrateUtil.HOSTED && ImageLayerBuildingSupport.buildingExtensionLayer()) {
             /* The graph encoder compares direct hosted constants before the image exists. */

@@ -65,11 +65,16 @@ public final class VM {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public VM(String vmInfo) {
-        info = vmInfo;
-        version = getVersion();
-        vendor = getVendor();
-        vendorUrl = getVendorUrl();
-        vendorVersion = getVendorVersion();
+        this(vmInfo, getVersion(), getVendor(), getVendorUrl(), getVendorVersion());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    VM(String info, String version, String vendor, String vendorUrl, String vendorVersion) {
+        this.info = info;
+        this.version = version;
+        this.vendor = vendor;
+        this.vendorUrl = vendorUrl;
+        this.vendorVersion = vendorVersion;
 
         formattedVmVersion = vendorVersion + " (" + info + ")";
         formattedJdkVersion = "JDK " + version;

@@ -60,8 +60,8 @@ public abstract class CPUFeatureAccessImpl implements CPUFeatureAccess {
      * between struct member and after the struct to align to 64 bits must be set to all 1s.
      *
      * @see CPUFeatureAccess#verifyHostSupportsArchitectureEarly()
-     * @see com.oracle.svm.core.amd64.AMD64LibCHelper.CPUFeatures
-     * @see com.oracle.svm.core.aarch64.AArch64LibCHelper.CPUFeatures
+     * @see com.oracle.svm.guest.staging.core.amd64.AMD64LibCHelper.CPUFeatures
+     * @see com.oracle.svm.guest.staging.core.aarch64.AArch64LibCHelper.CPUFeatures
      */
     protected static final CGlobalData<CCharPointer> BUILDTIME_CPU_FEATURE_MASK = CGlobalDataFactory
                     .createBytes(() -> ((CPUFeatureAccessImpl) ImageSingletons.lookup(CPUFeatureAccess.class)).buildtimeFeatureMask);

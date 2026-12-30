@@ -30,7 +30,6 @@ import static com.oracle.svm.hosted.NativeImageOptions.CStandards.C99;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.lang.reflect.AnnotatedType;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -43,7 +42,6 @@ import java.util.List;
 
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.c.function.InvokeCFunctionPointer;
-import org.graalvm.nativeimage.c.type.CTypedef;
 
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
@@ -178,10 +176,10 @@ public class CSourceCodeWriter {
         return outputFile;
     }
 
-    public static String toCTypeName(ResolvedJavaMethod method, ResolvedJavaType type, AnnotatedType annotatedType, boolean isConst, MetaAccessProvider metaAccess, NativeLibraries nativeLibs) {
-        CTypedef typeDef = annotatedType.getAnnotation(CTypedef.class);
-        if (typeDef != null) {
-            return (isConst ? "const " : "") + typeDef.name();
+    public static String toCTypeName(ResolvedJavaMethod method, ResolvedJavaType type, CHeaderInfo.TypeUse annotations, MetaAccessProvider metaAccess, NativeLibraries nativeLibs) {
+        boolean isConst = annotations.isConst();
+        if (annotations.typedef() != null) {
+            return (isConst ? "const " : "") + annotations.typedef();
         }
 
         JavaKind kind = type.getJavaKind();
@@ -190,7 +188,7 @@ public class CSourceCodeWriter {
         }
 
         UserError.guarantee(!isConst, "Only pointer types can be const. %s in method %s is not a pointer type.", type, method);
-        return cTypeForPrimitive(method, type, annotatedType, nativeLibs);
+        return cTypeForPrimitive(method, type, annotations.unsigned(), nativeLibs);
     }
 
     private static String cTypeForObject(ResolvedJavaType type, MetaAccessProvider metaAccess, NativeLibraries nativeLibs) {
@@ -208,10 +206,10 @@ public class CSourceCodeWriter {
         }
     }
 
-    private static String cTypeForPrimitive(ResolvedJavaMethod method, ResolvedJavaType type, AnnotatedType annotatedType, NativeLibraries nativeLibs) {
+    private static String cTypeForPrimitive(ResolvedJavaMethod method, ResolvedJavaType type, boolean unsigned, NativeLibraries nativeLibs) {
         boolean c11Compatible = NativeImageOptions.getCStandard().compatibleWith(C11);
         String prefix = "";
-        if (isUnsigned(annotatedType)) {
+        if (unsigned) {
             prefix = c11Compatible ? "u" : "unsigned ";
         }
 
@@ -250,10 +248,6 @@ public class CSourceCodeWriter {
             default:
                 throw VMError.shouldNotReachHere("Unexpected Java kind " + javaKind);
         }
-    }
-
-    private static boolean isUnsigned(AnnotatedType type) {
-        return type.isAnnotationPresent(org.graalvm.nativeimage.c.type.CUnsigned.class) || type.isAnnotationPresent(com.oracle.svm.core.c.CUnsigned.class);
     }
 
     private static boolean isFunctionPointer(MetaAccessProvider metaAccess, ResolvedJavaType type) {

@@ -29,6 +29,8 @@ import java.util.Objects;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
+
 import jdk.vm.ci.code.site.Reference;
 
 @Platforms(Platform.HOSTED_ONLY.class)

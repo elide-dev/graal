@@ -32,12 +32,14 @@ import java.security.SecureRandom;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.PosixSunSecuritySubstitutions;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * The {@code NativePRNG} backend for {@link SecureRandom} on Linux and Darwin opens file handles
@@ -71,9 +73,11 @@ public class NativeSecureRandomFilesCloser implements InternalFeature {
 
     private void registerShutdownHook(DuringAnalysisAccess a) {
         DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
-        RuntimeSupport.Hook hook = PosixSunSecuritySubstitutions.getTearDownHook();
-        RuntimeSupport.getRuntimeSupport().addTearDownHook(hook);
+        GuestAccess guest = GuestAccess.get();
+        var hook = guest.invokeStatic(guest.lookupMethod(guest.lookupType(PosixSunSecuritySubstitutions.class), "getTearDownHook"));
+        var addHook = guest.lookupMethod(guest.lookupType(RuntimeSupport.class), "addTearDownHook", RuntimeSupport.Hook.class);
+        guest.invoke(addHook, GuestImageSingletonSupport.lookup(RuntimeSupport.class), hook);
         ScanReason reason = new OtherReason("Manual rescan triggered from " + NativeSecureRandomFilesCloser.class);
-        access.rescanObject(hook, reason);
+        access.rescanConstant(hook, reason);
     }
 }

@@ -331,7 +331,7 @@ public class LayoutEncoding {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static boolean hasOptionalIdentityHashField(Object obj) {
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
+        ObjectHeader oh = ObjectHeader.singleton();
         Word header = oh.readHeaderFromPointer(Word.objectToUntrackedPointer(obj));
         return oh.hasOptionalIdentityHashField(header);
     }

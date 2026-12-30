@@ -28,11 +28,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.nativeimage.impl.APIDeprecationSupport;
 
 import com.oracle.svm.shared.option.FutureDefaultsOptionsSupport;
 
@@ -50,6 +53,29 @@ public abstract class FeatureHandlerBase {
     private final Map<Class<?>, Feature> activeFeatureInstances = new HashMap<>();
     /** Feature classes that were seen by registration, including inactive features. */
     protected final EconomicSet<Class<?>> registeredFeatures = EconomicSet.create();
+
+    /**
+     * Attribute deprecated registration calls in the VM that executes the feature. Restore
+     * the previous state if a callback fails or triggers nested feature processing.
+     */
+    protected final void forEachFeature(Consumer<Feature> consumer, Predicate<Feature> startsUserFeatures) {
+        APIDeprecationSupport support = ImageSingletons.lookup(APIDeprecationSupport.class);
+        boolean previous = support.isUserEnabledFeaturesStarted();
+        try {
+            for (Feature feature : featureInstances) {
+                try {
+                    if (!support.isUserEnabledFeaturesStarted() && startsUserFeatures.test(feature)) {
+                        support.setUserEnabledFeaturesStarted(true);
+                    }
+                    consumer.accept(feature);
+                } catch (Throwable t) {
+                    throw handleFeatureError(feature, t);
+                }
+            }
+        } finally {
+            support.setUserEnabledFeaturesStarted(previous);
+        }
+    }
 
     public final boolean containsFeature(Class<?> featureClass) {
         return registeredFeatures.contains(featureClass);

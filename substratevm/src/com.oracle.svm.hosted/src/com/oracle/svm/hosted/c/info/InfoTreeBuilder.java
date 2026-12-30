@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -61,7 +61,6 @@ import com.oracle.svm.hosted.CPointerToGuestValue;
 import com.oracle.svm.hosted.CStructGuestValue;
 import com.oracle.svm.hosted.CTypedefGuestValue;
 import com.oracle.svm.hosted.RawPointerToGuestValue;
-import com.oracle.svm.hosted.c.BuiltinDirectives;
 import com.oracle.svm.hosted.c.NativeCodeContext;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind;
@@ -92,21 +91,7 @@ public class InfoTreeBuilder {
     public InfoTreeBuilder(NativeLibraries nativeLibs, NativeCodeContext codeCtx) {
         this.nativeLibs = nativeLibs;
         this.codeCtx = codeCtx;
-        boolean isBuiltin = codeCtx.getDirectives() instanceof BuiltinDirectives;
-
-        String name;
-        if (codeCtx.getDirectives() != null) {
-            name = ClassUtil.getUnqualifiedName(codeCtx.getDirectives().getClass());
-        } else {
-            StringBuilder nameBuilder = new StringBuilder();
-            String sep = "";
-            for (String headerFile : codeCtx.getDirectives().getHeaderFiles()) {
-                nameBuilder.append(sep).append(headerFile);
-                sep = "_";
-            }
-            name = nameBuilder.toString();
-        }
-        this.nativeCodeInfo = new NativeCodeInfo(name, codeCtx.getDirectives(), isBuiltin);
+        this.nativeCodeInfo = new NativeCodeInfo(codeCtx.getName(), codeCtx.getDirectives());
         originalProviders = GuestAccess.get().getProviders();
     }
 
@@ -709,8 +694,7 @@ public class InfoTreeBuilder {
             name = field.getName();
         }
 
-        Enum<?> value = originalProviders.getSnippetReflection().asObject(Enum.class, enumValue);
-        EnumConstantInfo constantInfo = new EnumConstantInfo(name, field, includeInLookup, value);
+        EnumConstantInfo constantInfo = new EnumConstantInfo(name, field, includeInLookup, enumValue);
         enumInfo.adoptChild(constantInfo);
     }
 

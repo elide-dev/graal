@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,16 +24,14 @@
  */
 package com.oracle.svm.hosted.reflect;
 
-import java.lang.reflect.Executable;
-
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.HostedProviders;
+import com.oracle.svm.guest.staging.reflect.ReflectionAccessorHolder.MethodInvokeFunctionPointer;
+import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
+import com.oracle.svm.guest.staging.reflect.SubstrateMethodAccessor;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
-import com.oracle.svm.core.reflect.ReflectionAccessorHolder.MethodInvokeFunctionPointer;
-import com.oracle.svm.core.reflect.SubstrateConstructorAccessor;
-import com.oracle.svm.core.reflect.SubstrateMethodAccessor;
 import com.oracle.svm.hosted.code.NonBytecodeMethod;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -51,12 +49,13 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 public class ReflectionExpandSignatureMethod extends NonBytecodeMethod {
 
     private final boolean isStatic;
-    private final Class<?>[] argTypes;
+    private final ResolvedJavaType[] argTypes;
     private final JavaKind returnKind;
     private final boolean callerSensitiveAdapter;
-    private final Executable member;
+    private final ResolvedJavaMethod member;
 
-    public ReflectionExpandSignatureMethod(String name, ResolvedJavaMethod prototype, boolean isStatic, Class<?>[] argTypes, JavaKind returnKind, boolean callerSensitiveAdapter, Executable member) {
+    public ReflectionExpandSignatureMethod(String name, ResolvedJavaMethod prototype, boolean isStatic, ResolvedJavaType[] argTypes, JavaKind returnKind, boolean callerSensitiveAdapter,
+                    ResolvedJavaMethod member) {
         super(name, true, prototype.getDeclaringClass(), prototype.getSignature(), prototype.getConstantPool());
         this.isStatic = isStatic;
         this.argTypes = argTypes;
@@ -112,7 +111,7 @@ public class ReflectionExpandSignatureMethod extends NonBytecodeMethod {
 
         kit.fillArgsArray(argumentArray, receiverOffset, args, argTypes);
         for (int i = 0; i < argTypes.length; i++) {
-            signature[i + receiverOffset] = kit.getMetaAccess().lookupJavaType(argTypes[i]);
+            signature[i + receiverOffset] = kit.getMetaAccess().getUniverse().lookup(argTypes[i]);
         }
 
         CallTargetNode callTarget = kit.append(new SubstrateIndirectCallTargetNode(invokedMethod, args, StampPair.createSingle(StampFactory.forKind(returnKind)), signature, null,
@@ -141,7 +140,7 @@ public class ReflectionExpandSignatureMethod extends NonBytecodeMethod {
         return kit.finalizeGraph();
     }
 
-    public Executable getMember() {
+    public ResolvedJavaMethod getMember() {
         return member;
     }
 }

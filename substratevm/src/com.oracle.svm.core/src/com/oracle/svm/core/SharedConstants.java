@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core;
 
+import java.util.function.BiConsumer;
+
 /**
  * Contains constants shared between the driver and the image builder.
  */
@@ -47,4 +49,24 @@ public final class SharedConstants {
      * internally by the native image on its image class or module path.
      */
     public static final String IMAGE_PROVIDED_JARS_ENV_VARIABLE = "com.oracle.svm.provided";
+
+    /**
+     * Configure the JDK in the VM that links application call sites. In the default configuration
+     * this is the builder JVM. Isolated builds also need these properties at guest startup.
+     */
+    public static void forEachMethodHandleProperty(BiConsumer<String, String> setProperty) {
+        // A linked call site must not put a lambda with run-time initialization in the image heap.
+        setProperty.accept("jdk.internal.lambda.disableEagerInitialization", "true");
+        // Retain the driver defaults for JDKs that use the older property names.
+        setProperty.accept("jdk.internal.lambda.eagerlyInitialize", "false");
+        setProperty.accept("java.lang.invoke.InnerClassLambdaMetafactory.initializeLambdas", "false");
+
+        /*
+         * JIT profiling normally delays inlining and specializes guardWithTest based on its
+         * observed targets. AOT compilation cannot rely on either profile. In particular, the
+         * method handles used by record hashCode and equals must be optimizable immediately.
+         */
+        setProperty.accept("java.lang.invoke.MethodHandle.DONT_INLINE_THRESHOLD", "-1");
+        setProperty.accept("java.lang.invoke.MethodHandle.PROFILE_GWT", "false");
+    }
 }

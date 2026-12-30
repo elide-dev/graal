@@ -27,9 +27,7 @@ package com.oracle.svm.hosted.meta;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.graal.pointsto.heap.ImageHeapArray;
-import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
-import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.graal.meta.SubstrateMemoryAccessProvider;
 import com.oracle.svm.core.meta.CompressedNullConstant;
@@ -129,16 +127,8 @@ public class HostedMemoryAccessProvider implements SubstrateMemoryAccessProvider
      * read happens on an array that is used for the static fields of the current layer.
      */
     private boolean isUsedForCurrentLayersStaticFields(JavaConstant base) {
-        if (base instanceof ImageHeapConstant imageHeapConstant) {
-            JavaConstant hostedObject = imageHeapConstant.getHostedObject();
-            if (hostedObject != null) {
-                Object object = hUniverse.getSnippetReflection().asObject(Object.class, hostedObject);
-                if (object != null) {
-                    return object == StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields() || object == StaticFieldsSupport.getCurrentLayerStaticObjectFields();
-                }
-            }
-        }
-        return false;
+        JavaConstant array = CompressibleConstant.uncompress(base);
+        return array.equals(hUniverse.staticPrimitiveFields) || array.equals(hUniverse.staticObjectFields);
     }
 
     private JavaConstant readField(JavaKind stackKind, JavaConstant base, HostedField field) {

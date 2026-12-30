@@ -26,34 +26,27 @@ package com.oracle.svm.hosted;
 
 import static com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 
-import java.lang.reflect.Field;
 import java.security.CodeSource;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.jdk.ProtectionDomainSupport;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
-import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 final class ProtectionDomainFeature implements InternalFeature {
 
-    private Field executableURLSupplierField;
-
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(ProtectionDomainSupport.class, new ProtectionDomainSupport());
-    }
-
-    @Override
-    public void duringSetup(DuringSetupAccess a) {
-        DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
-        executableURLSupplierField = access.findField(ProtectionDomainSupport.class, "executableURLSupplier");
+        GuestImageSingletonSupport.installRuntimeInstance(ProtectionDomainSupport.class, ProtectionDomainSupport.class);
     }
 
     @Override
@@ -61,8 +54,8 @@ final class ProtectionDomainFeature implements InternalFeature {
         Boolean useApplicationCodeSourceLocation = ProtectionDomainSupport.Options.UseApplicationCodeSourceLocation.getValue();
         if (useApplicationCodeSourceLocation == null) {
             /* Option not set explicitly, so use automatic behavior based on reachability. */
-            access.registerReachabilityHandler(this::enableCodeSource,
-                            ReflectionUtil.lookupMethod(CodeSource.class, "getLocation"));
+            GuestAccess guest = GuestAccess.get();
+            access.registerReachabilityHandler(this::enableCodeSource, guest.lookupMethod(guest.lookupType(CodeSource.class), "getLocation"));
         } else if (useApplicationCodeSourceLocation) {
             /* Always enabled. */
             enableCodeSource(null);
@@ -74,10 +67,13 @@ final class ProtectionDomainFeature implements InternalFeature {
     @Platforms(Platform.HOSTED_ONLY.class)
     void enableCodeSource(DuringAnalysisAccess a) {
         DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
-        ProtectionDomainSupport.enableCodeSource();
+        GuestAccess guest = GuestAccess.get();
+        var support = guest.lookupType(ProtectionDomainSupport.class);
+        guest.invokeStatic(guest.lookupMethod(support, "enableCodeSource"));
         if (access != null) {
             OtherReason reason = new OtherReason("Manual rescan triggered from " + ProtectionDomainFeature.class);
-            access.rescanField(ImageSingletons.lookup(ProtectionDomainSupport.class), executableURLSupplierField, reason);
+            var supplier = JVMCIReflectionUtil.getUniqueDeclaredField(support, "executableURLSupplier");
+            access.getUniverse().getHeapScanner().rescanFieldConstant(GuestImageSingletonSupport.lookup(support), supplier, reason);
         }
     }
 }

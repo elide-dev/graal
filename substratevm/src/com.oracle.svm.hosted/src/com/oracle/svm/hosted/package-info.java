@@ -78,9 +78,9 @@ import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.c.type.CTypedef;
 
 import com.oracle.svm.common.annotation.GenerateAnnotationWrapper;
-import com.oracle.svm.core.NeverInlineTrivial;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
+import com.oracle.svm.shared.NeverInlineTrivial;
 import com.oracle.svm.shared.c.libc.LibCSpecific;
 import com.oracle.svm.jvmci.shared.meta.DeoptStub;
 import com.oracle.svm.core.heap.ExcludeFromReferenceMap;

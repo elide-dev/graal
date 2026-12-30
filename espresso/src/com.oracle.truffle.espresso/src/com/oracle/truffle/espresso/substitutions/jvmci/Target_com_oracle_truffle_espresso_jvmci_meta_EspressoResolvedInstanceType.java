@@ -325,17 +325,10 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoResolvedInstan
         if (selfKlass.isAnonymous()) {
             return meta.toGuestString(appendId(type, selfKlass));
         } else if (selfKlass.isHidden()) {
-            int idx = type.lastIndexOf((byte) '+');
-            assert idx > 0;
-            return meta.toGuestString(convertHidden(type, idx));
+            return meta.toGuestString(JVMCIUtils.hiddenClassDescriptor(type));
         } else {
             return meta.toGuestString(type);
         }
-    }
-
-    @TruffleBoundary
-    private static String convertHidden(Symbol<Type> type, int idx) {
-        return type.subSequence(0, idx) + "." + type.subSequence(idx + 1);
     }
 
     @TruffleBoundary

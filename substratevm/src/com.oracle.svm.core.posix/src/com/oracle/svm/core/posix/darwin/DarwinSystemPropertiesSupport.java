@@ -24,9 +24,9 @@
  */
 package com.oracle.svm.core.posix.darwin;
 
-import com.oracle.svm.hosted.NativeImageOptions;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CLibrary;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
@@ -35,25 +35,30 @@ import org.graalvm.nativeimage.impl.RuntimeSystemPropertiesSupport;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
-import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.jdk.SystemPropertiesSupport;
 import com.oracle.svm.core.posix.PosixSystemPropertiesSupport;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.guest.staging.core.posix.headers.Limits;
 import com.oracle.svm.guest.staging.core.posix.headers.Stdlib;
 import com.oracle.svm.guest.staging.core.posix.headers.Unistd;
 import com.oracle.svm.guest.staging.core.posix.headers.darwin.Foundation;
-import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.hosted.NativeImageOptions;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 @CLibrary(value = "darwin", requireStatic = true)
 public class DarwinSystemPropertiesSupport extends PosixSystemPropertiesSupport {
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    protected DarwinSystemPropertiesSupport() {
+    }
 
     public DarwinSystemPropertiesSupport(boolean compatibilityMode) {
         super(compatibilityMode);

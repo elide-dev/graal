@@ -34,25 +34,38 @@ import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.guest.staging.core.posix.PosixUtils;
-
-import com.oracle.svm.guest.staging.core.posix.PosixStat;
-import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.SystemPropertiesSupport;
-import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
 import com.oracle.svm.core.os.AbstractRawFileOperationSupport;
 import com.oracle.svm.core.os.AbstractRawFileOperationSupport.RawFileOperationSupportHolder;
 import com.oracle.svm.core.os.RawFileOperationSupport;
+import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
+import com.oracle.svm.guest.staging.core.posix.PosixStat;
+import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.guest.staging.core.posix.headers.Fcntl;
 import com.oracle.svm.guest.staging.core.posix.headers.Unistd;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.VMError;
-import org.graalvm.word.impl.Word;
+import com.oracle.svm.util.GuestAccess;
 
 public class PosixRawFileOperationSupport extends AbstractRawFileOperationSupport {
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static RawFileOperationSupportHolder createHolder() {
+        ByteOrder nativeByteOrder = ByteOrder.nativeOrder();
+        assert nativeByteOrder == ByteOrder.LITTLE_ENDIAN || nativeByteOrder == ByteOrder.BIG_ENDIAN;
+
+        PosixRawFileOperationSupport littleEndian = new PosixRawFileOperationSupport(ByteOrder.LITTLE_ENDIAN == nativeByteOrder);
+        PosixRawFileOperationSupport bigEndian = new PosixRawFileOperationSupport(ByteOrder.BIG_ENDIAN == nativeByteOrder);
+        PosixRawFileOperationSupport nativeOrder = nativeByteOrder == ByteOrder.LITTLE_ENDIAN ? littleEndian : bigEndian;
+
+        return new RawFileOperationSupportHolder(littleEndian, bigEndian, nativeOrder);
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public PosixRawFileOperationSupport(boolean useNativeByteOrder) {
         super(useNativeByteOrder);
@@ -229,13 +242,11 @@ class PosixRawFileOperationFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        ByteOrder nativeByteOrder = ByteOrder.nativeOrder();
-        assert nativeByteOrder == ByteOrder.LITTLE_ENDIAN || nativeByteOrder == ByteOrder.BIG_ENDIAN;
-
-        PosixRawFileOperationSupport littleEndian = new PosixRawFileOperationSupport(ByteOrder.LITTLE_ENDIAN == nativeByteOrder);
-        PosixRawFileOperationSupport bigEndian = new PosixRawFileOperationSupport(ByteOrder.BIG_ENDIAN == nativeByteOrder);
-        PosixRawFileOperationSupport nativeOrder = nativeByteOrder == ByteOrder.LITTLE_ENDIAN ? littleEndian : bigEndian;
-
-        ImageSingletons.add(RawFileOperationSupportHolder.class, new RawFileOperationSupportHolder(littleEndian, bigEndian, nativeOrder));
+        ImageSingletons.add(RawFileOperationSupportHolder.class, PosixRawFileOperationSupport.createHolder());
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var factory = guest.lookupMethod(guest.lookupType(PosixRawFileOperationSupport.class), "createHolder");
+            GuestImageSingletonSupport.add(RawFileOperationSupportHolder.class, guest.invokeStatic(factory));
+        }
     }
 }

@@ -46,6 +46,7 @@ public class RuntimeRandomnessFeature implements InternalFeature {
     public void duringSetup(DuringSetupAccess access) {
         if (!ImageSingletons.contains(RuntimeRandomness.class)) {
             ImageSingletons.add(RuntimeRandomness.class, new RuntimeRandomnessSupport());
+            GuestImageSingletonSupport.installRuntimeInstance(RuntimeRandomnessSupport.class, RuntimeRandomness.class);
         }
     }
 }

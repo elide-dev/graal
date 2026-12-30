@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,6 +29,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.util.AbstractImageHeapList;
+import com.oracle.svm.shared.BuilderInvoked;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
 
@@ -60,10 +61,12 @@ public class GCCause {
         this.completeCollection = completeCollection;
     }
 
+    @BuilderInvoked
     public String getName() {
         return name;
     }
 
+    @BuilderInvoked
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public int getId() {
         return id;
@@ -82,6 +85,22 @@ public class GCCause {
         return ImageSingletons.lookup(GCCauseSupport.class).gcCauses;
     }
 
+    @BuilderInvoked
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void registerCommonGCCauses() {
+        registerGCCause(JavaLangSystemGC);
+        registerGCCause(TestGCInDeoptimizer);
+        registerGCCause(HintedGC);
+        registerGCCause(JvmtiForceGC);
+        registerGCCause(HeapDump);
+        registerGCCause(DiagnosticCommand);
+        registerGCCause(WhiteBoxTestYoungGC);
+        registerGCCause(WhiteBoxTestFullGC);
+        registerGCCause(RuntimeStateTrimYoungGC);
+        registerGCCause(RuntimeStateTrimFullGC);
+    }
+
+    @BuilderInvoked
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void registerGCCause(GCCause cause) {
         ImageSingletons.lookup(GCCauseSupport.class).installGCCause(cause);

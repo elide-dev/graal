@@ -26,17 +26,19 @@ package com.oracle.svm.hosted.code;
 
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 
-import java.lang.reflect.Method;
 import java.util.function.Function;
 
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.function.CEntryPointLiteral;
+import org.graalvm.nativeimage.c.function.RelocatedPointer;
 import org.graalvm.nativeimage.impl.CEntryPointLiteralCodePointer;
+import org.graalvm.word.ComparableWord;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.util.UserError;
@@ -45,7 +47,9 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -53,12 +57,34 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 @AutomaticallyRegisteredFeature
 public class CEntryPointLiteralFeature implements InternalFeature {
 
+    /**
+     * A literal can be read before the heap scanner knows that it is reachable. Preserve its guest
+     * identity until the replacer registers the entry point. Only the compiled stub has an address.
+     */
+    public record GuestLiteral(JavaConstant pointer) implements RelocatedPointer {
+        @Override
+        public long rawValue() {
+            throw shouldNotReachHere("Cannot read an unresolved entry point address");
+        }
+
+        @Override
+        public boolean equal(ComparableWord other) {
+            throw shouldNotReachHere("Cannot compare unresolved entry point addresses");
+        }
+
+        @Override
+        public boolean notEqual(ComparableWord other) {
+            throw shouldNotReachHere("Cannot compare unresolved entry point addresses");
+        }
+    }
+
     class CEntryPointLiteralObjectReplacer implements Function<JavaConstant, JavaConstant> {
+        private final AnalysisUniverse universe;
         private final HostedValuesProvider hostedValuesProvider;
 
-        /** Creates a replacer that canonicalizes changed word values with {@code hostedValuesProvider}. */
-        CEntryPointLiteralObjectReplacer(HostedValuesProvider hostedValuesProvider) {
-            this.hostedValuesProvider = hostedValuesProvider;
+        CEntryPointLiteralObjectReplacer(AnalysisUniverse universe) {
+            this.universe = universe;
+            this.hostedValuesProvider = universe.getHostedValuesProvider();
         }
 
         @Override
@@ -66,38 +92,36 @@ public class CEntryPointLiteralFeature implements InternalFeature {
             if (!(source instanceof PatchedWordConstant patchedWord)) {
                 return source;
             }
-            /* GR-79061: Migrate CEntryPointLiteralFeature to constant-native JVMCI handling. */
-            if (!(patchedWord.getWord() instanceof CEntryPointLiteralCodePointer original)) {
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant literal;
+            if (patchedWord.getWord() instanceof GuestLiteral original) {
+                literal = original.pointer();
+            } else if (patchedWord.getWord() instanceof CEntryPointLiteralCodePointer original) {
+                literal = guest.getSnippetReflection().forObject(original);
+            } else {
                 return source;
             }
 
-            Method reflectionMethod;
-            try {
-                reflectionMethod = original.definingClass.getDeclaredMethod(original.methodName, original.parameterTypes);
-            } catch (NoSuchMethodException ex) {
-                throw shouldNotReachHere("Method not found: " + original.definingClass.getName() + "." + original.methodName);
+            var pointerType = guest.lookupType(CEntryPointLiteralCodePointer.class);
+            JavaConstant declaringClass = JVMCIReflectionUtil.readInstanceField(literal, pointerType, "definingClass");
+            JavaConstant name = JVMCIReflectionUtil.readInstanceField(literal, pointerType, "methodName");
+            JavaConstant parameters = JVMCIReflectionUtil.readInstanceField(literal, pointerType, "parameterTypes");
+            ResolvedJavaMethod target = JVMCIReflectionUtil.getUniqueDeclaredMethod(guest.getProviders().getConstantReflection().asJavaType(declaringClass),
+                            guest.asHostString(name), guest.asResolvedJavaTypes(parameters));
+            AnalysisMethod method = universe.lookup(target);
+            if (metaAccess.getUniverse() == universe) {
+                UserError.guarantee(GuestAnnotationAccess.isAnnotationPresent(method, CEntryPoint.class), "Method referenced by %s must be annotated with @%s: %s",
+                                CEntryPointLiteral.class.getSimpleName(), CEntryPoint.class.getSimpleName(), method);
+                CEntryPointCallStubSupport.singleton().registerStubForMethod(method, () -> CEntryPointData.create(method));
+                return source;
             }
 
-            ResolvedJavaMethod javaMethod = metaAccess.lookupJavaMethod(reflectionMethod);
-            if (javaMethod instanceof AnalysisMethod) {
-                AnalysisMethod aMethod = (AnalysisMethod) javaMethod;
-                UserError.guarantee(GuestAnnotationAccess.isAnnotationPresent(aMethod, CEntryPoint.class), "Method referenced by %s must be annotated with @%s: %s",
-                                CEntryPointLiteral.class.getSimpleName(),
-                                CEntryPoint.class.getSimpleName(), javaMethod);
-                CEntryPointCallStubSupport.singleton().registerStubForMethod(aMethod, () -> CEntryPointData.create(aMethod));
-            } else if (javaMethod instanceof HostedMethod) {
-                HostedMethod hMethod = (HostedMethod) javaMethod;
-                AnalysisMethod aMethod = hMethod.getWrapped();
-                AnalysisMethod aStub = CEntryPointCallStubSupport.singleton().getStubForMethod(aMethod);
-                HostedMethod hStub = (HostedMethod) metaAccess.getUniverse().lookup(aStub);
-                assert hStub.wrapped.isNativeEntryPoint();
-                assert hStub.isCompiled() || hStub.wrapped.isInSharedLayer();
-                /*
-                 * Only during compilation and native image writing, we do the actual replacement.
-                 */
-                return hostedValuesProvider.forObject(MethodRefSupport.createMethodPointer(hStub));
-            }
-            return source;
+            // Only during compilation and native image writing do we have the actual stub.
+            AnalysisMethod stub = CEntryPointCallStubSupport.singleton().getStubForMethod(method);
+            HostedMethod hStub = (HostedMethod) metaAccess.getUniverse().lookup(stub);
+            assert hStub.wrapped.isNativeEntryPoint();
+            assert hStub.isCompiled() || hStub.wrapped.isInSharedLayer();
+            return hostedValuesProvider.forObject(MethodRefSupport.createMethodPointer(hStub));
         }
     }
 
@@ -110,7 +134,7 @@ public class CEntryPointLiteralFeature implements InternalFeature {
 
         metaAccess = config.getMetaAccess();
         bb = config.getBigBang();
-        config.registerJVMCIObjectReplacer(new CEntryPointLiteralObjectReplacer(bb.getUniverse().getHostedValuesProvider()));
+        config.registerJVMCIObjectReplacer(new CEntryPointLiteralObjectReplacer(bb.getUniverse()));
     }
 
     @Override

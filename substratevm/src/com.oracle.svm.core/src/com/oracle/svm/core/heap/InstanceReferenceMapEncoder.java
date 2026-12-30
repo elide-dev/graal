@@ -24,23 +24,18 @@
  */
 package com.oracle.svm.core.heap;
 
-import static com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder.REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
-
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 
-import com.oracle.svm.shared.config.ObjectLayout;
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder.InstanceReferenceMap;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
-import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.shared.config.ObjectLayout;
 
-import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
 
 /**
@@ -59,30 +54,9 @@ import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
  * </ul>
  */
 public class InstanceReferenceMapEncoder extends ReferenceMapEncoder {
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public static int computeReferenceMapCompressedOffset(long currentLayerRefMapDataStart, int referenceMapIndex) {
-        long uncompressedOffset = currentLayerRefMapDataStart + referenceMapIndex;
-        return computeReferenceMapCompressedOffset(uncompressedOffset);
-    }
-
     public static int computeReferenceMapCompressedOffset(InstanceReferenceMap refMap) {
         long uncompressedOffset = ((Pointer) refMap).subtract(KnownIntrinsics.heapBase()).rawValue();
-        return computeReferenceMapCompressedOffset(uncompressedOffset);
-    }
-
-    /**
-     * Computes a compressed, heap-base relative offset that points to the start of an
-     * {@link InstanceReferenceMap}. Due to the compression, all {@link InstanceReferenceMap}s must
-     * be within the first 16 GB of the heap base.
-     *
-     * @param uncompressedOffset heap-base relative offset of an {@link InstanceReferenceMap}.
-     */
-    private static int computeReferenceMapCompressedOffset(long uncompressedOffset) {
-        long compressedOffset = uncompressedOffset >>> REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
-        assert uncompressedOffset == (compressedOffset << REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT) : "wrong alignment";
-
-        VMError.guarantee(NumUtil.isUInt(compressedOffset), "Compressed reference map offset is not within unsigned integer range");
-        return (int) compressedOffset;
+        return InstanceReferenceMapDecoder.computeReferenceMapCompressedOffset(uncompressedOffset);
     }
 
     @Override

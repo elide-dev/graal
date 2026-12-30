@@ -411,6 +411,17 @@ public final class JVMCIReflectionUtil {
         return access.invokeStatic(access.elements.java_lang_reflect_Proxy_isProxyClass, classConstant).asBoolean();
     }
 
+    /** Resolve formal parameters in the member's defining loader, without the receiver. */
+    public static ResolvedJavaType[] getResolvedParameterTypes(ResolvedJavaMethod member) {
+        var signature = member.getSignature();
+        ResolvedJavaType holder = member.getDeclaringClass();
+        ResolvedJavaType[] types = new ResolvedJavaType[signature.getParameterCount(false)];
+        for (int i = 0; i < types.length; i++) {
+            types[i] = signature.getParameterType(i, holder).resolve(holder);
+        }
+        return types;
+    }
+
     /**
      * Gets the return type for a {@link ResolvedJavaMethod}. This is the same as calling
      * {@link Method#getReturnType()} on the underlying method.
@@ -519,9 +530,10 @@ public final class JVMCIReflectionUtil {
      *
      * @return the reflection mirror, or {@code null} if no original element or mirror is available
      */
-    private static JavaConstant asReflectionConstant(GuestAccess access, Annotated element) {
+    public static JavaConstant asReflectionConstant(GuestAccess access, Annotated element) {
         if (element instanceof ResolvedJavaType type) {
-            return access.getProviders().getConstantReflection().asJavaClass(OriginalClassProvider.getOriginalType(type));
+            ResolvedJavaType original = OriginalClassProvider.getOriginalType(type);
+            return original == null ? null : access.getProviders().getConstantReflection().asJavaClass(original);
         } else if (element instanceof ResolvedJavaField field) {
             ResolvedJavaField original = OriginalFieldProvider.getOriginalField(field);
             return original == null ? null : access.asFieldConstant(original);

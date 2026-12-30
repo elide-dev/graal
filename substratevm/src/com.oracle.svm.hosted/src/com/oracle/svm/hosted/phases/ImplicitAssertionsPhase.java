@@ -28,10 +28,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
-import com.oracle.svm.core.code.FactoryMethodMarker;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
-import com.oracle.svm.util.GuestAnnotationAccess;
+import org.graalvm.collections.EconomicSet;
+
+import com.oracle.svm.guest.staging.core.code.FactoryMethodMarker;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.FixedNode;
@@ -53,13 +55,12 @@ import jdk.graal.compiler.nodes.java.NewInstanceWithExceptionNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
-import org.graalvm.collections.EconomicSet;
 
 /**
  * Code that must be allocation free cannot throw new {@link AssertionError}. Therefore we convert
  * the allocation of the error and the constructor invocation to a {@link BytecodeExceptionNode}
  * that is later lowered to either the allocation-free or the allocating variants in
- * {@link ImplicitExceptions}.
+ * {@link ImplicitExceptionRuntimeCalls}.
  *
  * We only intrinsify the two most common constructors: the nullary constructor (no parameters), and
  * the constructor that takes a single Object parameter. The other variants are not used in
@@ -74,7 +75,7 @@ public class ImplicitAssertionsPhase extends BasePhase<CoreProviders> {
     protected void run(StructuredGraph graph, CoreProviders context) {
         if (GuestAnnotationAccess.isAnnotationPresent(graph.method().getDeclaringClass(), FactoryMethodMarker.class)) {
             /*
-             * Factory methods, which includes methods in ImplicitExceptions, are the methods that
+             * Factory methods, which includes methods in ImplicitExceptionRuntimeCalls, are the methods that
              * actually perform the allocations at run time.
              */
             return;

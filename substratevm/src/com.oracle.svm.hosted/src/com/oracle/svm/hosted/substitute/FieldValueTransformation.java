@@ -138,7 +138,8 @@ public class FieldValueTransformation {
          */
         ResolvedJavaType actualType = getActualType(newValue);
         VMError.guarantee(actualType != null);
-        if (actualType.equals(GuestAccess.get().lookupType(JavaConstantWrapper.class))) {
+        // JavaConstantWrapper is a builder-only adapter for the legacy transformer API.
+        if (!GuestAccess.get().isFullyIsolated() && actualType.equals(GuestAccess.get().lookupType(JavaConstantWrapper.class))) {
             throw UserError.abort("Field value transformer %s returned %s value instead of returning the JavaConstant directly.",
                             fieldValueTransformer.getClass().getName(), JavaConstantWrapper.class.getSimpleName(), JVMCIReflectionUtil.getTypeName(transformedValueAllowedType), field.format("%H.%n"));
         }

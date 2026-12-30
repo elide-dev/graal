@@ -1,0 +1,13 @@
+# Linux glibc namespaces use an Lmid_t with the width of a signed word.
+# Both functions can take the loader lock.
+module svm_dlfcn_glibc target=x86_64-unknown-linux-gnu java_package=com.oracle.svm.guest.staging.core.posix.headers java_class=GlibcLoader c_context=com.oracle.svm.guest.staging.core.posix.headers.PosixDirectives c_library=dl
+import dlmopen return=ptr<void> error=no_failure native_leaf=false@explicit_contract
+  param lmid type=isize
+  param file type=ptr<char> nullable=true ownership=borrowed access=read
+  param mode type=i32
+end
+import dlinfo return=i32 error=no_failure native_leaf=false@explicit_contract
+  param handle type=ptr<void>
+  param request type=i32
+  param info type=ptr<void> nullable=false ownership=borrowed access=write
+end

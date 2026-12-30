@@ -27,9 +27,10 @@ package com.oracle.svm.core.posix.cosmo.headers;
 
 import org.graalvm.nativeimage.c.CContext;
 import org.graalvm.nativeimage.c.constant.CConstant;
-import org.graalvm.nativeimage.c.function.CFunction;
 import org.graalvm.nativeimage.c.type.CCharPointer;
+import org.graalvm.nativeimage.c.type.VoidPointer;
 import org.graalvm.word.PointerBase;
+import org.graalvm.word.impl.Word;
 
 // Checkstyle: stop
 
@@ -55,18 +56,27 @@ public class Dlfcn {
     @CConstant
     public static native PointerBase RTLD_DEFAULT();
 
-    @CFunction("cosmo_dlopen")
-    public static native PointerBase dlopen(CCharPointer file, int mode);
+    private static VoidPointer asVoidPointer(PointerBase value) {
+        return Word.pointer(value.rawValue());
+    }
 
-    @CFunction("cosmo_dlclose")
-    public static native int dlclose(PointerBase handle);
+    public static PointerBase dlopen(CCharPointer file, int mode) {
+        return CosmoLoader.cosmo_dlopen(file, mode);
+    }
 
-    @CFunction("cosmo_dlsym")
-    public static native PointerBase dlsym(PointerBase handle, CCharPointer name);
+    public static int dlclose(PointerBase handle) {
+        return CosmoLoader.cosmo_dlclose(asVoidPointer(handle));
+    }
 
-    @CFunction("cosmo_dltramp")
-    public static native PointerBase dltramp(PointerBase function);
+    public static PointerBase dlsym(PointerBase handle, CCharPointer name) {
+        return CosmoLoader.cosmo_dlsym(asVoidPointer(handle), name);
+    }
 
-    @CFunction("cosmo_dlerror")
-    public static native CCharPointer dlerror();
+    public static PointerBase dltramp(PointerBase function) {
+        return CosmoLoader.cosmo_dltramp(asVoidPointer(function));
+    }
+
+    public static CCharPointer dlerror() {
+        return CosmoLoader.cosmo_dlerror();
+    }
 }

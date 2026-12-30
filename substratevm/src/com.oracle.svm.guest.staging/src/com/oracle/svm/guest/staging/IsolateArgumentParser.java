@@ -101,7 +101,17 @@ public final class IsolateArgumentParser {
     private static final CGlobalData<CIntPointer> OPTION_NAME_POSITIONS = CGlobalDataFactory.createBytes(IsolateArgumentParser::createOptionNamePosition);
     private static final CGlobalData<CCharPointer> OPTION_TYPES = CGlobalDataFactory.createBytes(IsolateArgumentParser::createOptionTypes);
 
-    /** The default values are created in {@code RuntimeOptionsFeature}. */
+    /** A standalone image builds the native defaults in the VM that owns the option keys. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static final class StandaloneDefaults {
+        private static final CGlobalData<CLongPointer> VALUES = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultValues);
+        private static final CGlobalData<CCharPointer> STRINGS = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultStrings);
+
+        private StandaloneDefaults() {
+        }
+    }
+
+    /** Layered images resolve the application layer symbols through the builder. */
     public interface DefaultValuesProvider {
         CGlobalData<CLongPointer> getDefaultValues();
 
@@ -148,12 +158,12 @@ public final class IsolateArgumentParser {
 
     @GuestFold
     static CGlobalData<CLongPointer> getDefaultValues() {
-        return ImageSingletons.lookup(DefaultValuesProvider.class).getDefaultValues();
+        return BuilderImageLayerBuildingSupport.buildingImageLayer() ? ImageSingletons.lookup(DefaultValuesProvider.class).getDefaultValues() : StandaloneDefaults.VALUES;
     }
 
     @GuestFold
     static CGlobalData<CCharPointer> getDefaultStrings() {
-        return ImageSingletons.lookup(DefaultValuesProvider.class).getDefaultStrings();
+        return BuilderImageLayerBuildingSupport.buildingImageLayer() ? ImageSingletons.lookup(DefaultValuesProvider.class).getDefaultStrings() : StandaloneDefaults.STRINGS;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

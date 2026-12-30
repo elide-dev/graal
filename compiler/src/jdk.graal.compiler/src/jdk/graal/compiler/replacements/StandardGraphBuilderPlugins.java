@@ -303,7 +303,7 @@ public class StandardGraphBuilderPlugins {
         registerMathPlugins(plugins, useExactMathPlugins);
         registerStrictMathPlugins(plugins);
         registerUnsignedMathPlugins(plugins);
-        registerStringPlugins(plugins, snippetReflection, supportsStubBasedPlugins);
+        registerStringPlugins(plugins, supportsStubBasedPlugins);
         registerCharacterPlugins(plugins);
         registerCharacterDataLatin1Plugins(plugins);
         registerShortPlugins(plugins);
@@ -514,11 +514,10 @@ public class StandardGraphBuilderPlugins {
         });
     }
 
-    private static void registerStringPlugins(InvocationPlugins plugins, SnippetReflectionProvider snippetReflection, boolean supportsStubBasedPlugins) {
+    private static void registerStringPlugins(InvocationPlugins plugins, boolean supportsStubBasedPlugins) {
         final Registration r = new Registration(plugins, String.class);
         if (!LibGraalSupport.inLibGraalRuntime()) {
-            // These intrinsics require converting constants to String objects in
-            // the current heap which is not not supported on libgraal.
+            // These intrinsics need access to string constants, which libgraal does not provide.
             r.register(new InvocationPlugin("hashCode", Receiver.class) {
                 @Override
                 public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
@@ -533,11 +532,13 @@ public class StandardGraphBuilderPlugins {
             r.register(new InvocationPlugin("intern", Receiver.class) {
                 @Override
                 public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                    String s = asConstantObject(b, String.class, receiver.get(false));
-                    if (s != null) {
-                        JavaConstant interned = snippetReflection.forObject(s.intern());
-                        b.addPush(JavaKind.Object, b.add(ConstantNode.forConstant(interned, b.getMetaAccess(), b.getGraph())));
-                        return true;
+                    JavaConstant value = receiver.get(false).asJavaConstant();
+                    if (value != null && value.isNonNull()) {
+                        JavaConstant interned = b.getSnippetReflection().internString(value);
+                        if (interned != null) {
+                            b.addPush(JavaKind.Object, b.add(ConstantNode.forConstant(interned, b.getMetaAccess(), b.getGraph())));
+                            return true;
+                        }
                     }
                     return false;
                 }

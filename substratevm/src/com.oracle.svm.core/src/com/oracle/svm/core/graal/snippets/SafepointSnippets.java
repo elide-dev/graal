@@ -43,6 +43,7 @@ import com.oracle.svm.core.nodes.foreign.MemoryArenaValidInScopeNode;
 import com.oracle.svm.core.thread.SafepointCheckCounter;
 import com.oracle.svm.core.thread.SafepointSlowpath;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.debug.GraalError;
@@ -78,7 +79,7 @@ public final class SafepointSnippets extends SubstrateTemplates implements Snipp
     private static void safepointSnippet() {
         final boolean needSlowPath = SafepointCheckNode.test();
         if (BranchProbabilityNode.probability(BranchProbabilityNode.VERY_SLOW_PATH_PROBABILITY, needSlowPath)) {
-            callSlowPathSafepointCheck(SafepointSlowpath.ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV);
+            callSlowPathSafepointCheck(safepointSlowPathDescriptor());
         }
     }
 
@@ -88,6 +89,11 @@ public final class SafepointSnippets extends SubstrateTemplates implements Snipp
         locations[newLength - 2] = SafepointCheckCounter.getLocationIdentity();
         locations[newLength - 1] = new FieldLocationIdentity(memorySessionImplStateField);
         return locations;
+    }
+
+    @Fold
+    static ForeignCallDescriptor safepointSlowPathDescriptor() {
+        return SafepointSlowpath.ForeignCalls.ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV;
     }
 
     @NodeIntrinsic(value = ForeignCallNode.class)
@@ -114,7 +120,7 @@ class SafepointFeature implements InternalFeature {
 
     @Override
     public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
-        foreignCalls.register(SafepointSlowpath.FOREIGN_CALLS);
+        foreignCalls.register(SafepointSlowpath.ForeignCalls.FOREIGN_CALLS);
     }
 
     @Override

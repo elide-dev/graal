@@ -37,6 +37,7 @@ import com.oracle.svm.graal.aarch64.AArch64CPUFeatureRegionOp;
 import com.oracle.svm.graal.amd64.AMD64CPUFeatureRegionOp;
 import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.core.common.LIRKind;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -104,18 +105,23 @@ class RuntimeCPUFeatureRegionFeature implements InternalFeature {
         });
     }
 
+    private static JavaConstant regionObject(GraphBuilderContext b) {
+        var field = b.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(RuntimeCPUFeatureRegion.class, "INSTANCE"));
+        return b.getConstantReflection().readFieldValue(field, null);
+    }
+
     private static boolean createRegionEnterNode(GraphBuilderContext b, ValueNode first, ValueNode... rest) {
         Enum<?> firstEnum = constValueToEnum(b, first);
         Enum<?>[] restEnum = Arrays.stream(rest).map(n -> constValueToEnum(b, n)).toArray(Enum<?>[]::new);
         EnumSet<?> features = toEnumSet(firstEnum, restEnum);
-        b.addPush(JavaKind.Object, new CPUFeatureRegionEnterNode(features, b.getSnippetReflection().forObject(RuntimeCPUFeatureRegion.INSTANCE)));
+        b.addPush(JavaKind.Object, new CPUFeatureRegionEnterNode(features, regionObject(b)));
         return true;
     }
 
     private static boolean createRegionEnterSetNode(GraphBuilderContext b, ValueNode set) {
         GraalError.guarantee(set.isConstant(), "Must be a constant: %s", set);
         EnumSet<?> features = b.getSnippetReflection().asObject(EnumSet.class, set.asJavaConstant());
-        b.addPush(JavaKind.Object, new CPUFeatureRegionEnterNode(features, b.getSnippetReflection().forObject(RuntimeCPUFeatureRegion.INSTANCE)));
+        b.addPush(JavaKind.Object, new CPUFeatureRegionEnterNode(features, regionObject(b)));
         return true;
     }
 
@@ -167,17 +173,20 @@ class RuntimeCPUFeatureRegionFeature implements InternalFeature {
          * the node as the result lets the corresponding leave plugin recover the entered feature
          * set from its receiver. The node still lowers to a concrete singleton object constant so
          * that frame states have a valid LIR operand when the region local is live in debug info.
+         * A region emitted entirely by a plugin has no Java local and uses a void marker instead.
          */
         protected CPUFeatureRegionEnterNode(EnumSet<?> features, JavaConstant regionObject) {
-            super(TYPE, StampFactory.objectNonNull());
+            super(TYPE, regionObject == null ? StampFactory.forVoid() : StampFactory.objectNonNull());
             this.features = features;
             this.regionObject = regionObject;
         }
 
         @Override
         public void generate(NodeLIRBuilderTool tool) {
-            LIRKind kind = tool.getLIRGeneratorTool().getLIRKind(stamp(NodeView.DEFAULT));
-            tool.setResult(this, new ConstantValue(kind, regionObject));
+            if (regionObject != null) {
+                LIRKind kind = tool.getLIRGeneratorTool().getLIRKind(stamp(NodeView.DEFAULT));
+                tool.setResult(this, new ConstantValue(kind, regionObject));
+            }
 
             Architecture arch = SubstrateTarget.getArchitecture();
             if (arch instanceof AMD64) {
@@ -258,6 +267,22 @@ public final class RuntimeCPUFeatureRegion {
     static final RuntimeCPUFeatureRegion INSTANCE = new RuntimeCPUFeatureRegion();
 
     private RuntimeCPUFeatureRegion() {
+    }
+
+    public static final class GraphBuilder {
+        private GraphBuilder() {
+        }
+
+        /**
+         * Emits a single fixed operation inside a CPU feature region. The caller must guard the
+         * operation with a matching feature check. Emitting both markers here keeps them in the same
+         * block and avoids materializing a region object for a guest intrinsic.
+         */
+        public static void addInRegion(GraphBuilderContext b, EnumSet<?> features, FixedWithNextNode operation) {
+            b.add(new RuntimeCPUFeatureRegionFeature.CPUFeatureRegionEnterNode(features, null));
+            b.add(operation);
+            b.add(new RuntimeCPUFeatureRegionFeature.CPUFeatureRegionLeaveNode(features));
+        }
     }
 
     /**

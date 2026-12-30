@@ -53,6 +53,7 @@ import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.core.util.Counter;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
@@ -66,14 +67,11 @@ import com.oracle.svm.core.heap.ReferenceMapEncoder;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jfr.HasJfrSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.core.util.ByteArrayReader;
-import com.oracle.svm.core.util.Counter;
-import com.oracle.svm.espresso.classfile.Constants;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
@@ -89,6 +87,8 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.code.CompilationResult;
@@ -114,6 +114,7 @@ import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.JavaValue;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class CodeInfoEncoder {
 
@@ -295,17 +296,12 @@ public class CodeInfoEncoder {
      * Java bytecode instructions reference entries in a constant pool via their index.
      */
     public static final class Encoders {
-        static final Class<?> INVALID_CLASS = null;
-        static final String INVALID_METHOD_NAME = "";
-        // This can never be valid since it's not valid to be both PUBLIC and PRIVATE
-        static final int INVALID_METHOD_MODIFIERS = Constants.JVM_RECOGNIZED_METHOD_MODIFIERS;
-        static final String INVALID_METHOD_SIGNATURE = null;
-
-        public record Member(ResolvedJavaMethod method, Class<?> clazz, String name, String signature, int flags) {
+        public record Member(ResolvedJavaMethod method, String name, String signature, int flags) {
         }
 
         public final FrequencyEncoder<JavaConstant> objectConstants;
-        public final FrequencyEncoder<Class<?>> classes;
+        private final FrequencyEncoder<ResolvedJavaType> classes;
+        private ResolvedJavaType[] encodedClasses;
         /**
          * Dedicated encoder for method and field name strings because they have different
          * characteristics than most {@linkplain #otherStrings other strings} and can be separated
@@ -323,7 +319,7 @@ public class CodeInfoEncoder {
         private final FrequencyEncoder<Member> methods;
         private Member[] encodedMethods;
 
-        public Encoders(boolean imageCode, Consumer<Class<?>> classVerifier, boolean forceEncodeAllMethodMetadata) {
+        public Encoders(boolean imageCode, Consumer<ResolvedJavaType> classVerifier, boolean forceEncodeAllMethodMetadata) {
             this.objectConstants = FrequencyEncoder.createEqualityEncoder();
 
             /*
@@ -339,29 +335,29 @@ public class CodeInfoEncoder {
             if (imageCode) {
                 // Ensure that a method id of 0 always means invalid/null.
                 this.methods.addObject(null);
-                this.classes.addObject(INVALID_CLASS);
-                this.memberNames.addObject(INVALID_METHOD_NAME);
+                this.classes.addObject(null);
+                this.memberNames.addObject(FrameSourceInfo.INVALID_METHOD_NAME);
                 if (forceEncodeAllMethodMetadata) {
-                    this.otherStrings.addObject(INVALID_METHOD_SIGNATURE);
+                    this.otherStrings.addObject(FrameSourceInfo.INVALID_METHOD_SIGNATURE);
                 }
             }
         }
 
-        public void addMethod(ResolvedJavaMethod method, Class<?> clazz, String name, String signature, int flags) {
+        public void addMethod(ResolvedJavaMethod method, String name, String signature, int flags) {
             VMError.guarantee(SubstrateUtil.HOSTED, "Runtime code info must reference image methods by id");
 
-            Member member = new Member(Objects.requireNonNull(method), clazz, name, signature, flags);
+            Member member = new Member(Objects.requireNonNull(method), name, signature, flags);
             if (methods.addObject(member)) {
-                classes.addObject(clazz);
+                addClass(method.getDeclaringClass());
                 memberNames.addObject(name);
                 /* Signatures are stored in the method table: see MethodDescriptors. */
             }
         }
 
-        public int findMethodIndex(ResolvedJavaMethod method, Class<?> clazz, String name, String signature, int flags, boolean optional) {
+        public int findMethodIndex(ResolvedJavaMethod method, String name, String signature, int flags, boolean optional) {
             VMError.guarantee(SubstrateUtil.HOSTED, "Runtime code info must obtain method ids from image code info");
 
-            Member member = new Member(Objects.requireNonNull(method), clazz, name, signature, flags);
+            Member member = new Member(Objects.requireNonNull(method), name, signature, flags);
             return optional ? methods.findIndex(member) : methods.getIndex(member);
         }
 
@@ -370,10 +366,42 @@ public class CodeInfoEncoder {
             return Stream.of(encodedMethods).map(m -> (m != null) ? m.method() : null).toArray(ResolvedJavaMethod[]::new);
         }
 
+        /** All build-time keys describe the original guest type, including substituted classes. */
+        public void addClass(ResolvedJavaType type) {
+            classes.addObject(OriginalClassProvider.getOriginalType(type));
+        }
+
+        public int classIndex(ResolvedJavaType type) {
+            return classes.getIndex(type == null ? null : OriginalClassProvider.getOriginalType(type));
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public ResolvedJavaType[] getEncodedClasses() {
+            VMError.guarantee(encodedClasses != null, "class table has not been encoded");
+            return encodedClasses;
+        }
+
+        /**
+         * Only a shared VM can materialize the class table as a builder-side Class array. An
+         * isolated build installs the same ordered table directly into the guest ImageCodeInfo.
+         */
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public Class<?>[] encodeClasses() {
+            encodedClasses = encodeArray(classes, ResolvedJavaType[]::new);
+            if (GuestAccess.get().isFullyIsolated()) {
+                return null;
+            }
+            Class<?>[] result = new Class<?>[encodedClasses.length];
+            for (int i = 0; i < result.length; i++) {
+                result[i] = encodedClasses[i] == null ? null : OriginalClassProvider.getJavaClass(encodedClasses[i]);
+            }
+            return result;
+        }
+
         public Encodings encodeAll() {
             return new Encodings(
                             encodeArray(objectConstants, JavaConstant[]::new),
-                            encodeArray(classes, Class[]::new),
+                            SubstrateUtil.HOSTED && classes != null ? encodeClasses() : null,
                             encodeArray(memberNames, String[]::new),
                             encodeArray(otherStrings, String[]::new));
         }
@@ -451,9 +479,10 @@ public class CodeInfoEncoder {
             final boolean shortSignatureOffsets = signatureOffsets != null && signatureRecordsLength <= 0xffff;
             UnsafeArrayTypeWriter writer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
             assert encodedMethods[0] == null : "id 0 must mean invalid";
-            encodeMethod(writer, INVALID_CLASS, INVALID_METHOD_NAME, 0, INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
+            encodeMethod(writer, null, FrameSourceInfo.INVALID_METHOD_NAME, 0, FrameSourceInfo.INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
             for (int id = 1; id < encodedMethods.length; id++) {
-                encodeMethod(writer, encodedMethods[id].clazz, encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags, shortClassIndexes,
+                encodeMethod(writer, encodedMethods[id].method().getDeclaringClass(), encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags,
+                                shortClassIndexes,
                                 shortNameIndexes, shortSignatureOffsets);
             }
             if (!shouldEncodeMethodSignatureAndModifiers()) {
@@ -498,9 +527,9 @@ public class CodeInfoEncoder {
             }
         }
 
-        private void encodeMethod(UnsafeArrayTypeWriter writer, Class<?> clazz, String name, int signatureOffset, int flags, boolean shortClassIndexes, boolean shortNameIndexes,
+        private void encodeMethod(UnsafeArrayTypeWriter writer, ResolvedJavaType clazz, String name, int signatureOffset, int flags, boolean shortClassIndexes, boolean shortNameIndexes,
                         boolean shortSignatureOffsets) {
-            int classIndex = classes.getIndex(clazz);
+            int classIndex = classIndex(clazz);
             if (shortClassIndexes) {
                 writer.putU2(classIndex);
             } else {
@@ -518,7 +547,7 @@ public class CodeInfoEncoder {
                 } else {
                     writer.putU4(signatureOffset);
                 }
-                assert TypeConversion.isU2(flags) || flags == INVALID_METHOD_MODIFIERS;
+                assert TypeConversion.isU2(flags) || flags == FrameSourceInfo.INVALID_METHOD_MODIFIERS;
                 writer.putU2(flags & 0xffff);
             }
         }
@@ -598,11 +627,7 @@ public class CodeInfoEncoder {
 
     @Fold
     public static boolean shouldEncodeMethodSignatureAndModifiers() {
-        /*
-         * JFR stack traces need the method signature and modifiers. By default, we don't include
-         * this extra metadata as it increases the binary size.
-         */
-        return HasJfrSupport.get();
+        return CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers();
     }
 
     public static int getEntryOffset(Infopoint infopoint) {

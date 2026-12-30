@@ -73,7 +73,7 @@ public class FoldedReflectionFeature implements InternalFeature {
      * Patterns that are skipped because they cause an increase of reachable methods if the
      * generated configuration is used as input for the same build that generated it.
      */
-    private static final List<String> SKIPPED_PATTERNS = Arrays.asList("com.oracle.svm.core.snippets.ImplicitExceptions", "sun.misc.Unsafe");
+    private static final List<String> SKIPPED_PATTERNS = Arrays.asList("com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls", "sun.misc.Unsafe");
 
     /**
      * Executables found in the image heap via object replacer.

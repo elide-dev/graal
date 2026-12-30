@@ -31,6 +31,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
 
 /**
  * An in-progress stack walk over physical Java frames. The size of this data structure can be

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,27 +28,27 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import java.util.function.IntConsumer;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.shared.AlwaysInline;
-import com.oracle.svm.shared.NeverInline;
-import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.core.heap.ReferenceInternals;
+import com.oracle.svm.core.heap.StoredContinuationAccess;
+import com.oracle.svm.core.thread.ContinuationSupport;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder.InstanceReferenceMap;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
+import com.oracle.svm.guest.staging.core.heap.Pod;
+import com.oracle.svm.guest.staging.core.heap.PodReferenceMapDecoder;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
-import com.oracle.svm.guest.staging.core.heap.Pod;
-import com.oracle.svm.core.heap.PodReferenceMapDecoder;
-import com.oracle.svm.core.heap.ReferenceInternals;
-import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
-import com.oracle.svm.core.heap.StoredContinuationAccess;
-import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.guest.staging.hub.HubType;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.nodes.java.ArrayLengthNode;

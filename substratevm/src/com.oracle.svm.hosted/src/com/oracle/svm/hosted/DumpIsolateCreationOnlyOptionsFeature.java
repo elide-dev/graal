@@ -34,12 +34,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
 import com.oracle.svm.core.BuildArtifacts;
+import com.oracle.svm.guest.staging.option.RuntimeOptionSetup;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.shared.option.HostedOptionKey;
-import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
-import com.oracle.svm.guest.staging.option.RuntimeOptionParser;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.options.Option;
 
@@ -61,22 +61,13 @@ public class DumpIsolateCreationOnlyOptionsFeature implements InternalFeature {
         Path dumpPath = NativeImageGenerator.getOutputDirectory().resolve("isolate-creation-only-options.txt");
         try (OutputStream out = Files.newOutputStream(dumpPath, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
                         BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8))) {
-            RuntimeOptionParser.singleton().getDescriptors().forEach(descriptor -> {
-                if (!(descriptor.getOptionKey() instanceof RuntimeOptionKey<?> runtimeOptionKey)) {
-                    return;
-                }
-                if (!runtimeOptionKey.isIsolateCreationOnly()) {
-                    return;
-                }
-                try {
-                    writer.append(descriptor.getOptionValueType().getCanonicalName());
-                    writer.append(' ');
-                    writer.append(descriptor.getName());
-                    writer.newLine();
-                } catch (IOException e) {
-                    throw VMError.shouldNotReachHere(e);
-                }
-            });
+            GuestAccess guest = GuestAccess.get();
+            var getOptions = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "isolateCreationOnlyOptions");
+            var lines = guest.asGuestArrayElements(guest.invokeStatic(getOptions), guest.elements.java_lang_String);
+            for (String option : lines.map(guest::asHostString).toList()) {
+                writer.append(option);
+                writer.newLine();
+            }
         } catch (IOException e) {
             throw VMError.shouldNotReachHere(e);
         }

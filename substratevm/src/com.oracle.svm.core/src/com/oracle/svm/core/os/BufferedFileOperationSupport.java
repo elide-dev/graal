@@ -44,6 +44,7 @@ import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.UninterruptibleUtils;
@@ -467,6 +468,7 @@ class BufferedFileOperationFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (RawFileOperationSupport.isPresent()) {
             ImageSingletons.add(BufferedFileOperationSupportHolder.class, new BufferedFileOperationSupportHolder());
+            GuestImageSingletonSupport.installRuntimeInstance(BufferedFileOperationSupportHolder.class, BufferedFileOperationSupportHolder.class);
         }
     }
 }

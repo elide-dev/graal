@@ -31,7 +31,6 @@ import java.nio.file.FileSystems;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -40,7 +39,6 @@ import java.util.function.Predicate;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.dynamicaccess.ForeignAccess;
 import org.graalvm.nativeimage.dynamicaccess.JNIAccess;
 import org.graalvm.nativeimage.dynamicaccess.ReflectiveAccess;
@@ -83,10 +81,6 @@ public final class GuestFeatureImpl {
         public ClassLoader getApplicationClassLoader() {
             return GuestFeatureHandler.singleton().classLoaders[GuestFeatureHandler.singleton().classLoaders.length - 1];
         }
-
-        static UnsupportedOperationException unsupported() {
-            return new UnsupportedOperationException("Feature access is not implemented in the guest context.");
-        }
     }
 
     abstract static class RegistrationAccessBase extends FeatureAccessImpl {
@@ -114,7 +108,7 @@ public final class GuestFeatureImpl {
 
         public AfterRegistrationAccessImpl(ReflectiveAccess reflectiveAccess, ResourceAccess resourceAccess, JNIAccess jniAccess, ForeignAccess foreignAccess) {
             this.reflectiveAccess = reflectiveAccess;
-            this.resourceAccess = new GuestResourceAccess(resourceAccess);
+            this.resourceAccess = resourceAccess;
             this.jniAccess = jniAccess;
             this.foreignAccess = foreignAccess;
         }
@@ -137,28 +131,6 @@ public final class GuestFeatureImpl {
         @Override
         public ForeignAccess getForeignAccess() {
             return foreignAccess;
-        }
-    }
-
-    private static final class GuestResourceAccess implements ResourceAccess {
-        private final ResourceAccess resourceAccess;
-
-        GuestResourceAccess(ResourceAccess resourceAccess) {
-            this.resourceAccess = resourceAccess;
-        }
-
-        @Override
-        public void register(AccessCondition condition, Module module, String glob) {
-            if (module == null || !module.isNamed()) {
-                resourceAccess.register(condition, glob);
-            } else {
-                throw FeatureAccessImpl.unsupported();
-            }
-        }
-
-        @Override
-        public void registerResourceBundle(AccessCondition condition, ResourceBundle... bundles) {
-            resourceAccess.registerResourceBundle(condition, bundles);
         }
     }
 

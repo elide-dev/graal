@@ -24,14 +24,12 @@
  */
 package com.oracle.svm.hosted.code;
 
-import com.oracle.svm.hosted.CEntryPointBuiltinImplementationGuestValue;
 import static com.oracle.svm.core.UninterruptibleAnnotationUtils.isUninterruptible;
 
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
-import com.oracle.svm.core.BuilderUtil;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.IsolateThread;
@@ -45,17 +43,19 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.guest.staging.c.function.CEntryPointBuiltins;
-import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
-import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoEpilogue;
-import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoPrologue;
-import com.oracle.svm.guest.staging.c.function.CEntryPointSetup;
-import com.oracle.svm.core.code.IsolateEnterStub;
+import com.oracle.svm.core.BuilderUtil;
 import com.oracle.svm.core.graal.nodes.CEntryPointLeaveNode;
 import com.oracle.svm.core.graal.nodes.CEntryPointLeaveNode.LeaveAction;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.replacements.SubstrateGraphKit;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.c.function.CEntryPointBuiltins;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoEpilogue;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoPrologue;
+import com.oracle.svm.guest.staging.c.function.CEntryPointSetup;
+import com.oracle.svm.guest.staging.core.code.IsolateEnterStub;
+import com.oracle.svm.hosted.CEntryPointBuiltinImplementationGuestValue;
 import com.oracle.svm.hosted.c.CInterfaceWrapper;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.ElementInfo;
@@ -63,8 +63,9 @@ import com.oracle.svm.hosted.c.info.EnumInfo;
 import com.oracle.svm.hosted.phases.CInterfaceEnumTool;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.core.common.calc.FloatConvert;
@@ -88,7 +89,6 @@ import jdk.graal.compiler.nodes.java.ExceptionObjectNode;
 import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.meta.ConstantPool;
 import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -132,9 +132,9 @@ public final class CEntryPointCallStubMethod extends EntryPointCallStubMethod {
     }
 
     static CEntryPointCallStubMethod create(BigBang bb, AnalysisMethod targetMethod, CEntryPointData entryPointData, List<AnnotationValue> injectedAnnotations) {
-        MetaAccessProvider originalMetaAccess = GuestAccess.get().getProviders().getMetaAccess();
-        ResolvedJavaType declaringClass = originalMetaAccess.lookupJavaType(IsolateEnterStub.class);
-        ConstantPool constantPool = IsolateEnterStub.getConstantPool(originalMetaAccess);
+        ResolvedJavaType declaringClass = GuestAccess.get().lookupType(IsolateEnterStub.class);
+        // The generated wrapper uses the guest holder's constructor constant pool.
+        ConstantPool constantPool = JVMCIReflectionUtil.getDeclaredConstructor(declaringClass).getConstantPool();
         return new CEntryPointCallStubMethod(entryPointData, targetMethod, declaringClass, constantPool, bb.getMetaAccess(), injectedAnnotations);
     }
 

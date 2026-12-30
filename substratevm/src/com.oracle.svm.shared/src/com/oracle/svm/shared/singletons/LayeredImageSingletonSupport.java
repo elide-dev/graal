@@ -41,6 +41,11 @@ public interface LayeredImageSingletonSupport {
         return ImageSingletons.lookup(LayeredImageSingletonSupport.class);
     }
 
+    /** Resolves a lookup folded into runtime code in a single-image build. */
+    static <T> T lookupForRuntime(Class<T> key) {
+        return singleton().lookup(key, true, false);
+    }
+
     /**
      * This method is intended to be used in special situations during the building process to
      * access singletons which (1) are only allowed to be accessed at runtime

@@ -28,6 +28,8 @@ import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
 
+import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Delete;
@@ -38,8 +40,6 @@ import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.code.CodeInvalidationEpoch;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.Deoptimizer;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
-import com.oracle.svm.core.stack.JavaFrameAnchor;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.shared.util.VMError;
@@ -145,6 +145,9 @@ public final class Target_jdk_internal_vm_Continuation {
     }
 
     @Alias
+    public static native boolean yield(Target_jdk_internal_vm_ContinuationScope scope);
+
+    @Alias
     public native Target_jdk_internal_vm_ContinuationScope getScope();
 
     @Alias
@@ -207,7 +210,7 @@ public final class Target_jdk_internal_vm_Continuation {
         try {
             ContinuationInternals.enterSpecial0(c, isContinue);
         } catch (StackOverflowError e) {
-            throw (e == ImplicitExceptions.CACHED_STACK_OVERFLOW_ERROR) ? new StackOverflowError() : e;
+            throw (e == ImplicitExceptionRuntimeCalls.CACHED_STACK_OVERFLOW_ERROR) ? new StackOverflowError() : e;
         } finally {
             c.overflowCheckState = StackOverflowCheck.singleton().getState();
             StackOverflowCheck.singleton().setState(stateBefore);
@@ -286,9 +289,6 @@ public final class Target_jdk_internal_vm_Continuation {
             cont.pinCount--;
         }
     }
-
-    @Alias
-    static native boolean isPinned(Target_jdk_internal_vm_ContinuationScope scope);
 
     /** Accesses {@link #tail}. */
     @Substitute

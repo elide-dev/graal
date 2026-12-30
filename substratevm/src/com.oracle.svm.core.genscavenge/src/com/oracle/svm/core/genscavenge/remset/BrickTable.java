@@ -26,14 +26,15 @@ package com.oracle.svm.core.genscavenge.remset;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
 import com.oracle.svm.core.genscavenge.HeapChunk;
 import com.oracle.svm.core.genscavenge.compacting.ObjectMoveInfo;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.config.ObjectLayout;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -49,7 +50,7 @@ public final class BrickTable {
 
     /** @return The table index for the object at the given address. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static UnsignedWord getIndex(AlignedHeapChunk.AlignedHeader chunk, Pointer pointer) {
+    public static UnsignedWord getIndex(AlignedHeader chunk, Pointer pointer) {
         Pointer objectsStart = AlignedHeapChunk.getObjectsStart(chunk);
         UnsignedWord index = pointer.subtract(objectsStart).unsignedDivide(BYTES_COVERED_BY_ENTRY);
         assert index.aboveOrEqual(0) && index.belowThan(getLength()) : "index out of range";
@@ -69,7 +70,7 @@ public final class BrickTable {
      *         entry at the given index.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static Pointer getEntry(AlignedHeapChunk.AlignedHeader chunk, UnsignedWord index) {
+    public static Pointer getEntry(AlignedHeader chunk, UnsignedWord index) {
         short entry = getBrickTableStart(chunk).readShort(index.multiply(ENTRY_SIZE_BYTES));
         int offset = (entry & 0xffff) * ObjectLayout.singleton().getAlignment();
         return HeapChunk.asPointer(chunk).add(offset);
@@ -80,7 +81,7 @@ public final class BrickTable {
      * entry at the given index.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static void setEntry(AlignedHeapChunk.AlignedHeader chunk, UnsignedWord index, Pointer pointer) {
+    public static void setEntry(AlignedHeader chunk, UnsignedWord index, Pointer pointer) {
         UnsignedWord offset = pointer.subtract(HeapChunk.asPointer(chunk));
         int alignment = ObjectLayout.singleton().getAlignment();
         short entry = (short) offset.unsignedDivide(alignment).rawValue();
@@ -89,7 +90,7 @@ public final class BrickTable {
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static Pointer getBrickTableStart(AlignedHeapChunk.AlignedHeader chunk) {
+    private static Pointer getBrickTableStart(AlignedHeader chunk) {
         return AlignedChunkRememberedSet.getCardTableStart(chunk);
     }
 

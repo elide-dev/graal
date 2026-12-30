@@ -42,6 +42,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.RuntimeRandomness;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.ImageSingletonLoader;
@@ -85,8 +86,16 @@ public final class StringInternSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setImageInternedStrings(String[] newImageInternedStrings) {
-        assert !ImageLayerBuildingSupport.buildingImageLayer();
-        getImageInternedStringsImpl().setImageInternedStrings(newImageInternedStrings);
+        String[] sorted = newImageInternedStrings.clone();
+        Arrays.sort(sorted);
+        setSortedImageInternedStrings(sorted);
+    }
+
+    /** Installs a fresh array of guest strings sorted by the builder in String.compareTo order. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void setSortedImageInternedStrings(String[] sorted) {
+        assert !BuilderImageLayerBuildingSupport.buildingImageLayer();
+        getImageInternedStringsImpl().setImageInternedStrings(sorted);
     }
 
     @SuppressWarnings("unchecked")
@@ -115,6 +124,7 @@ public final class StringInternSupport {
             currentLayerInternedStrings = layerInternedStrings.stream().filter(value -> !priorInternedStrings.contains(value)).toArray(String[]::new);
         }
 
+        Arrays.sort(currentLayerInternedStrings);
         getImageInternedStringsImpl().setImageInternedStrings(currentLayerInternedStrings);
 
         if (ImageLayerBuildingSupport.buildingSharedLayer()) {
@@ -141,6 +151,14 @@ public final class StringInternSupport {
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void forEachContainerObject(Consumer<Object> consumer) {
         getImageInternedStringsImpl().forEachContainerObject(consumer);
+    }
+
+    /** The storage may consist of more than one object for a custom intern table. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static Object[] getContainerObjects() {
+        List<Object> storage = new ArrayList<>();
+        forEachContainerObject(storage::add);
+        return storage.toArray();
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

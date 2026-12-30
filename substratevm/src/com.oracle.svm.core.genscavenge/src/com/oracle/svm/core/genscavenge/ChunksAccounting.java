@@ -27,9 +27,11 @@ package com.oracle.svm.core.genscavenge;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.UnsignedWord;
-
-import com.oracle.svm.shared.Uninterruptible;
 import org.graalvm.word.impl.Word;
+
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.shared.Uninterruptible;
 
 /**
  * Accounting for a {@link Space} or {@link Generation}. For the eden space, the values are
@@ -86,7 +88,7 @@ final class ChunksAccounting {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    void noteAlignedHeapChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    void noteAlignedHeapChunk(AlignedHeader chunk) {
         noteAlignedHeapChunkWithCommittedSize(AlignedHeapChunk.getCommittedSize(chunk));
     }
 
@@ -100,7 +102,7 @@ final class ChunksAccounting {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    void unnoteAlignedHeapChunk(AlignedHeapChunk.AlignedHeader chunk) {
+    void unnoteAlignedHeapChunk(AlignedHeader chunk) {
         unnoteAlignedHeapChunkWithCommittedSize(AlignedHeapChunk.getCommittedSize(chunk));
     }
 
@@ -122,7 +124,7 @@ final class ChunksAccounting {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    void noteUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader chunk) {
+    void noteUnalignedHeapChunk(UnalignedHeader chunk) {
         noteUnalignedHeapChunkWithSize(HeapChunk.getSize(chunk));
     }
 
@@ -136,7 +138,7 @@ final class ChunksAccounting {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    void unnoteUnalignedHeapChunk(UnalignedHeapChunk.UnalignedHeader chunk) {
+    void unnoteUnalignedHeapChunk(UnalignedHeader chunk) {
         unnoteUnaligned(HeapChunk.getSize(chunk));
     }
 

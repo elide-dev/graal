@@ -1,0 +1,32 @@
+{
+  "reflection": [
+    {
+      "condition": { "typeReached": "probe.GuestApplication$Trigger" },
+      "type": "probe.GuestApplication$BrokenPlugin"
+    },
+    {
+      "condition": { "typeReached": "probe.GuestApplication$Trigger" },
+      "type": "probe.GuestRegistrations$Configured",
+      "fields": [{ "name": "value" }],
+      "methods": [
+        { "name": "<init>", "parameterTypes": ["int"] },
+        { "name": "plus", "parameterTypes": ["int"] }
+      ]
+    }
+  ],
+  "foreign": {
+    "downcalls": [
+      {
+        "condition": { "typeReached": "probe.GuestApplication$Trigger" },
+        "returnType": "jlong",
+        "parameterTypes": ["jlong"]
+      }
+    ],
+    "directUpcalls": [
+      {
+        "class": "probe.GuestApplication",
+        "method": "increment"
+      }
+    ]
+  }
+}

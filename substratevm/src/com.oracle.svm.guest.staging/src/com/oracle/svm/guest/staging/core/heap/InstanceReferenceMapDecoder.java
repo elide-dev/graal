@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,24 +26,41 @@ package com.oracle.svm.guest.staging.core.heap;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
-import org.graalvm.word.impl.Word;
 import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.guest.staging.core.c.NonmovableArray;
-import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
+import com.oracle.svm.shared.util.NumUtil;
+import com.oracle.svm.shared.util.VMError;
 
 @DuplicatedInNativeCode
 public class InstanceReferenceMapDecoder {
     @DuplicatedInNativeCode //
     public static final int REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT = 2;
+
+    /**
+     * Computes a compressed, heap-base relative offset that points to the start of an
+     * {@link InstanceReferenceMap}. Due to the compression, all {@link InstanceReferenceMap}s must
+     * be within the first 16 GB of the heap base.
+     *
+     * @param uncompressedOffset heap-base relative offset of an {@link InstanceReferenceMap}.
+     */
+    public static int computeReferenceMapCompressedOffset(long uncompressedOffset) {
+        long compressedOffset = uncompressedOffset >>> REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
+        assert uncompressedOffset == (compressedOffset << REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT) : "wrong alignment";
+
+        VMError.guarantee(NumUtil.isUInt(compressedOffset), "Compressed reference map offset is not within unsigned integer range");
+        return (int) compressedOffset;
+    }
 
     public static final int MAP_HEADER_SIZE = 4;
     public static final int MAP_ENTRY_SIZE = 8;
@@ -54,7 +71,7 @@ public class InstanceReferenceMapDecoder {
         walkReferencesInline(baseAddress, referenceMap, visitor, holderObject);
     }
 
-    /** This code is duplicated in {@code SubstrateObjectCloneSnippets}. */
+    /** This code is duplicated in {@code ObjectCloneRuntimeCalls}. */
     @AlwaysInline("de-virtualize calls to ObjectReferenceVisitor")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static void walkReferencesInline(Pointer baseAddress, InstanceReferenceMap referenceMap, ObjectReferenceVisitor visitor, Object holderObject) {

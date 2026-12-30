@@ -33,7 +33,7 @@ import org.graalvm.nativeimage.c.constant.CEnum;
 import org.graalvm.nativeimage.c.constant.CEnumValue;
 import org.graalvm.nativeimage.impl.CConstantValueSupport;
 
-import com.oracle.svm.core.c.enums.CEnumRuntimeData;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumRuntimeData;
 import com.oracle.svm.hosted.c.info.ConstantInfo;
 import com.oracle.svm.hosted.c.info.EnumInfo;
 import com.oracle.svm.hosted.phases.CInterfaceInvocationPlugin;
@@ -99,7 +99,7 @@ public final class CConstantValueSupportImpl implements CConstantValueSupport {
         EnumInfo enumInfo = (EnumInfo) nativeLibraries.findElementInfo(enumType);
 
         ResolvedJavaType returnType = (ResolvedJavaType) method.getSignature().getReturnType(method.getDeclaringClass());
-        return (T) getCEnumValue(cEnum, returnType, enumInfo.getRuntimeData());
+        return (T) getCEnumValue(cEnum, returnType, enumInfo.getHostedValues());
     }
 
     private Object getCEnumValue(Enum<?> cEnum, ResolvedJavaType returnType, CEnumRuntimeData data) {

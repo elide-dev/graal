@@ -29,15 +29,13 @@ import java.lang.reflect.Field;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
-import com.oracle.svm.hosted.JNIAccessImpl;
+import com.oracle.svm.hosted.DynamicAccessSupport;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestInvoked;
 import com.oracle.svm.util.GuestType;
-import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.OriginalFieldProvider;
-import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
 import com.oracle.svm.util.dynamicaccess.JVMCIJNIAccess;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -46,7 +44,6 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 
 public final class JVMCIJNIAccessImpl implements JVMCIJNIAccess {
 
-    private JNIAccessImpl jniInstance;
     private static JVMCIJNIAccess instance;
 
     private JVMCIJNIAccessImpl() {
@@ -59,13 +56,6 @@ public final class JVMCIJNIAccessImpl implements JVMCIJNIAccess {
         return instance;
     }
 
-    private JNIAccessImpl jniInstance() {
-        if (jniInstance == null) {
-            jniInstance = JNIAccessImpl.singleton();
-        }
-        return jniInstance;
-    }
-
     public void register(JavaConstant condition, ResolvedJavaType... types) {
         register(JVMCIAccessCondition.guestAccessCondition(condition), types);
     }
@@ -73,21 +63,24 @@ public final class JVMCIJNIAccessImpl implements JVMCIJNIAccess {
     @Override
     public void register(AccessCondition condition, ResolvedJavaType... types) {
         for (ResolvedJavaType type : types) {
-            jniInstance().register(condition, OriginalClassProvider.getJavaClass(type));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following classes for JNI access: " + type);
+            JVMCIRegistrationSupport.forJNI().register(condition, false, type);
         }
     }
 
     @Override
     public void register(AccessCondition condition, ResolvedJavaMethod... methods) {
         for (ResolvedJavaMethod method : methods) {
-            jniInstance().register(condition, OriginalMethodProvider.getJavaMethod(method));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following methods for JNI access: " + method);
+            JVMCIRegistrationSupport.forJNI().register(condition, false, method);
         }
     }
 
     @Override
     public void register(AccessCondition condition, ResolvedJavaField... fields) {
         for (ResolvedJavaField field : fields) {
-            jniInstance().register(condition, OriginalFieldProvider.getJavaField(field));
+            DynamicAccessSupport.printErrorIfSealedOrInvalidCondition(condition, "following fields for JNI access: " + field);
+            JVMCIRegistrationSupport.forJNI().register(condition, false, false, field);
         }
     }
 

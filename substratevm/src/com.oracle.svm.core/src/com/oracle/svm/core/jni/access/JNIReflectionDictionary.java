@@ -28,11 +28,8 @@ import static com.oracle.svm.core.MissingRegistrationUtils.throwMissingRegistrat
 import static com.oracle.svm.core.SubstrateOptions.JNIVerboseLookupErrors;
 
 import java.io.PrintStream;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.MapCursor;
 import org.graalvm.collections.UnmodifiableMapCursor;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -47,11 +44,15 @@ import com.oracle.svm.core.jni.MissingJNIRegistrationUtils;
 import com.oracle.svm.core.jni.headers.JNIFieldId;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.core.metadata.MetadataTracer;
-import com.oracle.svm.core.util.DynamicHubKey;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleClass;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleField;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
+import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethodDescriptor;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.util.DeferredKeyMap;
+import com.oracle.svm.guest.staging.util.DynamicHubKey;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
@@ -60,7 +61,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.Utf8.WrappedAsciiCString;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.util.SignatureUtil;
@@ -71,29 +71,6 @@ import jdk.vm.ci.meta.Signature;
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = MultiLayer.class)
 public final class JNIReflectionDictionary {
-    /**
-     * Enables lookups with {@link WrappedAsciiCString}, which avoids many unnecessary character set
-     * conversions and allocations.
-     *
-     * However, such objects are not supposed to be stored or passed out in any way because their C
-     * memory might be freed. <em>Instead, regular {@link String} objects MUST be used for any other
-     * purpose,</em> also because {@link CharSequence} handling is error-prone since there are no
-     * guarantees that {@link Object#equals} and {@link Object#hashCode} are implemented and
-     * compatible between classes.
-     */
-    static final Equivalence WRAPPED_CSTRING_EQUIVALENCE = new Equivalence() {
-        @Override
-        public boolean equals(Object a, Object b) {
-            return CharSequence.compare((CharSequence) a, (CharSequence) b) == 0;
-        }
-
-        @Override
-        public int hashCode(Object o) {
-            assert o instanceof String || o instanceof WrappedAsciiCString;
-            return o.hashCode();
-        }
-    };
-
     private static final JNIAccessibleClass NEGATIVE_CLASS_LOOKUP = new JNIAccessibleClass();
 
     public static void create() {
@@ -109,18 +86,7 @@ public final class JNIReflectionDictionary {
         return MultiLayeredImageSingleton.getAllLayers(JNIReflectionDictionary.class);
     }
 
-    private final EconomicMap<CharSequence, JNIAccessibleClass> classesByName = ImageHeapMap.createNonLayeredMap(WRAPPED_CSTRING_EQUIVALENCE);
-
-    /**
-     * The runtime classes map need to be rescanned manually because the
-     * {@link JNIReflectionDictionary#classes} map is only available after compilation.
-     */
-    @Platforms(HOSTED_ONLY.class) //
-    private Consumer<Object> objectRescanner;
-    @Platforms(HOSTED_ONLY.class) //
-    private Consumer<JNIAccessibleClass> methodsFieldRescanner;
-    @Platforms(HOSTED_ONLY.class) //
-    private Consumer<JNIAccessibleClass> fieldsFieldRescanner;
+    private final EconomicMap<CharSequence, JNIAccessibleClass> classesByName = ImageHeapMap.createNonLayeredMap(JNIAccessibleClass.WRAPPED_CSTRING_EQUIVALENCE);
 
     /**
      * JNI registrations are collected during analysis, before final {@link DynamicHub} type IDs are
@@ -176,16 +142,14 @@ public final class JNIReflectionDictionary {
     }
 
     @Platforms(HOSTED_ONLY.class)
-    public JNIAccessibleClass addOrUpdateClass(Class<?> classObj, DynamicHub hub, boolean updatedPreserved, Function<Class<?>, JNIAccessibleClass> mappingFunction) {
+    public JNIAccessibleClass addOrUpdateClass(Class<?> classObj, DynamicHub hub, String jniName, boolean updatedPreserved) {
         assert !isSealed() : "The JNIReflectionDictionary is already sealed";
         DynamicHubKey key = new DynamicHubKey(hub);
         JNIAccessibleClass existing = classes.getHosted(key);
         if (existing == null) {
-            JNIAccessibleClass instance = mappingFunction.apply(classObj);
+            JNIAccessibleClass instance = new JNIAccessibleClass(classObj, updatedPreserved);
             classes.putHosted(key, instance);
-            String name = instance.getJNIName();
-            classesByName.put(name, instance);
-            rescanObject(instance);
+            classesByName.put(jniName, instance);
             return instance;
         } else {
             if (!updatedPreserved) {
@@ -247,11 +211,6 @@ public final class JNIReflectionDictionary {
     public void addLinkage(JNINativeLinkage linkage) {
         assert !isSealed() : "The JNIReflectionDictionary is already sealed";
         nativeLinkages.put(linkage, linkage);
-    }
-
-    @Platforms(HOSTED_ONLY.class)
-    public Iterable<JNIAccessibleClass> getClasses() {
-        return classes.getValues();
     }
 
     @Platforms(HOSTED_ONLY.class)
@@ -460,7 +419,7 @@ public final class JNIReflectionDictionary {
         JNIAccessibleField field = getDeclaredField(classObject, name, isStatic, "getDeclaredFieldID");
         traceFieldAccessIfNeeded(classObject, name, field, field != null && !field.isNegative(), field == null);
         field = checkField(field, classObject, name, reportMissingRegistrationErrors);
-        return (field != null) ? field.getId() : Word.nullPointer();
+        return (field != null) ? (JNIFieldId) field.getId() : Word.nullPointer();
     }
 
     private static JNIAccessibleField findField(Class<?> clazz, CharSequence name, boolean isStatic, String dumpLabel) {
@@ -494,7 +453,7 @@ public final class JNIReflectionDictionary {
         JNIAccessibleField field = checkField(rawField, clazz, name, reportMissingRegistrationErrors);
         boolean match = field != null && field.isDiscoverableIn(clazz);
         traceFieldAccessIfNeeded(clazz, name, field, match, false);
-        return match ? field.getId() : Word.nullPointer();
+        return match ? (JNIFieldId) field.getId() : Word.nullPointer();
     }
 
     private static void traceFieldAccessIfNeeded(Class<?> classObject, CharSequence name, JNIAccessibleField field, boolean match, boolean traceMissing) {
@@ -512,7 +471,7 @@ public final class JNIReflectionDictionary {
                 UnmodifiableMapCursor<CharSequence, JNIAccessibleField> fieldsCursor = clazz.getFields();
                 while (fieldsCursor.advance()) {
                     JNIAccessibleField field = fieldsCursor.getValue();
-                    if (id.equal(field.getId())) {
+                    if (id.equal((JNIFieldId) field.getId())) {
                         VMError.guarantee(!field.isNegative(), "Existing fields can't correspond to a negative query");
                         return (String) fieldsCursor.getKey();
                     }
@@ -542,31 +501,5 @@ public final class JNIReflectionDictionary {
             }
         }
         return null;
-    }
-
-    @Platforms(HOSTED_ONLY.class)
-    public void setObjectRescanners(Consumer<Object> objectRescanner, Consumer<JNIAccessibleClass> methodsFieldRescanner, Consumer<JNIAccessibleClass> fieldsFieldRescanner) {
-        VMError.guarantee(this.objectRescanner == null && this.methodsFieldRescanner == null && this.fieldsFieldRescanner == null, "Cannot set object rescanners again");
-        this.objectRescanner = objectRescanner;
-        this.methodsFieldRescanner = methodsFieldRescanner;
-        this.fieldsFieldRescanner = fieldsFieldRescanner;
-    }
-
-    @Platforms(HOSTED_ONLY.class)
-    void rescanObject(Object object) {
-        VMError.guarantee(objectRescanner != null, "Object rescanner is not initialized");
-        objectRescanner.accept(object);
-    }
-
-    @Platforms(HOSTED_ONLY.class)
-    void rescanMethodsField(JNIAccessibleClass receiver) {
-        VMError.guarantee(methodsFieldRescanner != null, "Methods field rescanner is not initialized");
-        methodsFieldRescanner.accept(receiver);
-    }
-
-    @Platforms(HOSTED_ONLY.class)
-    void rescanFieldsField(JNIAccessibleClass receiver) {
-        VMError.guarantee(fieldsFieldRescanner != null, "Fields field rescanner is not initialized");
-        fieldsFieldRescanner.accept(receiver);
     }
 }

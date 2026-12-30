@@ -28,6 +28,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.PinnedObject;
 import org.graalvm.word.PointerBase;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -94,6 +95,7 @@ final class PinnedPrimitiveArrayViewFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(PrimitiveArrayViewSupport.class)) {
             ImageSingletons.add(PrimitiveArrayViewSupport.class, new PinnedPrimitiveArrayViewSupportImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(PinnedPrimitiveArrayViewSupportImpl.class, PrimitiveArrayViewSupport.class);
         }
     }
 }

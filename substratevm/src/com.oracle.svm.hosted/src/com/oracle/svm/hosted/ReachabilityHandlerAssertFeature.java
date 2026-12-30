@@ -30,6 +30,7 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * Ensure that a {@link org.graalvm.nativeimage.hosted.Feature.DuringAnalysisAccess} object is
@@ -44,10 +45,9 @@ public class ReachabilityHandlerAssertFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(Feature.BeforeAnalysisAccess access) {
-        access.registerSubtypeReachabilityHandler(this::onTypeReachable, Object.class);
-    }
-
-    private void onTypeReachable(DuringAnalysisAccess access, Class<?> cls) {
-        VMError.guarantee(access != null, "DuringAnalysisAccess object is not available when processing class %s.", cls.getName());
+        var config = (FeatureImpl.BeforeAnalysisAccessImpl) access;
+        config.registerSubtypeReachabilityHandler((during, type) -> {
+            VMError.guarantee(during != null, "DuringAnalysisAccess object is not available when processing class %s.", type.toJavaName());
+        }, GuestAccess.get().elements.java_lang_Object);
     }
 }

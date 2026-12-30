@@ -24,26 +24,23 @@
  */
 package com.oracle.svm.hosted.thread;
 
-import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
-import com.oracle.svm.core.deopt.RuntimeAssumptionSupport;
-import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.NewInstanceOfFixedClassFieldValueTransformer;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.JavaThreadsFeature;
-import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.core.deopt.RuntimeAssumptionSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.shared.BuildPhaseProvider;
-import com.oracle.svm.shared.collections.ConcurrentIdentityHashMap;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.ImageSingletonLoader;
@@ -54,13 +51,13 @@ import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ClassUtil;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredFeature
@@ -90,24 +87,36 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
         }
     }
 
+    private JavaConstant mainThread;
+    private JavaConstant systemGroup;
+    private ResolvedJavaType threadType;
+    private ResolvedJavaType threadGroupType;
+    private ResolvedJavaMethod getThreadState;
+
     /**
      * All {@link Thread} objects that are reachable in the image heap. Only unstarted threads,
      * i.e., threads in state NEW, are allowed.
      */
-    final Map<Thread, Boolean> reachableThreads = new ConcurrentIdentityHashMap<>();
+    private final Map<JavaConstant, Boolean> reachableThreads = new ConcurrentHashMap<>();
     /**
      * All {@link ThreadGroup} objects that are reachable in the image heap. The value of the map is
      * a helper object storing information that is used by the field value recomputations.
      */
-    final Map<ThreadGroup, ReachableThreadGroup> reachableThreadGroups = new ConcurrentIdentityHashMap<>();
+    private final Map<JavaConstant, ReachableThreadGroup> reachableThreadGroups = new ConcurrentHashMap<>();
     /** No new threads and thread groups can be discovered after the static analysis. */
     private boolean sealed;
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
         FeatureImpl.DuringSetupAccessImpl access = (FeatureImpl.DuringSetupAccessImpl) a;
-        access.registerObjectReachabilityHandler(this::collectReachableThreads, Thread.class);
-        access.registerObjectReachabilityHandler(this::collectReachableThreadGroups, ThreadGroup.class);
+        GuestAccess guest = GuestAccess.get();
+        mainThread = initialThreadField("mainThread");
+        systemGroup = initialThreadField("systemGroup");
+        threadType = guest.lookupType(Thread.class);
+        threadGroupType = guest.lookupType(ThreadGroup.class);
+        getThreadState = JVMCIReflectionUtil.getUniqueDeclaredMethod(threadType, "getState");
+        access.registerObjectReachabilityHandler(this::collectReachableThreads, threadType);
+        access.registerObjectReachabilityHandler(this::collectReachableThreadGroups, threadGroupType);
 
         /*
          * This currently only means that we don't support setting custom values for
@@ -120,43 +129,20 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
-        a.registerFieldValueTransformer(ReflectionUtil.lookupField(ThreadGroup.class, "ngroups"), new FieldValueTransformerWithAvailability() {
-            // JVMCI migration blocked by GR-72587: Migrate (virtual) thread support for terminus
-
-            /*
-             * We must wait until reachableThreadGroups stabilizes after analysis to replace this
-             * value.
-             */
-            @Override
-            public boolean isAvailable() {
-                return BuildPhaseProvider.isHostedUniverseBuilt();
-            }
-
-            @Override
-            public Object transform(Object receiver, Object originalValue) {
-                return requireReachableThreadGroup((ThreadGroup) receiver).ngroups;
-            }
-        });
-
-        a.registerFieldValueTransformer(ReflectionUtil.lookupField(ThreadGroup.class, "groups"), new FieldValueTransformerWithAvailability() {
-            // JVMCI migration blocked by GR-72587: Migrate (virtual) thread support for terminus
-
-            /*
-             * We must wait until reachableThreadGroups stabilizes after analysis to replace this
-             * value.
-             */
-            @Override
-            public boolean isAvailable() {
-                return BuildPhaseProvider.isHostedUniverseBuilt();
-            }
-
-            @Override
-            public Object transform(Object receiver, Object originalValue) {
-                return requireReachableThreadGroup((ThreadGroup) receiver).groups;
-            }
-        });
-
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(threadGroupType, "ngroups"), new ThreadGroupTransformer() {
+            @Override
+            public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                return JavaConstant.forInt(requireReachableThreadGroup(receiver).ngroups);
+            }
+        });
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(threadGroupType, "groups"), new ThreadGroupTransformer() {
+            @Override
+            public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                return requireReachableThreadGroup(receiver).groups;
+            }
+        });
+
         registerDeferredThreadField(access, "java.util.concurrent.locks.AbstractOwnableSynchronizer", "exclusiveOwnerThread");
         registerDeferredThreadField(access, "java.util.concurrent.locks.AbstractQueuedSynchronizer$Node", "waiter");
         registerDeferredThreadField(access, "java.util.concurrent.locks.AbstractQueuedLongSynchronizer$Node", "waiter");
@@ -173,10 +159,21 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
         resetThreadTracker(access, "sun.security.provider.certpath.ForwardBuilder$ThreadTrackerHolder", "AIA_TRACKER", trackerType);
     }
 
+    /** Wait for the reachable thread-group tree to stabilize before exposing either field. */
+    private abstract static class ThreadGroupTransformer implements JVMCIFieldValueTransformerWithAvailability {
+        @Override
+        public boolean isAvailable() {
+            return BuildPhaseProvider.isHostedUniverseBuilt();
+        }
+    }
+
     /** Thread-group field transformers may only use groups registered during analysis. */
-    private ReachableThreadGroup requireReachableThreadGroup(ThreadGroup group) {
+    private ReachableThreadGroup requireReachableThreadGroup(JavaConstant group) {
         ReachableThreadGroup reachableGroup = reachableThreadGroups.get(group);
-        UserError.guarantee(reachableGroup != null, "Cannot write thread group '%s' to the image heap: it was not registered as reachable during analysis.", group.getName());
+        if (reachableGroup == null) {
+            String name = GuestAccess.get().asHostString(JVMCIReflectionUtil.readInstanceField(group, threadGroupType, "name"));
+            throw UserError.abort("Cannot write thread group '%s' to the image heap: it was not registered as reachable during analysis.", name);
+        }
         return reachableGroup;
     }
 
@@ -199,8 +196,9 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
                         new NewInstanceOfFixedClassFieldValueTransformer(trackerType, true));
     }
 
-    private void collectReachableThreads(Thread thread) {
-        if (thread.getState() == Thread.State.NEW) {
+    private void collectReachableThreads(JavaConstant thread) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.asSafeHostObject(Thread.State.class, guest.invoke(getThreadState, thread)) == Thread.State.NEW) {
             registerReachableObject(reachableThreads, thread, Boolean.TRUE);
         } else {
             /*
@@ -210,10 +208,10 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
         }
     }
 
-    private void collectReachableThreadGroups(ThreadGroup group) {
+    private void collectReachableThreadGroups(JavaConstant group) {
         if (registerReachableObject(reachableThreadGroups, group, new ReachableThreadGroup())) {
-            ThreadGroup parent = group.getParent();
-            if (parent != null) {
+            JavaConstant parent = JVMCIReflectionUtil.readInstanceField(group, threadGroupType, "parent");
+            if (!parent.isNull()) {
                 /* Ensure ReachableThreadGroup object for parent is created. */
                 collectReachableThreadGroups(parent);
                 /*
@@ -221,17 +219,18 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
                  * tree is a subtree of all thread groups in the image generator, containing only
                  * the thread groups that were found as reachable at run time.
                  */
-                reachableThreadGroups.get(parent).add(group);
+                reachableThreadGroups.get(parent).add(threadGroupType, group);
             } else {
-                assert group == PlatformThreads.singleton().systemGroup;
+                assert group.equals(systemGroup);
             }
         }
     }
 
-    private <K, V> boolean registerReachableObject(Map<K, V> map, K object, V value) {
+    private <V> boolean registerReachableObject(Map<JavaConstant, V> map, JavaConstant object, V value) {
         boolean result = map.putIfAbsent(object, value) == null;
         if (sealed && result) {
-            throw UserError.abort("%s is reachable in the image heap but was not seen during the points-to analysis: %s", ClassUtil.getUnqualifiedName(object.getClass()), object);
+            ResolvedJavaType type = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(object);
+            throw UserError.abort("%s is reachable in the image heap but was not seen during the points-to analysis: %s", type.toJavaName(false), object);
         }
         return result;
     }
@@ -245,7 +244,7 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
         var config = (FeatureImpl.DuringAnalysisAccessImpl) access;
         ScanReason reason = new OtherReason("Manual rescan triggered from " + HostedJavaThreadsFeature.class);
         for (ReachableThreadGroup threadGroup : reachableThreadGroups.values()) {
-            config.rescanObject(threadGroup.groups, reason);
+            config.rescanConstant(threadGroup.groups, reason);
         }
     }
 
@@ -266,9 +265,11 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
          */
         long maxThreadId = HostedJavaThreadsMetadata.singleton().maxThreadId;
         int maxAutonumber = HostedJavaThreadsMetadata.singleton().maxAutonumber;
-        for (Thread thread : reachableThreads.keySet()) {
-            maxThreadId = Math.max(maxThreadId, threadId(thread));
-            maxAutonumber = Math.max(maxAutonumber, autonumberOf(thread));
+        for (JavaConstant thread : reachableThreads.keySet()) {
+            JavaConstant id = threadId(thread, mainThread, JVMCIReflectionUtil.readInstanceField(thread, threadType, "tid"));
+            maxThreadId = Math.max(maxThreadId, id.asLong());
+            String name = GuestAccess.get().asHostString(JVMCIReflectionUtil.readInstanceField(thread, threadType, "name"));
+            maxAutonumber = Math.max(maxAutonumber, autonumberOf(name));
         }
 
         assert maxThreadId >= 1 : "main thread with id 1 must always be found";
@@ -283,16 +284,19 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
             /*
              * Store the values within the application layer singleton.
              */
-            JavaThreads.JavaThreadNumberSingleton.singleton().setThreadNumberInfo(maxThreadId, maxAutonumber);
+            GuestAccess guest = GuestAccess.get();
+            var numbers = JavaThreads.JavaThreadNumberSingleton.class;
+            var setNumbers = guest.lookupMethod(guest.lookupType(numbers), "setThreadNumberInfo", long.class, int.class);
+            guest.invoke(setNumbers, GuestImageSingletonSupport.lookup(numbers), JavaConstant.forLong(maxThreadId), JavaConstant.forInt(maxAutonumber));
         }
     }
 
     private static final String AUTONUMBER_PREFIX = "Thread-";
 
-    static int autonumberOf(Thread thread) {
-        if (thread.getName().startsWith(AUTONUMBER_PREFIX)) {
+    static int autonumberOf(String name) {
+        if (name.startsWith(AUTONUMBER_PREFIX)) {
             try {
-                return Integer.parseInt(thread.getName().substring(AUTONUMBER_PREFIX.length()));
+                return Integer.parseInt(name.substring(AUTONUMBER_PREFIX.length()));
             } catch (NumberFormatException ex) {
                 /*
                  * Ignore. If the suffix is not a valid integer number, then the thread name is not
@@ -306,16 +310,19 @@ public class HostedJavaThreadsFeature extends JavaThreadsFeature {
 
 class ReachableThreadGroup {
     int ngroups;
-    ThreadGroup[] groups;
+    JavaConstant groups = JavaConstant.NULL_POINTER;
 
-    /* Copy of ThreadGroup.add(). */
-    synchronized void add(ThreadGroup g) {
-        if (groups == null) {
-            groups = new ThreadGroup[4];
-        } else if (ngroups == groups.length) {
-            groups = Arrays.copyOf(groups, ngroups * 2);
+    /* Copy of ThreadGroup.add() operating on a guest ThreadGroup[] for the image heap. */
+    synchronized void add(ResolvedJavaType threadGroupType, JavaConstant group) {
+        GuestAccess guest = GuestAccess.get();
+        if (groups.isNull()) {
+            groups = JVMCIReflectionUtil.newArrayInstance(threadGroupType, 4);
+        } else if (ngroups == guest.getProviders().getConstantReflection().readArrayLength(groups)) {
+            JavaConstant expanded = JVMCIReflectionUtil.newArrayInstance(threadGroupType, ngroups * 2);
+            guest.copyArray(groups, 0, expanded, 0, ngroups);
+            groups = expanded;
         }
-        groups[ngroups] = g;
+        guest.writeArrayElement(groups, ngroups, group);
         ngroups++;
     }
 }

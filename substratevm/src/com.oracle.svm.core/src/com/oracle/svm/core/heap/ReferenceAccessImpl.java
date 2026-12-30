@@ -24,18 +24,22 @@
  */
 package com.oracle.svm.core.heap;
 
-import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.shared.config.ObjectLayout;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.BarrieredAccess;
+import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
-import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
@@ -44,8 +48,6 @@ import com.oracle.svm.shared.util.UnsignedUtils;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.CompressEncoding;
-import org.graalvm.word.impl.BarrieredAccess;
-import org.graalvm.word.impl.ObjectAccess;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 public class ReferenceAccessImpl implements ReferenceAccess {
@@ -108,13 +110,19 @@ public class ReferenceAccessImpl implements ReferenceAccess {
         return ImageSingletons.lookup(CompressEncoding.class);
     }
 
-    @Fold
     @Override
+    @AlwaysInline("Fold the builder's address space calculation")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public UnsignedWord getMaxAddressSpaceSize() {
+        return maxAddressSpaceSize();
+    }
+
+    @Fold
+    static UnsignedWord maxAddressSpaceSize() {
         int referenceSize = ObjectLayout.singleton().getReferenceSize();
         UnsignedWord addressSpaceSize;
         if (referenceSize == Integer.BYTES) {
-            int compressionShift = ReferenceAccess.singleton().getCompressEncoding().getShift();
+            int compressionShift = compressionShift();
             addressSpaceSize = Word.unsigned(1L << (referenceSize * Byte.SIZE)).shiftLeft(compressionShift);
         } else {
             assert referenceSize == Long.BYTES;
@@ -138,9 +146,15 @@ public class ReferenceAccessImpl implements ReferenceAccess {
         return addressSpaceSize;
     }
 
-    @Fold
     @Override
+    @AlwaysInline("Fold the builder's compression shift")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public int getCompressionShift() {
-        return getCompressEncoding().getShift();
+        return compressionShift();
+    }
+
+    @Fold
+    static int compressionShift() {
+        return ReferenceAccess.singleton().getCompressEncoding().getShift();
     }
 }

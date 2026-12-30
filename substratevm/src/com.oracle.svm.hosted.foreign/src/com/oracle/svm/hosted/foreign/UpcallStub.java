@@ -45,7 +45,7 @@ import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.foreign.AbiUtils;
 import com.oracle.svm.core.foreign.AbiUtils.Adapter.Result.TypeAdaptation;
 import com.oracle.svm.core.foreign.JavaEntryPointInfo;
-import com.oracle.svm.core.foreign.UpcallStubsHolder;
+import com.oracle.svm.guest.staging.core.foreign.UpcallStubsHolder;
 import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.jvmci.shared.code.CustomCallingConventionMethod;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
@@ -59,7 +59,6 @@ import com.oracle.svm.core.graal.nodes.CEntryPointUtilityNode;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
-import com.oracle.svm.hosted.code.NonBytecodeMethod;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
@@ -97,15 +96,13 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.5-b25/src/hotspot/share/prims/upcallLinker.cpp")
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+17/src/hotspot/cpu/x86/upcallLinker_x86_64.cpp")
 @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+17/src/hotspot/cpu/aarch64/upcallLinker_aarch64.cpp")
-public abstract class UpcallStub extends NonBytecodeMethod {
+public abstract class UpcallStub extends ForeignStub {
     protected final JavaEntryPointInfo jep;
 
     protected UpcallStub(JavaEntryPointInfo jep, MethodType methodType, MetaAccessProvider metaAccess, boolean highLevel, boolean direct, boolean injectReceiver) {
-        super(UpcallStubsHolder.stubName(jep, highLevel, direct, injectReceiver),
-                        true,
+        super(stubName(jep, highLevel, direct, injectReceiver),
                         metaAccess.lookupJavaType(UpcallStubsHolder.class),
-                        fromMethodType(methodType, metaAccess),
-                        UpcallStubsHolder.getConstantPool(metaAccess));
+                        fromMethodType(methodType, metaAccess));
         this.jep = jep;
     }
 }
@@ -148,7 +145,7 @@ final class LowLevelUpcallStub extends UpcallStub implements CustomCallingConven
         return new LowLevelUpcallStub(highLevelStubMethod, jep, adapted, metaAccess, false, false);
     }
 
-    static LowLevelUpcallStub makeDirect(MethodHandle target, JavaEntryPointInfo nativeJep, JavaEntryPointInfo targetJep, AnalysisUniverse universe, MetaAccessProvider metaAccess,
+    static LowLevelUpcallStub makeDirect(JavaConstant target, JavaEntryPointInfo nativeJep, JavaEntryPointInfo targetJep, AnalysisUniverse universe, MetaAccessProvider metaAccess,
                     boolean injectedReceiver) {
         TypeAdaptation nativeAdapted = AbiUtils.singleton().adapt(nativeJep);
         TypeAdaptation targetAdapted = AbiUtils.singleton().adapt(targetJep);
@@ -393,14 +390,16 @@ class HighLevelDirectUpcallStub extends UpcallStub {
         return lowType.insertParameterTypes(0, MethodHandle.class);
     }
 
-    private final MethodHandle target;
+    private final JavaConstant target;
     private final boolean injectedReceiver;
 
-    HighLevelDirectUpcallStub(MethodHandle handle, JavaEntryPointInfo jep, AbiUtils.Adapter.Result.TypeAdaptation adapted, MetaAccessProvider metaAccess, boolean injectedReceiver) {
+    HighLevelDirectUpcallStub(JavaConstant handle, JavaEntryPointInfo jep, AbiUtils.Adapter.Result.TypeAdaptation adapted, MetaAccessProvider metaAccess, boolean injectedReceiver) {
         super(jep, computeType(jep, adapted.callType(), injectedReceiver), metaAccess, true, true, injectedReceiver);
         this.target = handle;
         this.injectedReceiver = injectedReceiver;
-        VMError.guarantee(handle.type().equals(jep.handleType()));
+        GuestAccess guest = GuestAccess.get();
+        var type = guest.invoke(guest.lookupMethod(guest.lookupType(MethodHandle.class), "type"), handle);
+        VMError.guarantee(type.equals(GuestForeignFunctions.methodType(guest, jep.handleType())));
     }
 
     @Override
@@ -410,7 +409,7 @@ class HighLevelDirectUpcallStub extends UpcallStub {
 
         List<ValueNode> allArguments = new ArrayList<>(kit.getInitialArguments());
 
-        JavaConstant targetMethodHandle = kit.getSnippetReflection().forObject(target);
+        JavaConstant targetMethodHandle = method.getUniverse().lookup(target);
         ConstantNode constMH = kit.createConstant(targetMethodHandle, JavaKind.Object);
 
         /*

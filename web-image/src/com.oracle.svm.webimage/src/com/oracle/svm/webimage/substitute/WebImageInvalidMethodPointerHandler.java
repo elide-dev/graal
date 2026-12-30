@@ -25,7 +25,7 @@
 
 package com.oracle.svm.webimage.substitute;
 
-import com.oracle.svm.core.InvalidMethodPointerHandler;
+import com.oracle.svm.guest.staging.core.InvalidMethodPointerHandler;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 

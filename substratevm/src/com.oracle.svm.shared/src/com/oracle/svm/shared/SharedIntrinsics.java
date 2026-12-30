@@ -43,6 +43,12 @@ public final class SharedIntrinsics {
         return false;
     }
 
+    /** Requires the condition to fold to true when assertions are enabled in a snippet. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static void staticAssert(boolean condition, String message) {
+        VMError.guarantee(false, "SharedIntrinsics.staticAssert must be intrinsified");
+    }
+
     /**
      * Performs a dynamic assertion only when this method is intrinsified in an intrinsic or
      * snippet. Ordinary Java execution is unsupported and fails fast; callers must not use this

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,15 +29,18 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.LIKELY_PRO
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
+import org.graalvm.word.LocationIdentity;
+import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
-import com.oracle.svm.shared.config.ObjectLayout;
-import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.core.identityhashcode.IdentityHashCodeRuntime;
+import com.oracle.svm.shared.config.ObjectLayout;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.graph.Node.ConstantNodeParameter;
 import jdk.graal.compiler.graph.Node.NodeIntrinsic;
@@ -45,15 +48,14 @@ import jdk.graal.compiler.nodes.extended.ForeignCallNode;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.IdentityHashCodeSnippets;
-import org.graalvm.word.impl.ObjectAccess;
 
 final class SubstrateIdentityHashCodeSnippets extends IdentityHashCodeSnippets {
 
     static final SubstrateForeignCallDescriptor GENERATE_IDENTITY_HASH_CODE = SnippetRuntime.findForeignCall(
-                    IdentityHashCodeSupport.class, "generateIdentityHashCode", NO_SIDE_EFFECT, IdentityHashCodeSupport.IDENTITY_HASHCODE_LOCATION);
+                    IdentityHashCodeRuntime.class, "generateIdentityHashCode", NO_SIDE_EFFECT, IdentityHashCodeSupport.IDENTITY_HASHCODE_LOCATION);
 
     static final SubstrateForeignCallDescriptor COMPUTE_ABSENT_IDENTITY_HASH_CODE = SnippetRuntime.findForeignCall(
-                    IdentityHashCodeSupport.class, "computeAbsentIdentityHashCode", NO_SIDE_EFFECT);
+                    IdentityHashCodeRuntime.class, "computeAbsentIdentityHashCode", NO_SIDE_EFFECT);
 
     static Templates createTemplates(OptionValues options, Providers providers) {
         return new Templates(new SubstrateIdentityHashCodeSnippets(), options, providers, IdentityHashCodeSupport.IDENTITY_HASHCODE_LOCATION);
@@ -64,22 +66,37 @@ final class SubstrateIdentityHashCodeSnippets extends IdentityHashCodeSnippets {
         ObjectLayout ol = ObjectLayout.singleton();
         if (ol.isIdentityHashFieldOptional()) {
             int identityHashCode;
-            ObjectHeader oh = Heap.getHeap().getObjectHeader();
+            ObjectHeader oh = ObjectHeader.singleton();
             Word header = oh.readHeaderFromObject(obj);
             if (probability(LIKELY_PROBABILITY, oh.hasOptionalIdentityHashField(header))) {
                 int offset = LayoutEncoding.getIdentityHashOffset(obj);
-                identityHashCode = ObjectAccess.readInt(obj, offset, IdentityHashCodeSupport.IDENTITY_HASHCODE_LOCATION);
+                identityHashCode = ObjectAccess.readInt(obj, offset, identityHashCodeLocation());
             } else {
-                identityHashCode = foreignCall(COMPUTE_ABSENT_IDENTITY_HASH_CODE, obj);
+                identityHashCode = foreignCall(computeAbsentIdentityHashCodeDescriptor(), obj);
             }
             return identityHashCode;
         }
 
-        int identityHashCode = IdentityHashCodeSupport.readIdentityHashCodeFromField(obj);
+        int identityHashCode = IdentityHashCodeRuntime.readIdentityHashCodeFromField(obj);
         if (probability(SLOW_PATH_PROBABILITY, identityHashCode == 0)) {
-            identityHashCode = foreignCall(GENERATE_IDENTITY_HASH_CODE, obj);
+            identityHashCode = foreignCall(generateIdentityHashCodeDescriptor(), obj);
         }
         return identityHashCode;
+    }
+
+    @Fold
+    static LocationIdentity identityHashCodeLocation() {
+        return IdentityHashCodeSupport.IDENTITY_HASHCODE_LOCATION;
+    }
+
+    @Fold
+    static ForeignCallDescriptor computeAbsentIdentityHashCodeDescriptor() {
+        return COMPUTE_ABSENT_IDENTITY_HASH_CODE;
+    }
+
+    @Fold
+    static ForeignCallDescriptor generateIdentityHashCodeDescriptor() {
+        return GENERATE_IDENTITY_HASH_CODE;
     }
 
     @NodeIntrinsic(ForeignCallNode.class)

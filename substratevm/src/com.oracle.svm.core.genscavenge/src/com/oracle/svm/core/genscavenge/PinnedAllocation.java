@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.lang.reflect.Array;
@@ -40,11 +39,12 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.genscavenge.graal.GenScavengeAllocationSupport;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatArrayNode;
 import com.oracle.svm.core.genscavenge.graal.nodes.FormatObjectNode;
-import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.core.heap.OutOfMemoryUtil;
 import com.oracle.svm.core.jfr.JfrTicks;
 import com.oracle.svm.core.jfr.events.JfrAllocationEvents;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.graal.snippets.AllocationRuntimeCalls;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
@@ -82,7 +82,7 @@ final class PinnedAllocation extends HeapAllocation {
     Object allocateInstance(DynamicHub hub) throws InstantiationException {
         VMError.guarantee(!SubstrateOptions.useEpsilonGC(), "should use regular allocation paths");
 
-        SubstrateAllocationSnippets.validateUnsafeInstanceAllocationHub(hub);
+        AllocationRuntimeCalls.validateUnsafeInstanceAllocationHub(hub);
         hub.ensureInitialized();
 
         UnsignedWord size = LayoutEncoding.getPureInstanceAllocationSize(hub.getLayoutEncoding());

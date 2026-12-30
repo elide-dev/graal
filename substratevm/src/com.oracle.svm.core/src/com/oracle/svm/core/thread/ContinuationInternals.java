@@ -32,10 +32,10 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
@@ -110,7 +110,7 @@ public final class ContinuationInternals {
             int framesSize = StoredContinuationAccess.getFramesSizeInBytes(stored);
             Pointer topSP = KnownIntrinsics.readStackPointer().subtract(framesSize);
             if (!StackOverflowCheck.singleton().isWithinBounds(topSP)) {
-                throw ImplicitExceptions.CACHED_STACK_OVERFLOW_ERROR;
+                throw ImplicitExceptionRuntimeCalls.CACHED_STACK_OVERFLOW_ERROR;
             }
 
             Object preparedData = ImageSingletons.lookup(ContinuationSupport.class).prepareCopy(stored);

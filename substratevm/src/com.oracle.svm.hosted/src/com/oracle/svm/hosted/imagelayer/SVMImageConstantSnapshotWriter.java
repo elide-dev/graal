@@ -70,7 +70,7 @@ import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.AnalysisFuture;
 import com.oracle.svm.core.annotate.Delete;
-import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
+import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRef;
@@ -170,7 +170,7 @@ final class SVMImageConstantSnapshotWriter {
     }
 
     void writeConstants(SharedLayerSnapshotData.Writer snapshotWriter) {
-        var current = HashMap.<Integer, Entry<ImageHeapConstant, ConstantParent>>newHashMap(constantsMap.size());
+        var current = HashMap.<Integer, Entry<ImageHeapConstant, ConstantParent>> newHashMap(constantsMap.size());
         constantsMap.entrySet().forEach(entry -> current.put(ImageHeapConstant.getConstantID(entry.getKey()), entry));
         Map<Integer, PersistedConstantData.Loader> inherited = new HashMap<>();
         Set<Integer> constantsToRelink = new HashSet<>(); // noEconomicSet(streaming)

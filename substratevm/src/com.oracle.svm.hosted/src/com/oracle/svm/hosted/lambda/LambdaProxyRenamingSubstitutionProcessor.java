@@ -35,7 +35,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.util.Digest;
@@ -80,7 +79,7 @@ public class LambdaProxyRenamingSubstitutionProcessor extends SubstitutionProces
 
     private LambdaSubstitutionType getSubstitution(ResolvedJavaType original) {
         return typeSubstitutions.computeIfAbsent(original, (key) -> {
-            String captureSite = LambdaParser.findLambdaCaptureSite(OriginalClassProvider.getJavaClass(key));
+            String captureSite = LambdaParser.findLambdaCaptureSite(key);
             String lambdaTargetName = captureSite == null ? LambdaUtils.findStableLambdaName(key) : withCaptureSite(key.getName(), captureSite);
             return new LambdaSubstitutionType(key, findUniqueLambdaProxyName(lambdaTargetName));
         });

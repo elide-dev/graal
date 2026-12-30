@@ -35,6 +35,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.GuestLibCSupport;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.jdk.SystemPropertiesSupport;
 import com.oracle.svm.core.jdk.UserSystemProperty;
@@ -77,7 +78,7 @@ public class LocaleSupport {
 
     private LocaleData locale;
 
-    @Fold
+    @GuestFold
     public static LocaleSupport singleton() {
         return ImageSingletons.lookup(LocaleSupport.class);
     }

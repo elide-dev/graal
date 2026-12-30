@@ -33,7 +33,6 @@ import com.oracle.graal.pointsto.meta.BaseLayerMethod;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalMethodProvider;
 
-import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MethodHandleAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -42,13 +41,11 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 final class AnalysisMethodHandleAccessProvider implements MethodHandleAccessProvider {
     private final AnalysisUniverse analysisUniverse;
     private final MethodHandleAccessProvider originalMethodHandleAccess;
-    private final SnippetReflectionProvider originalSnippetReflection;
 
     AnalysisMethodHandleAccessProvider(AnalysisUniverse analysisUniverse) {
         assert analysisUniverse != null;
         this.analysisUniverse = analysisUniverse;
         this.originalMethodHandleAccess = GuestAccess.get().getProviders().getConstantReflection().getMethodHandleAccess();
-        this.originalSnippetReflection = GuestAccess.get().getSnippetReflection();
     }
 
     @Override
@@ -84,11 +81,8 @@ final class AnalysisMethodHandleAccessProvider implements MethodHandleAccessProv
         return analysisUniverse.lookup(method);
     }
 
-    private JavaConstant toOriginalConstant(JavaConstant constant) {
-        if (constant instanceof ImageHeapConstant imageHeapConstant && !imageHeapConstant.isBackedByHostedObject()) {
-            return null;
-        }
-        Object obj = analysisUniverse.getSnippetReflection().asObject(Object.class, constant);
-        return originalSnippetReflection.forObject(obj);
+    private static JavaConstant toOriginalConstant(JavaConstant constant) {
+        // A simulated object without a backing guest value cannot be resolved by JVMCI.
+        return constant instanceof ImageHeapConstant heapConstant ? heapConstant.getHostedObject() : constant;
     }
 }

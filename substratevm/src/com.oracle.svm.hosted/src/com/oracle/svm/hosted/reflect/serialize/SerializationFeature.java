@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2020, 2020, Alibaba Group Holding Limited. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
@@ -37,26 +37,20 @@ import java.io.ObjectStreamField;
 import java.io.Serializable;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 
@@ -67,24 +61,26 @@ import com.oracle.svm.configure.ConfigurationFile;
 import com.oracle.svm.configure.ConfigurationParserOption;
 import com.oracle.svm.configure.SerializationConfigurationParser;
 import com.oracle.svm.configure.config.conditional.AccessConditionResolver;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.configure.ConfigurationFiles;
+import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
+import com.oracle.svm.guest.staging.reflect.serialize.SerializationRegistry;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.reflect.SubstrateConstructorAccessor;
-import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
 import com.oracle.svm.hosted.ConfigurationTypeResolver;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
-import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.config.ConfigurationParserUtils;
 import com.oracle.svm.hosted.lambda.LambdaParser;
 import com.oracle.svm.hosted.reflect.NativeImageConditionResolver;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.hosted.reflect.RecordUtils;
 import com.oracle.svm.hosted.reflect.ReflectionFeature;
 import com.oracle.svm.hosted.reflect.proxy.DynamicProxyFeature;
@@ -98,23 +94,29 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestCollectionHelper;
+import com.oracle.svm.util.GuestInvoked;
+import com.oracle.svm.util.GuestType;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.graph.iterators.NodeIterable;
+import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionValues;
-import jdk.internal.access.JavaLangReflectAccess;
-import jdk.internal.reflect.ConstructorAccessor;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.internal.reflect.ReflectionFactory;
 import jdk.vm.ci.meta.JavaConstant;
-import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 @AutomaticallyRegisteredFeature
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public class SerializationFeature implements InternalFeature {
-    final Set<Class<?>> capturingClasses = ConcurrentHashMap.newKeySet();
+    final Set<ResolvedJavaType> capturingClasses = ConcurrentHashMap.newKeySet();
     private SerializationBuilder serializationBuilder;
     private SerializationDenyRegistry serializationDenyRegistry;
 
@@ -166,12 +168,12 @@ public class SerializationFeature implements InternalFeature {
         NodeIterable<ConstantNode> constantNodes = ConstantNode.getConstantNodes(graph);
 
         for (ConstantNode cNode : constantNodes) {
-            Class<?> lambdaClass = getLambdaClassFromConstantNode(cNode);
+            ResolvedJavaType lambdaClass = getLambdaClassFromConstantNode(cNode);
 
-            if (lambdaClass != null && Serializable.class.isAssignableFrom(lambdaClass)) {
-                RuntimeReflection.register(ReflectionUtil.lookupMethod(lambdaClass, "writeReplace"));
+            if (lambdaClass != null && GuestAccess.get().lookupType(Serializable.class).isAssignableFrom(lambdaClass)) {
+                JVMCIRuntimeReflection.register(JVMCIReflectionUtil.getUniqueDeclaredMethod(false, lambdaClass, "writeReplace"));
                 SerializationBuilder.registerSerializationUIDElements(lambdaClass, false, false);
-                serializationBuilder.serializationSupport.registerSerializationTargetClass(unconditional(), serializationBuilder.getHostVM().dynamicHub(lambdaClass), false);
+                serializationBuilder.registerSerializationTargetClass(unconditional(), lambdaClass, false);
             }
         }
     }
@@ -197,9 +199,7 @@ public class SerializationFeature implements InternalFeature {
          * configuration file for serialization. In order to find all the lambdas from a class, we
          * parse all the methods of the given class and find all the lambdas in them.
          */
-        MetaAccessProvider metaAccess = GuestAccess.get().getProviders().getMetaAccess();
         capturingClasses.parallelStream()
-                        .map(metaAccess::lookupJavaType)
                         .flatMap(LambdaParser::allExecutablesDeclaredInClass)
                         .filter(m -> m.getCode() != null)
                         .forEach(m -> registerLambdasFromMethod(m, serializationBuilder, options));
@@ -214,18 +214,91 @@ public class SerializationFeature implements InternalFeature {
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
-        serializationBuilder.serializationSupport.replaceHubKeyWithTypeID();
+        serializationBuilder.sealRegistry();
+    }
+
+    public static void installGuestRuntimeSupport() {
+        GuestAccess guest = GuestAccess.get();
+        var key = guest.lookupType(RuntimeSerializationSupport.class);
+        // Keep the SDK's default Class[] overload in the guest. It converts the classes to names.
+        var byName = guest.lookupMethod(key, "registerProxyClass", Object.class, List.class);
+        GuestImageSingletonSupport.add(key, guest.createHostProxy(new GuestSerializationSupport(), key, Map.of(byName, "registerProxyClassNames")));
+    }
+
+    /** Adapter for static RuntimeSerialization calls from user features in the guest. */
+    public static final class GuestSerializationSupport {
+        private static SerializationBuilder builder() {
+            return ImageSingletons.lookup(SerializationFeature.class).serializationBuilder;
+        }
+
+        @GuestInvoked
+        public void register(@GuestType(AccessCondition.class) JavaConstant condition, boolean preserved, ResolvedJavaType type) {
+            builder().register(JVMCIAccessCondition.guestAccessCondition(condition), preserved, type);
+        }
+
+        @GuestInvoked
+        public void register(@GuestType(AccessCondition.class) JavaConstant condition, String name) {
+            builder().register(JVMCIAccessCondition.guestAccessCondition(condition), name);
+        }
+
+        @GuestInvoked
+        public void registerIncludingAssociatedClasses(@GuestType(AccessCondition.class) JavaConstant condition, boolean preserved, ResolvedJavaType type) {
+            builder().registerIncludingAssociatedClasses(JVMCIAccessCondition.guestAccessCondition(condition), preserved, type);
+        }
+
+        @GuestInvoked
+        public void registerLambdaCapturingClass(@GuestType(AccessCondition.class) JavaConstant condition, String name) {
+            builder().registerLambdaCapturingClass(JVMCIAccessCondition.guestAccessCondition(condition), name);
+        }
+
+        @GuestInvoked
+        public void registerProxyClassNames(@GuestType(AccessCondition.class) JavaConstant condition, @GuestType(List.class) JavaConstant interfaces) {
+            List<String> names = new ArrayList<>();
+            GuestCollectionHelper.forEachCollectionElement(interfaces, name -> names.add(GuestAccess.get().asHostString(name)));
+            builder().registerProxyClass(JVMCIAccessCondition.guestAccessCondition(condition), names);
+        }
+    }
+
+    /** Entry point for the guest feature and JVMCI configuration adapters. */
+    public static void register(AccessCondition condition, ResolvedJavaType type) {
+        ImageSingletons.lookup(SerializationFeature.class).serializationBuilder.register(condition, false, type);
+    }
+
+    /** Reflection metadata also describes the capture site and serialized state of a lambda. */
+    public static void registerConfiguredType(AccessCondition condition, ResolvedJavaType type) {
+        GuestAccess guest = GuestAccess.get();
+        if (LambdaUtils.isLambdaType(type) && guest.lookupType(Serializable.class).isAssignableFrom(type)) {
+            var reflection = JVMCIRegistrationSupport.forReflection();
+            ResolvedJavaType capturing = LambdaParser.capturingType(type);
+            ResolvedJavaType serialized = guest.lookupType(SerializedLambda.class);
+            reflection.register(condition, false, capturing);
+            reflection.register(condition, false, JVMCIReflectionUtil.getUniqueDeclaredMethod(false, capturing, "$deserializeLambda$", serialized));
+            reflection.register(condition, false, JVMCIReflectionUtil.getUniqueDeclaredMethod(false, type, "writeReplace"));
+            register(condition, serialized);
+            SerializationBuilder.streamFieldTypes(SerializationBuilder.streamDescriptor(serialized)).forEach(fieldType -> registerFieldType(condition, fieldType));
+            for (var field : GuestClassQueries.fields(type, true)) {
+                if (!field.isStatic()) {
+                    registerFieldType(condition, field.getType().resolve(type));
+                }
+            }
+        }
+        register(condition, type);
+    }
+
+    private static void registerFieldType(AccessCondition condition, ResolvedJavaType type) {
+        register(condition, type.isPrimitive() ? GuestAccess.get().lookupType(type.getJavaKind().toBoxedJavaClass()) : type);
     }
 
     public static Object getConstructorAccessor(Constructor<?> constructor) {
-        return SerializationBuilder.getConstructorAccessor(constructor);
+        // Restoring a builder-side constructor from an image layer still uses core reflection.
+        return ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(Constructor.class, "getConstructorAccessor"), constructor);
     }
 }
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 final class SerializationDenyRegistry implements RuntimeSerializationSupport<AccessCondition> {
 
-    private final Map<Class<?>, Boolean> deniedClasses = new HashMap<>();
+    private final Map<ResolvedJavaType, Boolean> deniedClasses = new HashMap<>();
     private final ConfigurationTypeResolver typeResolver;
 
     SerializationDenyRegistry(ConfigurationTypeResolver typeResolver) {
@@ -244,18 +317,21 @@ final class SerializationDenyRegistry implements RuntimeSerializationSupport<Acc
     @Override
     public void register(AccessCondition condition, boolean preserved, Class<?> clazz) {
         if (clazz != null) {
-            deniedClasses.put(clazz, true);
+            deniedClasses.put(GuestAccess.get().lookupType(clazz), true);
         }
     }
 
     @Override
     public void register(AccessCondition condition, String className) {
-        this.register(condition, false, typeResolver.resolveType(className));
+        ResolvedJavaType type = typeResolver.resolveType(className);
+        if (type != null) {
+            deniedClasses.put(type, true);
+        }
     }
 
     @Override
     public void registerLambdaCapturingClass(AccessCondition condition, String lambdaCapturingClassName) {
-        Class<?> lambdaCapturingClass = typeResolver.resolveType(lambdaCapturingClassName);
+        ResolvedJavaType lambdaCapturingClass = typeResolver.resolveType(lambdaCapturingClassName);
         if (lambdaCapturingClass != null) {
             deniedClasses.put(lambdaCapturingClass, true);
         }
@@ -265,11 +341,11 @@ final class SerializationDenyRegistry implements RuntimeSerializationSupport<Acc
     public void registerProxyClass(AccessCondition condition, List<String> implementedInterfaces) {
     }
 
-    public boolean isAllowed(Class<?> clazz) {
+    public boolean isAllowed(ResolvedJavaType clazz) {
         boolean denied = deniedClasses.containsKey(clazz);
         if (denied && deniedClasses.get(clazz)) {
             deniedClasses.put(clazz, false); /* Warn only once */
-            LogUtils.warning("Serialization deny list contains %s. Image will not support serialization/deserialization of this class.", clazz.getName());
+            LogUtils.warning("Serialization deny list contains %s. Image will not support serialization/deserialization of this class.", clazz.toClassName());
         }
         return !denied;
     }
@@ -278,121 +354,140 @@ final class SerializationDenyRegistry implements RuntimeSerializationSupport<Acc
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 final class SerializationBuilder extends ConditionalConfigurationRegistry implements RuntimeSerializationSupport<AccessCondition> {
 
-    private static final Method getConstructorAccessorMethod = ReflectionUtil.lookupMethod(Constructor.class, "getConstructorAccessor");
-    private static final Method getExternalizableConstructorMethod = ReflectionUtil.lookupMethod(ObjectStreamClass.class, "getExternalizableConstructor", Class.class);
+    private record SerializationConstructor(ResolvedJavaType declaringClass, @GuestType(SubstrateConstructorAccessor.class) JavaConstant accessor) {
+    }
 
-    private Constructor<?> stubConstructor;
-    private final Field descField;
-    private final Method getDataLayoutMethod;
+    private SerializationConstructor stubConstructor;
 
-    final SerializationSupport serializationSupport;
+    private final ResolvedJavaType registryType;
+    private final @GuestType(SerializationRegistry.class) JavaConstant registry;
     private final SerializationDenyRegistry denyRegistry;
     private final ConfigurationTypeResolver typeResolver;
     private final FeatureImpl.AfterRegistrationAccessImpl access;
-    private final Method disableSerialConstructorChecks;
-    private final Method superHasAccessibleConstructor;
-    private final Method packageEquals;
+    private final GuestAccess guest;
+    private final ResolvedJavaType serializable;
+    private final ResolvedJavaMethod disableSerialConstructorChecks;
+    private final ResolvedJavaMethod superHasAccessibleConstructor;
+    private final ResolvedJavaMethod packageEquals;
+    private final JavaConstant reflectionFactory;
     private final ProxyRegistry proxyRegistry;
     private List<Runnable> pendingConstructorRegistrations;
 
     SerializationBuilder(SerializationDenyRegistry serializationDenyRegistry, FeatureImpl.AfterRegistrationAccessImpl access, ConfigurationTypeResolver typeResolver, ProxyRegistry proxyRegistry) {
         this.access = access;
-        Class<?> classDataSlotClazz = access.findClassByName("java.io.ObjectStreamClass$ClassDataSlot");
-        this.descField = ReflectionUtil.lookupField(classDataSlotClazz, "desc");
-        this.getDataLayoutMethod = ReflectionUtil.lookupMethod(ObjectStreamClass.class, "getClassDataLayout");
-        this.disableSerialConstructorChecks = ReflectionUtil.lookupMethod(true, ReflectionFactory.class, "disableSerialConstructorChecks");
-        this.superHasAccessibleConstructor = ReflectionUtil.lookupMethod(ReflectionFactory.class, "superHasAccessibleConstructor", Class.class);
-        this.packageEquals = ReflectionUtil.lookupMethod(ReflectionFactory.class, "packageEquals", Class.class, Class.class);
+        guest = GuestAccess.get();
+        serializable = guest.lookupType(Serializable.class);
+        var factory = guest.lookupType(ReflectionFactory.class);
+        reflectionFactory = guest.invokeStatic(guest.lookupMethod(factory, "getReflectionFactory"));
+        disableSerialConstructorChecks = JVMCIReflectionUtil.getUniqueDeclaredMethod(true, factory, "disableSerialConstructorChecks");
+        superHasAccessibleConstructor = guest.lookupMethod(factory, "superHasAccessibleConstructor", Class.class);
+        packageEquals = guest.lookupMethod(factory, "packageEquals", Class.class, Class.class);
         this.pendingConstructorRegistrations = new ArrayList<>();
 
         this.denyRegistry = serializationDenyRegistry;
         this.typeResolver = typeResolver;
         this.proxyRegistry = proxyRegistry;
 
-        this.serializationSupport = new SerializationSupport();
-        ImageSingletons.add(SerializationSupport.class, serializationSupport);
+        registryType = guest.lookupType(SerializationRegistry.class);
+        registry = JVMCIReflectionUtil.newInstance(registryType);
+        GuestImageSingletonSupport.add(registryType, registry);
     }
 
     @Override
     public void registerIncludingAssociatedClasses(AccessCondition condition, boolean preserved, Class<?> clazz) {
         abortIfSealed();
         Objects.requireNonNull(clazz, () -> nullErrorMessage("class", "serialization"));
-        registerIncludingAssociatedClasses(condition, preserved, clazz, EconomicSet.create());
+        registerIncludingAssociatedClasses(condition, preserved, guest.lookupType(clazz));
     }
 
-    private void registerIncludingAssociatedClasses(AccessCondition condition, boolean preserved, Class<?> clazz, EconomicSet<Class<?>> alreadyVisited) {
-        if (alreadyVisited.contains(clazz)) {
+    void registerIncludingAssociatedClasses(AccessCondition condition, boolean preserved, ResolvedJavaType type) {
+        abortIfSealed();
+        registerIncludingAssociatedClasses(condition, preserved, type, EconomicSet.create());
+    }
+
+    private void registerIncludingAssociatedClasses(AccessCondition condition, boolean preserved, ResolvedJavaType type, EconomicSet<ResolvedJavaType> alreadyVisited) {
+        if (!alreadyVisited.add(type)) {
             return;
         }
-        alreadyVisited.add(clazz);
-        String targetClassName = clazz.getName();
-        // If the serialization target is primitive, it needs to get boxed, because the target is
-        // always an Object.
-        if (clazz.isPrimitive()) {
-            Class<?> boxedType = JavaKind.fromJavaClass(clazz).toBoxedJavaClass();
+        if (type.isPrimitive()) {
+            // The serialization target is always an object.
+            ResolvedJavaType boxedType = guest.lookupType(type.getJavaKind().toBoxedJavaClass());
             registerIncludingAssociatedClasses(condition, preserved, boxedType, alreadyVisited);
             return;
-        } else if (!Serializable.class.isAssignableFrom(clazz)) {
+        } else if (!serializable.isAssignableFrom(type)) {
             return;
-        } else if (hasSubclasses(clazz)) {
-            LogUtils.warning("Class %s has subclasses. No classes were registered for object serialization.", targetClassName);
+        } else if (hasSubclasses(type)) {
+            LogUtils.warning("Class %s has subclasses. No classes were registered for object serialization.", type.toClassName());
             return;
         }
-        try {
-            clazz.getDeclaredMethod("writeObject", ObjectOutputStream.class);
-            LogUtils.warning("Class %s implements its own writeObject method for object serialization. Any serialization types it uses need to be explicitly registered.", targetClassName);
+        if (GuestClassQueries.declaredMethod(type, "writeObject", guest.lookupType(ObjectOutputStream.class)) != null) {
+            LogUtils.warning("Class %s implements its own writeObject method for object serialization. Any serialization types it uses need to be explicitly registered.", type.toClassName());
             return;
-        } catch (NoSuchMethodException e) {
-            // Expected case. Do nothing
         }
-        register(condition, preserved, clazz);
+        register(condition, preserved, type);
+        if (type.isArray()) {
+            registerIncludingAssociatedClasses(condition, preserved, type.getComponentType(), alreadyVisited);
+            return;
+        }
 
-        if (clazz.isArray()) {
-            registerIncludingAssociatedClasses(condition, preserved, clazz.getComponentType(), alreadyVisited);
-            return;
-        }
-        ObjectStreamClass osc = ObjectStreamClass.lookup(clazz);
-        try {
-            for (Object o : (Object[]) getDataLayoutMethod.invoke(osc)) {
-                ObjectStreamClass desc = (ObjectStreamClass) descField.get(o);
-                if (!desc.equals(osc)) {
-                    registerIncludingAssociatedClasses(condition, preserved, desc.forClass(), alreadyVisited);
-                }
+        JavaConstant descriptor = streamDescriptor(type);
+        ResolvedJavaType streamClass = guest.lookupType(ObjectStreamClass.class);
+        JavaConstant layout = guest.invoke(guest.lookupMethod(streamClass, "getClassDataLayout"), descriptor);
+        ResolvedJavaType slotClass = guest.lookupType("java.io.ObjectStreamClass$ClassDataSlot");
+        ResolvedJavaMethod forClass = guest.lookupMethod(streamClass, "forClass");
+        guest.asGuestArrayElements(layout, slotClass).forEach(slot -> {
+            JavaConstant associated = JVMCIReflectionUtil.readInstanceField(slot, slotClass, "desc");
+            if (!associated.equals(descriptor)) {
+                ResolvedJavaType associatedType = guest.getProviders().getConstantReflection().asJavaType(guest.invoke(forClass, associated));
+                registerIncludingAssociatedClasses(condition, preserved, associatedType, alreadyVisited);
             }
-        } catch (ReflectiveOperationException e) {
-            throw VMError.shouldNotReachHere("Cannot register serialization classes due to", e);
-        }
-
-        for (ObjectStreamField field : osc.getFields()) {
-            registerIncludingAssociatedClasses(condition, preserved, field.getType(), alreadyVisited);
-        }
+        });
+        streamFieldTypes(descriptor).forEach(fieldType -> registerIncludingAssociatedClasses(condition, preserved, fieldType, alreadyVisited));
     }
 
-    private boolean hasSubclasses(Class<?> clazz) {
-        // The classes returned from findSubtypes API includes clazz itself
-        GuestTypes guestTypes = access.getImageClassLoader().guestTypes;
-        return guestTypes.findSubtypes(guestTypes.getGuestAccess().lookupType(clazz), false).size() > 1;
+    static JavaConstant streamDescriptor(ResolvedJavaType type) {
+        GuestAccess guest = GuestAccess.get();
+        var lookup = guest.lookupMethod(guest.lookupType(ObjectStreamClass.class), "lookup", Class.class);
+        return guest.invokeStatic(lookup, JVMCIReflectionUtil.asReflectionConstant(guest, type));
+    }
+
+    /** Use the serialized field list, which may differ from the fields declared on the class. */
+    static Stream<ResolvedJavaType> streamFieldTypes(JavaConstant descriptor) {
+        GuestAccess guest = GuestAccess.get();
+        var fields = guest.lookupMethod(guest.lookupType(ObjectStreamClass.class), "getFields");
+        var streamField = guest.lookupType(ObjectStreamField.class);
+        var getType = guest.lookupMethod(streamField, "getType");
+        return guest.asGuestArrayElements(guest.invoke(fields, descriptor), streamField)
+                        .map(field -> guest.getProviders().getConstantReflection().asJavaType(guest.invoke(getType, field)));
+    }
+
+    private boolean hasSubclasses(ResolvedJavaType type) {
+        // The classes returned from findSubtypes include the type itself.
+        return access.getImageClassLoader().guestTypes.findSubtypes(type, false).size() > 1;
     }
 
     @Override
     public void registerLambdaCapturingClass(AccessCondition condition, String lambdaCapturingClassName) {
         abortIfSealed();
         Objects.requireNonNull(lambdaCapturingClassName, () -> nullErrorMessage("lambda capturing class", "serialization"));
-        Class<?> lambdaCapturingClass = typeResolver.resolveType(lambdaCapturingClassName);
+        ResolvedJavaType lambdaCapturingClass = typeResolver.resolveType(lambdaCapturingClassName);
         if (lambdaCapturingClass == null || lambdaCapturingClass.isPrimitive() || lambdaCapturingClass.isArray()) {
             return;
         }
 
-        if (ReflectionUtil.lookupMethod(true, lambdaCapturingClass, "$deserializeLambda$", SerializedLambda.class) == null) {
+        ResolvedJavaMethod deserialize = GuestClassQueries.declaredMethod(lambdaCapturingClass, "$deserializeLambda$", guest.lookupType(SerializedLambda.class));
+        if (deserialize == null) {
             LogUtils.warning("Could not register %s for lambda serialization as it does not capture any serializable lambda.", lambdaCapturingClass);
             return;
         }
 
         registerConditionalConfiguration(condition, (cnd) -> {
             ImageSingletons.lookup(SerializationFeature.class).capturingClasses.add(lambdaCapturingClass);
-            RuntimeReflection.register(lambdaCapturingClass);
-            RuntimeReflection.register(ReflectionUtil.lookupMethod(lambdaCapturingClass, "$deserializeLambda$", SerializedLambda.class));
-            SerializationSupport.currentLayer().registerLambdaCapturingClass(cnd, lambdaCapturingClassName);
+            JVMCIRuntimeReflection.register(lambdaCapturingClass);
+            JVMCIRuntimeReflection.register(deserialize);
+            var register = guest.lookupMethod(registryType, "registerLambdaCapturingClass", AccessCondition.class, String.class);
+            guest.invoke(register, registry, JVMCIAccessCondition.asGuestCondition(cnd), guest.asGuestString(lambdaCapturingClassName));
+            PredefinedClassesSupport.registerSerializableLambdasForCapturingClass(lambdaCapturingClassName);
         });
     }
 
@@ -400,11 +495,9 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
     public void registerProxyClass(AccessCondition condition, List<String> implementedInterfaces) {
         abortIfSealed();
         registerConditionalConfiguration(condition, (cnd) -> {
-            try {
-                Class<?> proxyClass = proxyRegistry.createProxyClassForSerialization(implementedInterfaces);
+            ResolvedJavaType proxyClass = proxyRegistry.createProxyClassForSerialization(implementedInterfaces);
+            if (proxyClass != null) {
                 register(cnd, false, proxyClass);
-            } catch (IllegalArgumentException t) {
-                /* ignore: can't serialize class that can't be instantiated */
             }
         });
     }
@@ -412,7 +505,7 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
     @Override
     public void register(AccessCondition condition, String targetClassName) {
         abortIfSealed();
-        Class<?> serializationTargetClass = typeResolver.resolveType(targetClassName);
+        ResolvedJavaType serializationTargetClass = typeResolver.resolveType(targetClassName);
         /* With invalid streams we have to register the class for lookup */
         ImageSingletons.lookup(RuntimeReflectionSupport.class).registerClassLookup(condition, false, targetClassName);
         if (serializationTargetClass == null) {
@@ -425,28 +518,33 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
     public void register(AccessCondition condition, boolean preserved, Class<?> serializationTargetClass) {
         abortIfSealed();
         Objects.requireNonNull(serializationTargetClass, () -> nullErrorMessage("class", "serialization"));
+        register(condition, preserved, guest.lookupType(serializationTargetClass));
+    }
+
+    void register(AccessCondition condition, boolean preserved, ResolvedJavaType serializationTargetClass) {
+        abortIfSealed();
         registerConditionalConfiguration(condition, (cnd) -> {
             /*
              * Register class for reflection as it is needed when the class-value itself is
              * serialized.
              */
-            ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, serializationTargetClass);
+            JVMCIRegistrationSupport.forReflection().register(cnd, preserved, serializationTargetClass);
 
-            if (!Serializable.class.isAssignableFrom(serializationTargetClass)) {
+            if (!serializable.isAssignableFrom(serializationTargetClass)) {
                 return;
             }
             /*
              * Making this class reachable as it will end up in the image heap without the analysis
              * knowing.
              */
-            ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, java.io.ObjectOutputStream.class);
+            JVMCIRegistrationSupport.forReflection().register(cnd, preserved, guest.lookupType(ObjectOutputStream.class));
 
             if (denyRegistry.isAllowed(serializationTargetClass)) {
                 addOrQueueConstructorAccessors(cnd, serializationTargetClass, preserved);
 
-                Class<?> superclass = serializationTargetClass.getSuperclass();
+                ResolvedJavaType superclass = serializationTargetClass.getSuperclass();
                 if (superclass != null) {
-                    ImageSingletons.lookup(RuntimeReflectionSupport.class).register(unconditional(), preserved, superclass);
+                    JVMCIRegistrationSupport.forReflection().register(unconditional(), preserved, superclass);
                 }
 
                 registerForSerialization(cnd, preserved, serializationTargetClass);
@@ -456,68 +554,76 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
         });
     }
 
-    private void addOrQueueConstructorAccessors(AccessCondition cnd, Class<?> serializationTargetClass, boolean preserved) {
+    private void addOrQueueConstructorAccessors(AccessCondition cnd, ResolvedJavaType serializationTargetClass, boolean preserved) {
         if (pendingConstructorRegistrations != null) {
             // cannot yet create constructor accessor -> add to pending
-            pendingConstructorRegistrations.add(() -> registerConstructorAccessors(cnd, serializationTargetClass, getHostVM().dynamicHub(serializationTargetClass), preserved));
+            pendingConstructorRegistrations.add(() -> registerConstructorAccessors(cnd, serializationTargetClass, preserved));
         } else {
             // can already run the registration
-            registerConstructorAccessors(cnd, serializationTargetClass, getHostVM().dynamicHub(serializationTargetClass), preserved);
+            registerConstructorAccessors(cnd, serializationTargetClass, preserved);
         }
     }
 
-    private void registerConstructorAccessors(AccessCondition cnd, Class<?> serializationTargetClass, DynamicHub hub, boolean preserved) {
-        serializationSupport.registerSerializationTargetClass(cnd, hub, preserved);
+    void registerSerializationTargetClass(AccessCondition cnd, ResolvedJavaType clazz, boolean preserved) {
+        var register = guest.lookupMethod(registryType, "registerSerializationTargetClass", AccessCondition.class, DynamicHub.class, boolean.class);
+        JavaConstant hub = getHostVM().dynamicHubConstant(universe.lookup(clazz));
+        guest.invoke(register, registry, JVMCIAccessCondition.asGuestCondition(cnd), hub, JavaConstant.forBoolean(preserved));
+    }
+
+    void sealRegistry() {
+        guest.invoke(guest.lookupMethod(registryType, "replaceHubKeyWithTypeID"), registry);
+    }
+
+    private void registerConstructorAccessors(AccessCondition cnd, ResolvedJavaType serializationTargetClass, boolean preserved) {
+        registerSerializationTargetClass(cnd, serializationTargetClass, preserved);
         registerConstructorAccessor(cnd, serializationTargetClass, null, preserved);
-        for (Class<?> superclass = serializationTargetClass; superclass != null; superclass = superclass.getSuperclass()) {
+        for (ResolvedJavaType superclass = serializationTargetClass; superclass != null; superclass = superclass.getSuperclass()) {
             registerConstructorAccessor(cnd, serializationTargetClass, superclass, preserved);
         }
     }
 
-    private void registerConstructorAccessor(AccessCondition cnd, Class<?> serializationTargetClass, Class<?> targetConstructorClass, boolean preserved) {
-        Optional.ofNullable(addConstructorAccessor(serializationTargetClass, targetConstructorClass))
-                        .map(ReflectionUtil::lookupConstructor)
-                        .ifPresent(methods -> ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, methods));
+    private void registerConstructorAccessor(AccessCondition cnd, ResolvedJavaType serializationTargetClass, ResolvedJavaType targetConstructorClass, boolean preserved) {
+        ResolvedJavaType declaringType = addConstructorAccessor(serializationTargetClass, targetConstructorClass);
+        if (declaringType != null) {
+            JVMCIRegistrationSupport.forReflection().register(cnd, preserved, JVMCIReflectionUtil.getDeclaredConstructor(declaringType));
+        }
     }
 
     void beforeAnalysis(Feature.BeforeAnalysisAccess beforeAnalysisAccess) {
         setAnalysisAccess(beforeAnalysisAccess);
         BeforeAnalysisAccessImpl accessImpl = (BeforeAnalysisAccessImpl) beforeAnalysisAccess;
-        serializationSupport.setObjectRescanner(object -> accessImpl.rescanObject(object, OtherReason.UNKNOWN));
         universe = accessImpl.getUniverse();
-        stubConstructor = newConstructorForSerialization(SerializationSupport.StubForAbstractClass.class, null);
+        stubConstructor = newConstructorForSerialization(guest.lookupType(SerializationRegistry.StubForAbstractClass.class), null);
         pendingConstructorRegistrations.forEach(Runnable::run);
         pendingConstructorRegistrations = null;
         AnalysisMetaAccess metaAccess = accessImpl.getMetaAccess();
         SVMHost hostVM = accessImpl.getHostVM();
-        serializationSupport.setStubConstructor(hostVM.dynamicHub(metaAccess.lookupJavaType(stubConstructor.getDeclaringClass())));
-        serializationSupport.setSerializedLambdaClass(hostVM.dynamicHub(metaAccess.lookupJavaType(DynamicHub.class)));
+        guest.invoke(guest.lookupMethod(registryType, "setStubConstructor", DynamicHub.class), registry, hostVM.dynamicHubConstant(universe.lookup(stubConstructor.declaringClass())));
+        guest.invoke(guest.lookupMethod(registryType, "setSerializedLambdaClass", DynamicHub.class), registry, hostVM.dynamicHubConstant(metaAccess.lookupJavaType(SerializedLambda.class)));
     }
 
-    private static void registerQueriesForInheritableMethod(boolean preserved, Class<?> clazz, String methodName, Class<?>... args) {
-        Class<?> iter = clazz;
-        while (iter != null) {
-            ImageSingletons.lookup(RuntimeReflectionSupport.class).register(unconditional(), preserved, iter);
-            Method method = ReflectionUtil.lookupMethod(true, clazz, methodName, args);
+    private static void registerQueriesForInheritableMethod(boolean preserved, ResolvedJavaType type, String name) {
+        for (ResolvedJavaType current = type; current != null; current = current.getSuperclass()) {
+            registerType(preserved, current);
+            ResolvedJavaMethod method = GuestClassQueries.declaredMethod(current, name);
             if (method != null) {
-                registerMethod(unconditional(), preserved, clazz, methodName, args);
+                JVMCIRegistrationSupport.forReflection().register(unconditional(), preserved, method);
                 break;
             }
-            iter = iter.getSuperclass();
         }
     }
 
-    private static void registerMethod(AccessCondition cnd, boolean preserved, Class<?> clazz, String methodName, Class<?>... args) {
-        ImageSingletons.lookup(RuntimeReflectionSupport.class).register(unconditional(), preserved, clazz);
-        Method method = ReflectionUtil.lookupMethod(true, clazz, methodName, args);
+    private static void registerMethod(AccessCondition cnd, boolean preserved, ResolvedJavaType type, String name, ResolvedJavaType... parameters) {
+        registerType(preserved, type);
+        ResolvedJavaMethod method = GuestClassQueries.declaredMethod(type, name, parameters);
         if (method != null) {
-            ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, method);
+            JVMCIRegistrationSupport.forReflection().register(cnd, preserved, method);
         }
     }
 
-    private void registerForSerialization(AccessCondition cnd, boolean preserved, Class<?> serializationTargetClass) {
+    private void registerForSerialization(AccessCondition cnd, boolean preserved, ResolvedJavaType serializationTargetClass) {
 
-        if (Serializable.class.isAssignableFrom(serializationTargetClass)) {
+        if (serializable.isAssignableFrom(serializationTargetClass)) {
             /*
              * ObjectStreamClass.computeDefaultSUID is always called at runtime to verify
              * serialization class consistency, so need to register all constructors, methods and
@@ -528,10 +634,10 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
             /*
              * Required by jdk.internal.reflect.ReflectionFactory.newConstructorForSerialization
              */
-            Class<?> initCl = serializationTargetClass;
+            ResolvedJavaType initCl = serializationTargetClass;
             boolean initClValid = true;
-            while (Serializable.class.isAssignableFrom(initCl)) {
-                Class<?> prev = initCl;
+            while (serializable.isAssignableFrom(initCl)) {
+                ResolvedJavaType prev = initCl;
                 registerType(preserved, initCl);
                 if ((initCl = initCl.getSuperclass()) == null || (!disableSerialConstructorChecks() &&
                                 !prev.isArray() && !superHasAccessibleConstructor(prev))) {
@@ -544,15 +650,14 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
                 registerType(preserved, initCl);
             }
 
-            Class<?> iter = serializationTargetClass;
+            ResolvedJavaType iter = serializationTargetClass;
             while (iter != null) {
                 registerType(preserved, iter);
                 registerAllDeclaredFields(preserved, iter);
                 try {
-                    Arrays.stream(iter.getDeclaredFields())
-                                    .map(Field::getType).forEach(type -> {
-                                        registerType(preserved, type);
-                                    });
+                    for (var field : GuestClassQueries.fields(iter, true)) {
+                        registerType(preserved, field.getType().resolve(iter));
+                    }
                 } catch (LinkageError l) {
                     /* Handled with registration above */
                 }
@@ -562,43 +667,49 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
 
         registerQueriesForInheritableMethod(preserved, serializationTargetClass, "writeReplace");
         registerQueriesForInheritableMethod(preserved, serializationTargetClass, "readResolve");
-        registerMethod(cnd, preserved, serializationTargetClass, "writeObject", ObjectOutputStream.class);
+        registerMethod(cnd, preserved, serializationTargetClass, "writeObject", guest.lookupType(ObjectOutputStream.class));
         registerMethod(cnd, preserved, serializationTargetClass, "readObjectNoData");
-        registerMethod(cnd, preserved, serializationTargetClass, "readObject", ObjectInputStream.class);
+        registerMethod(cnd, preserved, serializationTargetClass, "readObject", guest.lookupType(ObjectInputStream.class));
     }
 
-    @SuppressWarnings("unused")
-    static void registerSerializationUIDElements(Class<?> serializationTargetClass, boolean fullyRegister, boolean preserved) {
+    static void registerSerializationUIDElements(ResolvedJavaType serializationTargetClass, boolean fullyRegister, boolean preserved) {
         registerType(preserved, serializationTargetClass);
         registerAllDeclaredFields(preserved, serializationTargetClass);
         if (fullyRegister) {
             try {
                 /* This is here a legacy that we can't remove as it is a breaking change */
-                ImageSingletons.lookup(RuntimeReflectionSupport.class).register(unconditional(), preserved, serializationTargetClass.getDeclaredConstructors());
-                ImageSingletons.lookup(RuntimeReflectionSupport.class).register(unconditional(), preserved, serializationTargetClass.getDeclaredMethods());
-                ImageSingletons.lookup(RuntimeReflectionSupport.class).register(unconditional(), false, preserved, serializationTargetClass.getDeclaredFields());
+                var reflection = JVMCIRegistrationSupport.forReflection();
+                for (var constructor : GuestClassQueries.constructors(serializationTargetClass, true)) {
+                    reflection.register(unconditional(), preserved, constructor);
+                }
+                for (var method : GuestClassQueries.methods(serializationTargetClass, true)) {
+                    reflection.register(unconditional(), preserved, method);
+                }
+                for (var field : GuestClassQueries.fields(serializationTargetClass, true)) {
+                    reflection.register(unconditional(), false, preserved, field);
+                }
             } catch (LinkageError e) {
                 /* Handled by registrations above */
             }
         }
     }
 
-    static void registerType(boolean preserved, Class<?> declaringClass) {
-        ImageSingletons.lookup(RuntimeReflectionSupport.class).register(AccessCondition.unconditional(), preserved, declaringClass);
+    static void registerType(boolean preserved, ResolvedJavaType declaringClass) {
+        JVMCIRegistrationSupport.forReflection().register(AccessCondition.unconditional(), preserved, declaringClass);
     }
 
-    static void registerAllDeclaredFields(boolean preserved, Class<?> declaringClass) {
-        ImageSingletons.lookup(RuntimeReflectionSupport.class).registerAllDeclaredFields(AccessCondition.unconditional(), preserved, declaringClass);
+    static void registerAllDeclaredFields(boolean preserved, ResolvedJavaType declaringClass) {
+        JVMCIRegistrationSupport.forReflection().registerAllFields(AccessCondition.unconditional(), preserved, declaringClass, true);
     }
 
     public void afterAnalysis() {
         seal();
     }
 
-    private static void registerForDeserialization(AccessCondition cnd, boolean preserved, Class<?> serializationTargetClass) {
-        ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, serializationTargetClass);
+    private void registerForDeserialization(AccessCondition cnd, boolean preserved, ResolvedJavaType serializationTargetClass) {
+        JVMCIRegistrationSupport.forReflection().register(cnd, preserved, serializationTargetClass);
 
-        if (serializationTargetClass.isRecord()) {
+        if (JVMCIReflectionUtil.isRecord(serializationTargetClass)) {
             /*
              * Serialization for records invokes Class.getRecordComponents(). Registering all record
              * component accessor methods for reflection ensures that the record components are
@@ -606,10 +717,11 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
              */
             try {
                 /* Serialization for records uses the canonical record constructor directly. */
-                Executable[] methods = new Executable[]{RecordUtils.getCanonicalRecordConstructor(serializationTargetClass)};
-                ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, methods);
-                Executable[] methods1 = RecordUtils.getRecordComponentAccessorMethods(serializationTargetClass);
-                ImageSingletons.lookup(RuntimeReflectionSupport.class).register(cnd, preserved, methods1);
+                var reflection = JVMCIRegistrationSupport.forReflection();
+                reflection.register(cnd, preserved, RecordUtils.getCanonicalRecordConstructor(serializationTargetClass));
+                for (ResolvedJavaMethod accessor : RecordUtils.getRecordComponentAccessorMethods(serializationTargetClass)) {
+                    reflection.register(cnd, preserved, accessor);
+                }
             } catch (LinkageError le) {
                 /*
                  * Handled by the record component registration above.
@@ -617,12 +729,12 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
             }
         }
 
-        registerMethod(cnd, preserved, serializationTargetClass, "readObject", ObjectInputStream.class);
+        registerMethod(cnd, preserved, serializationTargetClass, "readObject", guest.lookupType(ObjectInputStream.class));
         registerMethod(cnd, preserved, serializationTargetClass, "readResolve");
     }
 
-    private Constructor<?> newConstructorForSerialization(Class<?> serializationTargetClass, Constructor<?> customConstructorToCall) {
-        Constructor<?> constructorToCall;
+    private SerializationConstructor newConstructorForSerialization(ResolvedJavaType serializationTargetClass, ResolvedJavaMethod customConstructorToCall) {
+        ResolvedJavaMethod constructorToCall;
         if (customConstructorToCall == null) {
             constructorToCall = getConstructorForSerialization(serializationTargetClass);
         } else {
@@ -631,18 +743,8 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
         if (constructorToCall == null) {
             return null;
         }
-        ConstructorAccessor acc = getConstructorAccessor(serializationTargetClass, constructorToCall);
-        JavaLangReflectAccess langReflectAccess = ReflectionUtil.readField(ReflectionFactory.class, "langReflectAccess", ReflectionFactory.getReflectionFactory());
-        Method newConstructorWithAccessor = ReflectionUtil.lookupMethod(JavaLangReflectAccess.class, "newConstructorWithAccessor", Constructor.class, ConstructorAccessor.class);
-        return ReflectionUtil.invokeMethod(newConstructorWithAccessor, langReflectAccess, constructorToCall, acc);
-    }
-
-    private static ConstructorAccessor getConstructorAccessor(Class<?> serializationTargetClass, Constructor<?> constructorToCall) {
-        JavaConstant accessor = ReflectionSubstitutionSupport.singleton().getOrCreateAccessor(
-                        GuestAccess.get().lookupType(serializationTargetClass),
-                        GuestAccess.get().lookupMethod(constructorToCall));
-        // GR-71897: pass the accessor constant through serialization registration without materializing it.
-        return GuestAccess.get().asHostObject(SubstrateConstructorAccessor.class, accessor);
+        JavaConstant accessor = ReflectionSubstitutionSupport.singleton().getOrCreateAccessor(serializationTargetClass, constructorToCall);
+        return new SerializationConstructor(constructorToCall.getDeclaringClass(), accessor);
     }
 
     /**
@@ -657,65 +759,56 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
      * @return the generated constructor, or null if none is available
      */
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-24+22/src/java.base/share/classes/jdk/internal/reflect/ReflectionFactory.java#L311-L332")
-    private Constructor<?> getConstructorForSerialization(Class<?> cl) {
-        Class<?> initCl = cl;
-        while (Serializable.class.isAssignableFrom(initCl)) {
-            Class<?> prev = initCl;
+    private ResolvedJavaMethod getConstructorForSerialization(ResolvedJavaType cl) {
+        ResolvedJavaType initCl = cl;
+        while (serializable.isAssignableFrom(initCl)) {
+            ResolvedJavaType prev = initCl;
             if ((initCl = initCl.getSuperclass()) == null || (!disableSerialConstructorChecks() &&
                             !superHasAccessibleConstructor(prev))) {
                 return null;
             }
         }
-        Constructor<?> constructorToCall;
-        try {
-            constructorToCall = initCl.getDeclaredConstructor();
-            int mods = constructorToCall.getModifiers();
-            if ((mods & Modifier.PRIVATE) != 0 ||
-                            ((mods & (Modifier.PUBLIC | Modifier.PROTECTED)) == 0 &&
-                                            !packageEquals(cl, initCl))) {
-                return null;
-            }
-        } catch (NoSuchMethodException ex) {
+        ResolvedJavaMethod constructorToCall = GuestClassQueries.declaredConstructor(initCl);
+        if (constructorToCall == null || constructorToCall.isPrivate() ||
+                        (!constructorToCall.isPublic() && !constructorToCall.isProtected() && !packageEquals(cl, initCl))) {
             return null;
         }
         return constructorToCall;
     }
 
-    private boolean superHasAccessibleConstructor(Class<?> prev) {
+    private boolean superHasAccessibleConstructor(ResolvedJavaType prev) {
         try {
-            return ReflectionUtil.invokeMethod(superHasAccessibleConstructor, ReflectionFactory.getReflectionFactory(), prev);
-        } catch (LinkageError le) {
-            return false;
+            return guest.invoke(superHasAccessibleConstructor, reflectionFactory, JVMCIReflectionUtil.asReflectionConstant(guest, prev)).asBoolean();
+        } catch (InvocationException e) {
+            if (guest.lookupType(LinkageError.class).isInstance(e.getExceptionObject())) {
+                return false;
+            }
+            throw e;
         }
     }
 
     private boolean disableSerialConstructorChecks() {
-        if (disableSerialConstructorChecks == null) {
-            return false;
-        }
-        return ReflectionUtil.invokeMethod(disableSerialConstructorChecks, null);
+        return disableSerialConstructorChecks != null && guest.invokeStatic(disableSerialConstructorChecks).asBoolean();
     }
 
-    private boolean packageEquals(Class<?> cl1, Class<?> cl2) {
-        return ReflectionUtil.invokeMethod(packageEquals, null, cl1, cl2);
+    private boolean packageEquals(ResolvedJavaType cl1, ResolvedJavaType cl2) {
+        return guest.invokeStatic(packageEquals, JVMCIReflectionUtil.asReflectionConstant(guest, cl1), JVMCIReflectionUtil.asReflectionConstant(guest, cl2)).asBoolean();
     }
 
-    static Object getConstructorAccessor(Constructor<?> constructor) {
-        return ReflectionUtil.invokeMethod(getConstructorAccessorMethod, constructor);
+    private ResolvedJavaMethod getExternalizableConstructor(ResolvedJavaType type) {
+        var method = guest.lookupMethod(guest.lookupType(ObjectStreamClass.class), "getExternalizableConstructor", Class.class);
+        JavaConstant constructor = guest.invokeStatic(method, JVMCIReflectionUtil.asReflectionConstant(guest, type));
+        return constructor.isNull() ? null : guest.asResolvedJavaMethod(constructor);
     }
 
-    private static Constructor<?> getExternalizableConstructor(Class<?> serializationTargetClass) {
-        return ReflectionUtil.invokeMethod(getExternalizableConstructorMethod, null, serializationTargetClass);
-    }
-
-    private Class<?> addConstructorAccessor(Class<?> serializationTargetClass, Class<?> customTargetConstructorClass) {
+    private ResolvedJavaType addConstructorAccessor(ResolvedJavaType serializationTargetClass, ResolvedJavaType customTargetConstructorClass) {
         // Don't generate SerializationConstructorAccessor class for Externalizable case
-        if (Externalizable.class.isAssignableFrom(serializationTargetClass)) {
+        if (guest.lookupType(Externalizable.class).isAssignableFrom(serializationTargetClass)) {
             try {
-                Constructor<?> externalizableConstructor = getExternalizableConstructor(serializationTargetClass);
+                ResolvedJavaMethod externalizableConstructor = getExternalizableConstructor(serializationTargetClass);
 
                 if (externalizableConstructor == null) {
-                    externalizableConstructor = getExternalizableConstructor(Object.class);
+                    externalizableConstructor = getExternalizableConstructor(guest.elements.java_lang_Object);
                 }
 
                 return externalizableConstructor.getDeclaringClass();
@@ -727,19 +820,19 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
             }
         }
 
-        Constructor<?> targetConstructor;
-        if (Modifier.isAbstract(serializationTargetClass.getModifiers())) {
+        SerializationConstructor targetConstructor;
+        if (serializationTargetClass.isAbstract()) {
             VMError.guarantee(stubConstructor != null, "stubConstructor is null, calling this too early");
             targetConstructor = stubConstructor;
         } else {
-            Constructor<?> customConstructorToCall = null;
+            ResolvedJavaMethod customConstructorToCall = null;
             if (customTargetConstructorClass != null) {
-                customConstructorToCall = ReflectionUtil.lookupConstructor(true, customTargetConstructorClass);
+                customConstructorToCall = GuestClassQueries.declaredConstructor(customTargetConstructorClass);
                 if (customConstructorToCall == null) {
                     /* No suitable constructor, no need to register */
                     return null;
                 }
-                if (customTargetConstructorClass == serializationTargetClass) {
+                if (customTargetConstructorClass.equals(serializationTargetClass)) {
                     /* No custom constructor needed. Simply use existing no-arg constructor. */
                     return customTargetConstructorClass;
                 }
@@ -747,16 +840,18 @@ final class SerializationBuilder extends ConditionalConfigurationRegistry implem
             targetConstructor = newConstructorForSerialization(serializationTargetClass, customConstructorToCall);
 
             if (targetConstructor == null) {
-                targetConstructor = newConstructorForSerialization(Object.class, customConstructorToCall);
+                targetConstructor = newConstructorForSerialization(guest.elements.java_lang_Object, customConstructorToCall);
             }
         }
 
-        Class<?> targetConstructorClass = targetConstructor.getDeclaringClass();
-        AnalysisMetaAccess analysisMetaAccess = universe.getBigbang().getMetaAccess();
-        AnalysisType serializationTargetType = analysisMetaAccess.lookupJavaType(serializationTargetClass);
-        AnalysisType targetConstructorType = analysisMetaAccess.lookupJavaType(targetConstructorClass);
+        ResolvedJavaType targetConstructorClass = targetConstructor.declaringClass();
+        AnalysisType serializationTargetType = universe.lookup(serializationTargetClass);
+        AnalysisType targetConstructorType = universe.lookup(targetConstructorClass);
         SVMHost hostVM = (SVMHost) universe.hostVM();
-        serializationSupport.addConstructorAccessor(hostVM.dynamicHub(serializationTargetType), hostVM.dynamicHub(targetConstructorType), getConstructorAccessor(targetConstructor));
+        // The deferred registry is sealed only after analysis. Make the accessor reachable now.
+        universe.getHeapScanner().rescanConstant(targetConstructor.accessor(), OtherReason.UNKNOWN);
+        var add = guest.lookupMethod(registryType, "addConstructorAccessor", DynamicHub.class, DynamicHub.class, Object.class);
+        guest.invoke(add, registry, hostVM.dynamicHubConstant(serializationTargetType), hostVM.dynamicHubConstant(targetConstructorType), targetConstructor.accessor());
         return targetConstructorClass;
     }
 }

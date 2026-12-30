@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.c.type.CIntPointer;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
@@ -74,6 +75,10 @@ public class WindowsSystemPropertiesSupport extends SystemPropertiesSupport {
     private static final int VER_NT_WORKSTATION = 0x0000001;
     private static final int VER_PLATFORM_WIN32_WINDOWS = 1;
     private static final int VER_PLATFORM_WIN32_NT = 2;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    protected WindowsSystemPropertiesSupport() {
+    }
 
     public WindowsSystemPropertiesSupport(boolean compatibilityMode) {
         super(compatibilityMode);

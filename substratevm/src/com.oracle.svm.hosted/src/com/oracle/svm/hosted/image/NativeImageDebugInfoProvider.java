@@ -25,9 +25,6 @@
  */
 package com.oracle.svm.hosted.image;
 
-import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
-import com.oracle.svm.hosted.RawPointerToGuestValue;
-import com.oracle.svm.hosted.CPointerToGuestValue;
 import static com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind.ADDRESS;
 import static com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind.GETTER;
 import static com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind.SETTER;
@@ -62,10 +59,10 @@ import com.oracle.objectfile.debugentry.PointerToTypeEntry;
 import com.oracle.objectfile.debugentry.PrimitiveTypeEntry;
 import com.oracle.objectfile.debugentry.StructureTypeEntry;
 import com.oracle.objectfile.debugentry.TypeEntry;
-import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.UniqueShortNameProvider;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.debug.BFDNameProvider;
 import com.oracle.svm.core.debug.SharedDebugInfoProvider;
 import com.oracle.svm.core.debug.SubstrateDebugTypeEntrySupport;
@@ -73,8 +70,8 @@ import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.image.ImageHeapPartition;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.jvmci.shared.meta.SharedMethod;
-import com.oracle.svm.jvmci.shared.meta.SharedType;
+import com.oracle.svm.hosted.CPointerToGuestValue;
+import com.oracle.svm.hosted.RawPointerToGuestValue;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.AccessorInfo;
@@ -98,12 +95,14 @@ import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.substitute.InjectedFieldsType;
 import com.oracle.svm.hosted.substitute.SubstitutionMethod;
 import com.oracle.svm.hosted.substitute.SubstitutionType;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.debug.DebugContext;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -136,8 +135,8 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
         this.debugInfoSourceManager = new SourceManager();
 
         /* Offsets need to be adjusted relative to the heap base plus partition-specific offset. */
-        NativeImageHeap.ObjectInfo primitiveFields = heap.getObjectInfo(StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields());
-        NativeImageHeap.ObjectInfo objectFields = heap.getObjectInfo(StaticFieldsSupport.getCurrentLayerStaticObjectFields());
+        NativeImageHeap.ObjectInfo primitiveFields = heap.getConstantInfo(heap.hUniverse.getStaticFieldsBase(true));
+        NativeImageHeap.ObjectInfo objectFields = heap.getConstantInfo(heap.hUniverse.getStaticFieldsBase(false));
         primitiveStartOffset = (int) primitiveFields.getOffset();
         referenceStartOffset = (int) objectFields.getOffset();
 
@@ -757,10 +756,9 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
 
         String typeName = type.toJavaName();
         int size = elementSize(elementInfo);
-        // We need the loader name here to match the type signature generated later for looking up
-        // type entries.
-        var runtimeLoader = ((SVMHost) type.getUniverse().hostVM()).dynamicHub(type).getClassLoader();
-        String loaderName = UniqueShortNameProvider.singleton().uniqueShortLoaderName(runtimeLoader);
+        // Use the same loader as HostedType.getNamingLoader() when looking up the entry later.
+        var namingLoader = ((SVMHost) type.getUniverse().hostVM()).hostedLoader(type);
+        String loaderName = UniqueShortNameProvider.singleton().uniqueShortLoaderName(namingLoader);
         long typeSignature = getTypeSignature(typeName + loaderName);
 
         // Reuse already created type entries.
@@ -1011,9 +1009,8 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
      */
     @Override
     public FileEntry lookupFileEntry(ResolvedJavaType type) {
-        Class<?> clazz = OriginalClassProvider.getJavaClass(type);
         try (DebugContext.Scope _ = debug.scope("DebugFileInfo", type)) {
-            Path filePath = debugInfoSourceManager.findAndCacheSource(type, clazz, debug);
+            Path filePath = debugInfoSourceManager.findAndCacheSource(type, debug);
             if (filePath != null) {
                 return lookupFileEntry(filePath);
             }
@@ -1073,7 +1070,7 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
          * analysis and to exist in the shadow heap.
          */
         if (type.getWrapped().isReachable()) {
-            NativeImageHeap.ObjectInfo objectInfo = heap.getObjectInfo(type.getHub());
+            NativeImageHeap.ObjectInfo objectInfo = heap.getConstantInfo(heap.hConstantReflection.asJavaClass(type));
             if (objectInfo != null) {
                 return objectInfo.getOffset();
             }
@@ -1092,6 +1089,10 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
     @Override
     public long objectOffset(JavaConstant constant) {
         assert constant.getJavaKind() == JavaKind.Object && !constant.isNull() : "invalid constant for object offset lookup";
+        if (constant instanceof SnippetObjectConstant) {
+            /* Builder-only snippet arguments may appear in frame states but have no image offset. */
+            return -1;
+        }
         NativeImageHeap.ObjectInfo objectInfo = heap.getConstantInfo(constant);
         if (objectInfo != null) {
             return objectInfo.getOffset();

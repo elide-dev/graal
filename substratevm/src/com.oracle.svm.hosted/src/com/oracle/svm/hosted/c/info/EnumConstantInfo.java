@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.c.info;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
 public class EnumConstantInfo extends SizableInfo {
@@ -31,10 +32,10 @@ public class EnumConstantInfo extends SizableInfo {
     private final ResolvedJavaField annotatedField;
     private final PropertyInfo<Object> valueInfo;
     private final boolean includeInLookup;
-    private final Enum<?> enumValue;
+    private final JavaConstant enumValue;
 
     @SuppressWarnings("this-escape")
-    public EnumConstantInfo(String name, ResolvedJavaField annotatedField, boolean includeInLookup, Enum<?> enumValue) {
+    public EnumConstantInfo(String name, ResolvedJavaField annotatedField, boolean includeInLookup, JavaConstant enumValue) {
         super(name, ElementKind.INTEGER);
         this.annotatedField = annotatedField;
         this.includeInLookup = includeInLookup;
@@ -59,7 +60,7 @@ public class EnumConstantInfo extends SizableInfo {
         return includeInLookup;
     }
 
-    public Enum<?> getEnumValue() {
+    public JavaConstant getEnumValue() {
         return enumValue;
     }
 

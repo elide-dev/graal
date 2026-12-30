@@ -47,15 +47,15 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.ConcealedOptions;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.jdk.SignalHandlerSupport;
 import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
-import com.oracle.svm.core.jdk.SignalHandlerSupport;
 import com.oracle.svm.core.jdk.Target_jdk_internal_misc_Signal;
 import com.oracle.svm.core.monitor.MonitorSupport;
 import com.oracle.svm.guest.staging.core.posix.headers.CSunMiscSignal;
@@ -76,14 +76,14 @@ import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 /**
  * The signal handler mechanism exists only once per process. We allow multiple isolates to install
@@ -101,17 +101,11 @@ import jdk.graal.compiler.api.replacements.Fold;
  */
 @AutomaticallyRegisteredImageSingleton(value = {SignalHandlerSupport.class, PosixSignalHandlerSupport.class}, onlyWith = NotCosmoLibCSupplier.class)
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
-public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
+public final class PosixSignalHandlerSupport extends AbstractPosixSignalHandlerSupport {
     private static final CGlobalData<Pointer> NOOP_HANDLERS_INSTALLED = CGlobalDataFactory.createWord();
     private static final CEntryPointLiteral<SignalDispatcher> NOOP_SIGNAL_HANDLER = CEntryPointLiteral.create(PosixSignalHandlerSupport.class, "noopSignalHandler", int.class);
     private static final CGlobalData<CIntPointer> LOCK = CGlobalDataFactory.createBytes(() -> SizeOf.get(CIntPointer.class));
 
-    /**
-     * Note that aliases are allowed in this map, i.e., different signal names may have the same C
-     * signal number.
-     */
-    private Map<String, Integer> signalNameToSignalNum;
-    private boolean[] supportedSignals;
     private DispatcherThread dispatcherThread;
     private boolean initialized;
 
@@ -119,7 +113,7 @@ public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
     public PosixSignalHandlerSupport() {
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static PosixSignalHandlerSupport singleton() {
         return ImageSingletons.lookup(PosixSignalHandlerSupport.class);
     }
@@ -169,22 +163,6 @@ public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
     @Uninterruptible(reason = "empty signal handler, Isolate is not set up")
     static void noopSignalHandler(@SuppressWarnings("unused") int sig) {
         /* noop - so no need to save/restore errno because its value can't be destroyed. */
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    @SuppressWarnings("hiding")
-    void setData(Map<String, Integer> signalNameToSignalNum, boolean[] supportedSignals) {
-        assert this.signalNameToSignalNum == null && this.supportedSignals == null;
-        this.signalNameToSignalNum = signalNameToSignalNum;
-        this.supportedSignals = supportedSignals;
-    }
-
-    public int findSignal(String signalName) {
-        Integer result = signalNameToSignalNum.get(signalName);
-        if (result != null) {
-            return result;
-        }
-        return -1;
     }
 
     @Override
@@ -297,6 +275,7 @@ public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
          * handler, SIGPIPE noop handler) remain installed though. This can cause problems when
          * unloading shared libraries (see GR-57977).
          */
+        boolean[] supportedSignals = supportedSignals();
         for (int i = 0; i < supportedSignals.length; i++) {
             if (supportedSignals[i]) {
                 resetSignalHandler(i);
@@ -498,41 +477,30 @@ class PosixSignalHandlerFeature implements InternalFeature {
             return;
         }
         if (!SubstrateGuestOptions.installSignalHandlersEarly()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new IgnoreSignalsStartupHook());
+            GuestRuntimeHooks.addStartupHook(IgnoreSignalsStartupHook.class);
         }
     }
 
     private static void setSignalData() {
-        int maxSigNum = 0;
         Map<String, Integer> signalNameToSignalNum = new HashMap<>();
         for (SignalEnum sig : SignalEnum.values()) {
             int sigNum = sig.getCValue();
-            maxSigNum = Math.max(sigNum, maxSigNum);
             signalNameToSignalNum.put(getJavaSignalName(sig.name()), sigNum);
         }
 
         if (Platform.includedIn(Platform.LINUX.class)) {
             for (Signal.LinuxSignalEnum sig : Signal.LinuxSignalEnum.values()) {
                 int sigNum = sig.getCValue();
-                maxSigNum = Math.max(sigNum, maxSigNum);
                 signalNameToSignalNum.put(getJavaSignalName(sig.name()), sigNum);
             }
         } else if (Platform.includedIn(Platform.DARWIN.class)) {
             for (Signal.DarwinSignalEnum sig : Signal.DarwinSignalEnum.values()) {
                 int sigNum = sig.getCValue();
-                maxSigNum = Math.max(sigNum, maxSigNum);
                 signalNameToSignalNum.put(getJavaSignalName(sig.name()), sigNum);
             }
         }
 
-        boolean[] supportedSignals = new boolean[maxSigNum + 1];
-        for (var entry : signalNameToSignalNum.entrySet()) {
-            supportedSignals[entry.getValue()] = true;
-        }
-
-        /* Copy the map data into an unmodifiable map (safer and more compact). */
-        Map<String, Integer> map = Map.copyOf(signalNameToSignalNum);
-        PosixSignalHandlerSupport.singleton().setData(map, supportedSignals);
+        PosixSignalHandlerSupport.singleton().initializeSignals(signalNameToSignalNum);
     }
 
     private static String getJavaSignalName(String name) {

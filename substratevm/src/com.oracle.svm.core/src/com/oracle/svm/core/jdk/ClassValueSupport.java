@@ -35,6 +35,8 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
+import jdk.vm.ci.meta.JavaConstant;
+
 /**
  * The {@link ClassValueSupport#values} map would need to be repopulated in extension layer to
  * ensure that the values returned are consistent across layers. However, class values should not
@@ -49,9 +51,10 @@ public final class ClassValueSupport {
      */
     public static final Object NULL_MARKER = new Object();
 
-    private final Map<ClassValue<?>, Map<Class<?>, Object>> values = new ConcurrentHashMap<>();
+    /** Guest ClassValue instances and their runtime maps, keyed by guest identity. */
+    private final Map<JavaConstant, JavaConstant> values = new ConcurrentHashMap<>();
 
-    public static Map<ClassValue<?>, Map<Class<?>, Object>> getValues() {
+    public static Map<JavaConstant, JavaConstant> getValues() {
         return ImageSingletons.lookup(ClassValueSupport.class).values;
     }
 }

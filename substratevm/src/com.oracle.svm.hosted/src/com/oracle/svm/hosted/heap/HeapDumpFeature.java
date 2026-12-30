@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.heap;
 
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -38,12 +37,15 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.HeapDumpSupport;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.heap.dump.HProfType;
 import com.oracle.svm.core.heap.dump.HeapDumpMetadata;
 import com.oracle.svm.core.heap.dump.HeapDumpStartupHook;
@@ -54,8 +56,6 @@ import com.oracle.svm.core.heap.dump.HeapDumping;
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.hub.DynamicHubUtils;
-import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.compress.BlobCompressor;
 import com.oracle.svm.hosted.compress.OutlinedDataFeature;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
@@ -73,11 +73,13 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks.LayeredSingletonInstantiator;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.util.TypeConversion;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
 /**
@@ -109,30 +111,35 @@ public class HeapDumpFeature implements InternalFeature {
             ImageSingletons.add(HeapDumpSupport.class, heapDumpSupport);
             ImageSingletons.add(HeapDumping.class, heapDumpSupport);
             ImageSingletons.add(HeapDumpMetadata.class, new HeapDumpMetadata());
+            GuestImageSingletonSupport.installRuntimeInstance(HeapDumpSupportImpl.class, HeapDumpSupport.class, HeapDumping.class);
+            GuestImageSingletonSupport.installRuntimeInstance(HeapDumpMetadata.class, HeapDumpMetadata.class);
         }
         ImageSingletons.add(HeapDumpMetadata.HeapDumpEncodedData.class, new HeapDumpMetadata.HeapDumpEncodedData());
+        GuestImageSingletonSupport.installRuntimeInstance(HeapDumpMetadata.HeapDumpEncodedData.class, HeapDumpMetadata.HeapDumpEncodedData.class);
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         /* Heap dumping on signal and on OutOfMemoryError are opt-in features. */
         if (VMInspectionOptions.hasHeapDumpSupport() && ImageLayerBuildingSupport.firstImageBuild()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new HeapDumpStartupHook());
-            RuntimeSupport.getRuntimeSupport().addTearDownHook(new HeapDumpTeardownHook());
+            GuestRuntimeHooks.addStartupHook(HeapDumpStartupHook.class);
+            GuestRuntimeHooks.addTearDownHook(HeapDumpTeardownHook.class);
         }
     }
 
     @Override
     public void afterAnalysis(AfterAnalysisAccess access) {
-        Field dataField = ReflectionUtil.lookupField(HeapDumpMetadata.HeapDumpEncodedData.class, "data");
-        Field compressedDataField = ReflectionUtil.lookupField(HeapDumpMetadata.HeapDumpEncodedData.class, "compressedData");
-        isDataFieldReachable = access.isReachable(dataField) || access.isReachable(compressedDataField);
+        var encodedData = GuestAccess.get().lookupType(HeapDumpMetadata.HeapDumpEncodedData.class);
+        var jvmci = (JVMCIFeatureAccess.AfterAnalysisAccess) access;
+        isDataFieldReachable = jvmci.isReachable(JVMCIReflectionUtil.getUniqueDeclaredField(encodedData, "data")) ||
+                        jvmci.isReachable(JVMCIReflectionUtil.getUniqueDeclaredField(encodedData, "compressedData"));
     }
 
     @Override
     public void afterCompilation(Feature.AfterCompilationAccess access) {
         if (isDataFieldReachable) {
             AfterCompilationAccessImpl accessImpl = (AfterCompilationAccessImpl) access;
+            GuestAccess guest = GuestAccess.get();
             byte[] metadata = encodeMetadata(accessImpl.getTypes());
             /* Only ever read when a heap dump is written, so keep it compressed in the image. */
             String kind = HeapBlobProfile.HEAP_DUMP_METADATA;
@@ -145,7 +152,18 @@ public class HeapDumpFeature implements InternalFeature {
                 CompressedBlob stored = compressed != null ? compressed : CompressedBlob.createRaw(metadata);
                 compressed = OutlinedDataFeature.outline(stored, OutlinedData.ROLE_DIAGNOSTICS, OutlinedData.KIND_HEAP_DUMP_METADATA);
             }
-            if (compressed != null) {
+            if (guest.isFullyIsolated()) {
+                var type = guest.lookupType(HeapDumpMetadata.HeapDumpEncodedData.class);
+                if (compressed != null) {
+                    var copies = new CompressedBlob.GuestCopies();
+                    guest.invokeStatic(guest.lookupMethod(type, "setCompressedData", CompressedBlob.class), copies.copy(compressed));
+                    compressed.registerAsImmutable(value -> accessImpl.registerAsImmutable(copies.copy(value)));
+                } else {
+                    JavaConstant data = guest.getSnippetReflection().forObject(metadata);
+                    guest.invokeStatic(guest.lookupMethod(type, "setData", byte[].class), data);
+                    accessImpl.registerAsImmutable(data);
+                }
+            } else if (compressed != null) {
                 HeapDumpMetadata.HeapDumpEncodedData.setCompressedData(compressed);
                 compressed.registerAsImmutable(access::registerAsImmutable);
             } else {
@@ -198,7 +216,7 @@ public class HeapDumpFeature implements InternalFeature {
         SymbolEncoder symbolEncoder = SymbolEncoder.singleton();
         for (SharedType type : types) {
             if (type.isInstanceClass()) {
-                int typeId = DynamicHubUtils.getHub(type).getTypeID();
+                int typeId = type.getTypeID();
                 if (typeId <= prevLayersMaxTypeId) {
                     /* This type's information has been installed in a prior layer. */
                     continue;

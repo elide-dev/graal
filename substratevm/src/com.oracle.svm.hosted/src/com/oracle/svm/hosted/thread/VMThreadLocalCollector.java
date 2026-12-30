@@ -35,25 +35,31 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
-import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.guest.staging.util.ObservableImageHeapMapProvider;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.nodes.PiNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.options.Option;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Collects all {@link FastThreadLocal} instances that are actually used by the application.
@@ -68,6 +74,7 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
         public static final HostedOptionKey<Boolean> ValidateUniqueThreadLocalNames = new HostedOptionKey<>(false);
     }
 
+    GuestVMThreadLocals guestLocals;
     Map<FastThreadLocal, VMThreadLocalInfo> threadLocals;
     Map<VMThreadLocalInfo, FastThreadLocal> infoToThreadLocals;
     private List<VMThreadLocalInfo> sortedThreadLocalInfos;
@@ -83,35 +90,49 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
 
     protected VMThreadLocalCollector(boolean validateUniqueNames) {
         this.validateUniqueNames = validateUniqueNames || Options.ValidateUniqueThreadLocalNames.getValue();
-        seenNames = validateUniqueNames ? ConcurrentHashMap.newKeySet() : null;
+        seenNames = this.validateUniqueNames ? ConcurrentHashMap.newKeySet() : null;
     }
 
     public void installThreadLocalMap() {
         assert threadLocals == null : threadLocals;
-        threadLocals = ObservableImageHeapMapProvider.create();
+        if (GuestAccess.get().isFullyIsolated()) {
+            guestLocals = new GuestVMThreadLocals();
+            threadLocals = new ConcurrentHashMap<>();
+        } else {
+            threadLocals = ObservableImageHeapMapProvider.create();
+        }
         infoToThreadLocals = new ConcurrentHashMap<>();
     }
 
     public VMThreadLocalInfo forFastThreadLocal(FastThreadLocal threadLocal) {
         VMThreadLocalInfo localInfo = threadLocals.get(threadLocal);
         if (localInfo == null) {
-            if (sealed) {
-                throw VMError.shouldNotReachHere("VMThreadLocal must have been discovered during static analysis");
-            } else {
-                VMThreadLocalInfo newInfo = new VMThreadLocalInfo(threadLocal);
-                localInfo = threadLocals.computeIfAbsent(threadLocal, _ -> {
-                    infoToThreadLocals.putIfAbsent(newInfo, threadLocal);
-                    return newInfo;
-                });
-                if (localInfo == newInfo && validateUniqueNames) {
-                    /*
-                     * Ensure this name is unique.
-                     */
-                    VMError.guarantee(seenNames.add(threadLocal.getName()), "Two VMThreadLocals have the same name: %s", threadLocal.getName());
+            checkNotSealed();
+            VMThreadLocalInfo newInfo = new VMThreadLocalInfo(threadLocal);
+            localInfo = threadLocals.computeIfAbsent(threadLocal, _ -> {
+                infoToThreadLocals.putIfAbsent(newInfo, threadLocal);
+                return newInfo;
+            });
+            if (localInfo == newInfo) {
+                checkName(newInfo.name);
+                if (guestLocals != null) {
+                    guestLocals.addBuilderKey(threadLocal, newInfo);
                 }
             }
         }
         return localInfo;
+    }
+
+    void checkNotSealed() {
+        if (sealed) {
+            throw VMError.shouldNotReachHere("VMThreadLocal must have been discovered during static analysis");
+        }
+    }
+
+    void checkName(String name) {
+        if (validateUniqueNames) {
+            VMError.guarantee(seenNames.add(name), "Two VMThreadLocals have the same name: %s", name);
+        }
     }
 
     @Override
@@ -129,6 +150,7 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
     @Override
     public int offsetOf(FastThreadLocal threadLocal) {
         VMThreadLocalInfo result = threadLocals.get(threadLocal);
+        VMError.guarantee(result != null, "Missing thread-local offset for %s", threadLocal.getName());
         return result.offset;
     }
 
@@ -137,10 +159,20 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
             throw shouldNotReachHere("Accessed VMThreadLocal is not a compile time constant: " + b.getMethod().asStackTraceElement(b.bci()) + " - node " + unPi(threadLocalNode));
         }
 
-        FastThreadLocal threadLocal = b.getSnippetReflection().asObject(FastThreadLocal.class, threadLocalNode.asJavaConstant());
-        VMThreadLocalInfo result = threadLocals.get(threadLocal);
-        assert result != null;
-        return result;
+        JavaConstant key = threadLocalNode.asJavaConstant();
+        if (guestLocals != null && !(key instanceof SnippetObjectConstant)) {
+            return guestLocals.forGuestKey(this, key instanceof ImageHeapConstant imageKey ? imageKey.getHostedObject() : key);
+        }
+        FastThreadLocal threadLocal = b.getSnippetReflection().asObject(FastThreadLocal.class, key);
+        // Builder-owned keys used only by snippets do not pass through the image heap scanner.
+        return forFastThreadLocal(threadLocal);
+    }
+
+    ResolvedJavaType valueType(VMThreadLocalInfo info, MetaAccessProvider metaAccess) {
+        if (!info.isObject) {
+            return null;
+        }
+        return info.valueClass != null ? metaAccess.lookupJavaType(info.valueClass) : guestLocals.valueType(info, metaAccess);
     }
 
     public FastThreadLocal getThreadLocal(VMThreadLocalInfo vmThreadLocalInfo) {
@@ -170,7 +202,7 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
         sealed = true;
 
         /* Compute the size of each thread-local. */
-        ArrayList<VMThreadLocalInfo> tl = new ArrayList<>(threadLocals.values());
+        ArrayList<VMThreadLocalInfo> tl = new ArrayList<>(guestLocals != null ? guestLocals.infos() : threadLocals.values());
         for (VMThreadLocalInfo info : tl) {
             assert info.sizeInBytes == -1;
             info.sizeInBytes = calculateSize(info);

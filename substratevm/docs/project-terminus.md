@@ -126,3 +126,170 @@ The `VMAccess` API provides this broader contract.
 
 The host implementation preserves the pre-Terminus style of running against a host JVM and is useful as a transition path.
 The Espresso implementation is the target path for a fully isolated guest context.
+
+## Test the Isolated Builder
+
+The experimental Terminus configuration runs the `native-image` builder on HotSpot and uses Espresso for the guest.
+The standard configuration continues to use the host VM for both contexts.
+
+From the _substratevm_ directory, build the distribution and run the Terminus gate.
+
+```shell
+mx --env terminus build --build-logs=silent --targets=GRAALVM
+mx --env terminus gate --tags terminus
+```
+
+The gate selects the Espresso implementation of `VMAccess` with `-Dorg.graalvm.nativeimage.vmaccess.name=espresso` and enables assertions in the builder.
+It builds a named module from the guest module path and checks its C type information.
+The resulting executable verifies that Espresso initialized the application and that the image heap preserves object identity and references.
+Two guest class loaders with the same name define copies of the same class.
+The executable checks that their types and unnamed modules remain distinct.
+It checks that interned strings retain their identity and that equal, non-interned copies stay distinct.
+It uses a field handle created at build time to update an annotated field and checks that the builder's JDK exports remain private.
+It also looks up several aliases for one type, including an alias that injects a field, and checks that all aliases refer to the same class.
+The guest can build an executable that supports continuations even when Espresso itself uses a platform thread for each virtual thread.
+A virtual thread checks that the runtime rejects a call to `StackValue.get` while the same operation works on a platform thread.
+A platform thread with a small stack triggers `StackOverflowError` twice and checks that it can resume after each error.
+The gate also checks that the compiler and guest agree on the thread-local slots used for stack checks and allocation.
+It also checks a cached thread management bean and queries the operating system for the available processors.
+When image generation ends, the gate checks that a shutdown hook installed by the guest feature ran exactly once.
+
+The application creates proxies from a literal array of interfaces and an empty array initialized at build time.
+Native Image infers both registrations from the arguments to `Proxy.newProxyInstance`.
+With exact reachability metadata enabled, the application checks that conditional registrations for reflection, proxies, serialization, and module resources take effect only after their trigger class initializes.
+A resource bundle loaded by the guest feature must be available in the application module and remain inaccessible through `java.base`.
+It looks up a class, constructor, method, and field registered in the module's _reachability-metadata.json_ file.
+A call to `RuntimeReflection` during analysis registers the name of a missing class.
+The executable distinguishes a missing class from a class with a missing superclass and checks the linkage error for a method with a missing dependency.
+It also verifies that deserialization calls the constructor of the non-serializable superclass.
+
+A guest feature registers foreign functions during registration and setup.
+At run time, the executable links a downcall and uses it to invoke both a lambda created at build time and a method bound to an application object.
+It also invokes a static callback registered through the module's _reachability-metadata.json_ file.
+Finally, it uses `Linker.defaultLookup()` to find and call `abs` in the platform C library.
+Only the test module receives the requested native access grant.
+The executable checks array copies into native memory and shared arena closure.
+
+On Linux AMD64, the gate also builds a shared library from classes compiled without debugging information.
+It checks both versions of the generated C headers and links a C program against the library.
+The C program creates an isolate, exchanges an object handle with Java, and calls an entry point declared in an application-defined header.
+The guest executes the application's `CHeader.Header` callbacks and reads the entry point's type annotations.
+
+The gate then builds and runs a Hello World executable and checks its output against a message supplied at run time.
+
+To try the isolated builder on your own application, use the distribution you built above.
+The following command assumes that _classes_ contains a compiled main class named `Main`.
+
+```shell
+graalvm=$(mx --env terminus graalvm-home)
+"$graalvm/bin/native-image" -Dorg.graalvm.nativeimage.vmaccess.name=espresso \
+    -cp classes -o app Main
+./app
+```
+
+Keep the distribution intact when you move it.
+The isolated guest loads runtime bytecodes from _lib/svm/builder/guest/svm-snippets.jar_.
+
+Use `-Dname=value` to make an application property available to user features and classes initialized at build time.
+Use `-J-Dname=value` for a property that only the builder JVM should receive.
+The isolated guest has its own JVM properties.
+
+Use `-g` to include debugging information for the compiled application.
+On Linux AMD64, you can run the GDB test from the _substratevm_ directory with GDB installed.
+
+```shell
+mx --env terminus build --build-logs=silent --targets=com.oracle.svm.test.debug
+mx --env terminus debuginfotest -Dorg.graalvm.nativeimage.vmaccess.name=espresso
+```
+
+Java Flight Recorder (JFR) requires build-time instrumentation of event classes.
+Espresso does not support this instrumentation.
+Use the standard configuration to profile the builder with JFR or to enable JFR in the executable.
+For heap dumps with the isolated guest, specify `--enable-monitoring=heapdump` without enabling JFR.
+
+To test a change to shared code, also build the same application with the default configuration.
+See the [migration guide](terminus-migration.md) for guidance on separating guest state from builder state.
+
+### Record a Heap-Blob Profile on Elide
+
+Elide can record which [compressed heap blobs](../../docs/reference-manual/native-image/BuildOutput.md#glossary-compressed-heap-blobs) the executable reads.
+The isolated builder creates the recorder and its shutdown hook in the guest.
+Run the program with a representative workload and let it exit normally so that it writes the profile.
+
+```shell
+"$graalvm/bin/native-image" -Dorg.graalvm.nativeimage.vmaccess.name=espresso \
+    -H:+UnlockExperimentalVMOptions -H:+HeapBlobProfiling -H:-UnlockExperimentalVMOptions \
+    -cp classes -o app Main
+./app -XX:RecordHeapBlobProfile=reads.profile
+"$graalvm/bin/native-image" -Dorg.graalvm.nativeimage.vmaccess.name=espresso \
+    -H:+UnlockExperimentalVMOptions -H:HeapBlobProfile=reads.profile -H:-UnlockExperimentalVMOptions \
+    -cp classes -o app Main
+```
+
+Use the same classes and compression settings for both builds.
+The second build leaves matching resources and metadata uncompressed to avoid decompression on startup.
+
+## POSIX Library Loading with Myna
+
+Both the standard and isolated configurations use [Myna](https://github.com/elide-dev/myna) to generate the POSIX dynamic loader bindings.
+The declarations are in [PosixLoader.seam](../src/com.oracle.svm.guest.staging.core.posix/bindings/PosixLoader.seam) and [GlibcLoader.seam](../src/com.oracle.svm.guest.staging.core.posix/bindings/GlibcLoader.seam).
+Change these declarations when updating the bindings.
+The `SVM_MYNA` entry in _mx.substratevm/suite.py_ pins the generator to a Git commit and a SHA-512 digest.
+During the GraalVM build, `mx` compiles the generator and packages the POSIX Java bindings and C context directives in _lib/svm/svm-guest-staging.jar_.
+On Elide, [CosmoLoader.seam](../src/com.oracle.svm.core.posix/bindings/CosmoLoader.seam) also generates the five Cosmopolitan bindings in _lib/svm/builder/svm.jar_.
+These bindings use the host loader and its calling convention trampoline when you build with `--libc=cosmo`.
+Both the Myna binding for `cosmo_dlopen` and `JVM_LoadLibrary` use [CosmoDlfcn.c](../src/com.oracle.svm.native.jvm.posix/src/CosmoDlfcn.c).
+On Linux the first load can change the address the kernel uses to signal thread termination.
+This entry point restores that address so a thread waiting in `pthread_join` can finish even when the first load fails.
+The installed distribution works without a Myna checkout or the generator.
+
+The `Dlfcn` API keeps the platform constants and structure layout from `dlfcn.h`.
+Its generated calls use full native transitions because loader operations can take locks and invoke library constructors.
+The bootstrap lookup `Dlfcn.NoTransitions.dlsym` is reserved for uninterruptible code that runs before Java thread state is available.
+
+### Test the Loader and Foreign Calls
+
+On Linux AMD64 with glibc, run the following commands from the _substratevm_ directory after building the distribution.
+
+```shell
+mx --env terminus terminus-myna
+mx --env terminus terminus-myna --host
+```
+
+The first command uses the isolated guest.
+The second uses the default configuration.
+Both use the same pinned generator and fixtures as the GraalVM build.
+
+To run selected tests, list their names after the command, for example `mx --env terminus terminus-myna posix loader`.
+
+- `posix` tests the installed loader bindings for `dlopen`, `dlclose`, `dlsym`, `dlerror`, `dladdr`, `dlmopen`, and `dlinfo`. It checks lookup errors and opens the same library in a separate glibc namespace. It also verifies the native transitions for the Cosmopolitan bindings.
+- `loader` uses dynamic calls to `dlopen`, `dlsym`, and `dlclose`. It checks variadic calls, arguments passed on the stack, and preservation of `errno`.
+- `binding` tests library lifetime and borrowed buffers with shared and confined arenas.
+- `generic` exercises callbacks from native threads and checks that the executable omits unused receiver-bound stubs.
+- `callbacks` tests receiver-bound callbacks and the JNI binding.
+
+The tests require a C compiler and the usual Native Image build tools.
+The callback tests also use `ar` and `nm`.
+The `binding` test compiles a Rust fixture with a `rustc` version that supports the 2024 edition.
+Each test runs a JVM reference program and checks the native executable.
+The image build fails the test if the generated feature uses the deprecated registration API.
+
+### Test the Cosmopolitan Loader on Elide
+
+On Linux AMD64, use the Elide toolchain with the Cosmopolitan add-on and the matching static JDK archives.
+Set `ELIDE_TOOLCHAIN_HOME` to the toolchain root and `COSMO_STATIC_JDK_LIBS` to the directory containing the archives.
+Run these commands from the _substratevm_ directory.
+
+```shell
+export PATH="$ELIDE_TOOLCHAIN_HOME/libexec/cosmocc/bin:$PATH"
+export MULTITARGET=linux-amd64-glibc,linux-amd64-cosmo
+mx --env terminus build --build-logs=silent --targets=GRAALVM
+graalvm=$(mx --env terminus graalvm-home)
+../ci/elide/check-cosmo.sh "$graalvm"
+../ci/elide/check-cosmo.sh "$graalvm" -Dorg.graalvm.nativeimage.vmaccess.name=espresso \
+    -H:+UnlockExperimentalVMOptions -H:+RunMainInNewThread -H:-UnlockExperimentalVMOptions
+```
+
+The probe first tries an invalid library, then loads a JNI library and calls an exported method.
+It also exercises clocks, socket selectors, and garbage collection.
+The second command runs the application's main method on a new thread to check that the launcher can join it.

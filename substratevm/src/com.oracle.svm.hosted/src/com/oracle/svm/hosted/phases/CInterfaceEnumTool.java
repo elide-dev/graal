@@ -38,7 +38,7 @@ import org.graalvm.word.UnsignedWord;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.core.c.enums.CEnumRuntimeData;
+import com.oracle.svm.guest.staging.core.c.enums.CEnumRuntimeData;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -50,6 +50,7 @@ import com.oracle.svm.hosted.c.info.EnumInfo;
 import com.oracle.svm.hosted.cenum.CEnumCallWrapperMethod;
 import com.oracle.svm.hosted.code.CCallStubMethod;
 import com.oracle.svm.hosted.code.CEntryPointCallStubMethod;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.type.ObjectStamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -117,20 +118,16 @@ public class CInterfaceEnumTool {
     private final AnalysisMethod longToEnumMethod;
 
     CInterfaceEnumTool(AnalysisMetaAccess metaAccess) {
-        try {
-            enumToBooleanMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToBoolean", Enum.class));
-            enumToByteMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToByte", Enum.class));
-            enumToShortMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToShort", Enum.class));
-            enumToCharMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToChar", Enum.class));
-            enumToIntMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToInt", Enum.class));
-            enumToLongMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToLong", Enum.class));
-            enumToSignedWordMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToSignedWord", Enum.class));
-            enumToUnsignedWordMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("enumToUnsignedWord", Enum.class));
-
-            longToEnumMethod = metaAccess.lookupJavaMethod(CEnumRuntimeData.class.getDeclaredMethod("longToEnum", long.class));
-        } catch (NoSuchMethodException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+        AnalysisType data = metaAccess.lookupJavaType(CEnumRuntimeData.class);
+        enumToBooleanMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToBoolean", Enum.class);
+        enumToByteMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToByte", Enum.class);
+        enumToShortMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToShort", Enum.class);
+        enumToCharMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToChar", Enum.class);
+        enumToIntMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToInt", Enum.class);
+        enumToLongMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToLong", Enum.class);
+        enumToSignedWordMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToSignedWord", Enum.class);
+        enumToUnsignedWordMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "enumToUnsignedWord", Enum.class);
+        longToEnumMethod = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, data, "longToEnum", long.class);
     }
 
     public static CInterfaceEnumTool singleton() {
@@ -154,7 +151,7 @@ public class CInterfaceEnumTool {
         assert !Modifier.isStatic(method.getModifiers()) && method.getSignature().getParameterCount(true) == 2;
 
         ValueNode[] args = new ValueNode[2];
-        args[0] = ConstantNode.forConstant(b.getSnippetReflection().forObject(enumInfo.getRuntimeData()), b.getMetaAccess(), b.getGraph());
+        args[0] = ConstantNode.forConstant(method.getUniverse().lookup(enumInfo.getRuntimeData()), b.getMetaAccess(), b.getGraph());
         args[1] = arg;
 
         WordTypes wordTypes = b.getWordTypes();
@@ -211,7 +208,7 @@ public class CInterfaceEnumTool {
 
         StructuredGraph graph = b.getGraph();
         ValueNode[] args = new ValueNode[2];
-        args[0] = ConstantNode.forConstant(b.getSnippetReflection().forObject(enumInfo.getRuntimeData()), b.getMetaAccess(), graph);
+        args[0] = ConstantNode.forConstant(longToEnumMethod.getUniverse().lookup(enumInfo.getRuntimeData()), b.getMetaAccess(), graph);
         /* The exact size and signedness only matters at a later point. */
         args[1] = graph.unique(new ZeroExtendNode(arg, 64));
 

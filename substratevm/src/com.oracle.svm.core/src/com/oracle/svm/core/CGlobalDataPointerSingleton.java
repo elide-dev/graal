@@ -27,9 +27,9 @@ package com.oracle.svm.core;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.c.BoxedRelocatedPointer;
+import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
+import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
-import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;

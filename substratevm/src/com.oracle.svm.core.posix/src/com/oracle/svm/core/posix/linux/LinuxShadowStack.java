@@ -41,7 +41,7 @@ import com.oracle.svm.core.JavaMainWrapper;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunkRegistry;
-import com.oracle.svm.core.SubstrateDiagnostics.ErrorContext;
+import com.oracle.svm.guest.staging.core.ErrorContext;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.ContinuationShadowStackAllocator;

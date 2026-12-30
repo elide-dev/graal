@@ -44,8 +44,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
-import com.oracle.svm.hosted.code.DeoptimizationUtils.GraphCheckFailure;
-import com.oracle.svm.hosted.code.DeoptimizationUtils.GraphCheckResult;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
@@ -69,7 +67,6 @@ import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.RuntimeCompilationCanaryFeature;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -84,8 +81,6 @@ import com.oracle.svm.core.graal.nodes.SubstrateUnsafeCompareAndExchangeNode;
 import com.oracle.svm.core.graal.nodes.SubstrateUnsafeCompareAndSwapNode;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
-import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
-import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.graal.GraalSupport;
@@ -99,6 +94,8 @@ import com.oracle.svm.graal.meta.SubstrateField;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.graal.meta.SubstrateType;
 import com.oracle.svm.graal.meta.SubstrateUniverseFactory;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.AfterHeapLayoutAccessImpl;
@@ -115,7 +112,10 @@ import com.oracle.svm.hosted.analysis.SVMParsingSupport;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.code.CompileQueue;
 import com.oracle.svm.hosted.code.DeoptimizationUtils;
+import com.oracle.svm.hosted.code.DeoptimizationUtils.GraphCheckFailure;
+import com.oracle.svm.hosted.code.DeoptimizationUtils.GraphCheckResult;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
+import com.oracle.svm.hosted.compress.CompressedBlobFeature;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
@@ -449,7 +449,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
             throw UserError.abort("Runtime compilation is currently unimplemented on the LLVM backend (GR-43073).");
         }
         ImageSingletons.add(RuntimeCompilationSupport.class, new RuntimeCompilationSupport());
-        HeapBlobProfile.addSource(new RuntimeCompilationSupport.HeapBlobProfileSource());
+        CompressedBlobFeature.registerProfileSource(RuntimeCompilationSupport.HeapBlobProfileSource.class);
         /*
          * Check if there is already a RuntimeCompiledMethodSupport registered. If so a dependent
          * feature like for example Truffle installed specific hooks for runtime compilation. Else
@@ -495,7 +495,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         SubstrateTarget target = SubstrateTarget.singleton();
         NativeImageGenerator.registerGraphBuilderPlugins(featureHandler, hostedProviders, config.getMetaAccess(), config.getNativeLibraries(),
                         config.getImageClassLoader(), ParsingReason.JITCompilation, ((Inflation) config.getBigBang()).getAnnotationSubstitutionProcessor(),
-                        new SubstrateClassInitializationPlugin(config.getHostVM()), target, supportsStubBasedPlugins);
+                        new SubstrateClassInitializationPlugin(), target, supportsStubBasedPlugins);
 
         NativeImageGenerator.prepareRuntimeReplacements(DebugContext.forCurrentThread(), featureHandler, runtimeConfig,
                         RuntimeCompiledMethodSupport.singleton().createGraphEncoder(target.arch, config.getUniverse().getHeapScanner()));

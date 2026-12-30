@@ -28,6 +28,8 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.IsolateThread;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
 
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
@@ -94,6 +96,11 @@ public class SafepointCheckCounter {
 
     public static LocationIdentity getLocationIdentity() {
         return valueTL.getLocationIdentity();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static FastThreadLocalInt getThreadLocal() {
+        return valueTL;
     }
 
     public static int getThreadLocalOffset() {

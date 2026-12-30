@@ -28,10 +28,8 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
-import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.ByteOrder;
@@ -50,6 +48,7 @@ import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.MissingRegistrationUtils;
 import com.oracle.svm.core.ParsingReason;
@@ -58,6 +57,7 @@ import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.StackTraceUtils;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.NativeImageSystemClassLoader;
@@ -66,6 +66,7 @@ import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.dynamicaccessinference.DynamicAccessInferenceLog;
 import com.oracle.svm.hosted.dynamicaccessinference.StrictDynamicAccessInferenceFeature;
+import com.oracle.svm.hosted.phases.GuestFoldInvocationPlugin;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.hosted.substitute.SubstitutionReflectivityFilter;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -73,8 +74,10 @@ import com.oracle.svm.shared.util.ModuleSupport;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.TypeResult;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.nodes.ConstantNode;
@@ -88,6 +91,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.options.Option;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -111,11 +115,6 @@ public final class ReflectionPlugins {
         @Option(help = "Enable trace logging for reflection plugins.")//
         static final HostedOptionKey<Boolean> ReflectionPluginTracing = new HostedOptionKey<>(false);
     }
-
-    /**
-     * Marker value for parameters that are null, to distinguish from "not able to {@link #unbox}".
-     */
-    private static final Object NULL_MARKER = new Object();
 
     private final ImageClassLoader imageClassLoader;
     private final AnnotationSubstitutionProcessor annotationSubstitutions;
@@ -275,18 +274,17 @@ public final class ReflectionPlugins {
             Method methodHandlesLookupFindStaticVarHandle = ReflectionUtil.lookupMethod(MethodHandles.Lookup.class, "findStaticVarHandle", Class.class, String.class, Class.class);
             registerFoldInvocationPlugin(plugins, methodHandlesLookupFindStaticVarHandle, (args) -> {
                 /* VarHandles.makeFieldHandle() triggers init of receiver class (JDK-8291065). */
-                Object classArg = args[0];
-                if (classArg instanceof Class<?>) {
-                    if (!classInitializationSupport.maybeInitializeAtBuildTime(GuestAccess.get().lookupType((Class<?>) classArg))) {
-                        /* Skip the folding and register the field for run time reflection. */
-                        if (reason.duringAnalysis()) {
-                            Field field = ReflectionUtil.lookupField(true, (Class<?>) args[0], (String) args[1]);
-                            if (field != null) {
-                                RuntimeReflection.register(field);
-                            }
+                GuestAccess guest = GuestAccess.get();
+                ResolvedJavaType type = guest.getProviders().getConstantReflection().asJavaType(args[0]);
+                if (type != null && !classInitializationSupport.maybeInitializeAtBuildTime(type)) {
+                    /* Skip the folding and register the field for run time reflection. */
+                    if (reason.duringAnalysis() && !args[1].isNull()) {
+                        ResolvedJavaField field = JVMCIReflectionUtil.getUniqueDeclaredField(true, type, guest.asHostString(args[1]));
+                        if (field != null) {
+                            JVMCIRuntimeReflection.register(field);
                         }
-                        return false;
                     }
+                    return false;
                 }
                 return true;
             }, true);
@@ -298,16 +296,13 @@ public final class ReflectionPlugins {
              * VarHandles.makeFieldHandle() triggers init of static field's declaring class
              * (JDK-8291065).
              */
-            Object fieldArg = args[0];
-            if (fieldArg instanceof Field) {
-                Field field = (Field) fieldArg;
-                if (isStatic(field) && !classInitializationSupport.maybeInitializeAtBuildTime(GuestAccess.get().lookupType(field.getDeclaringClass()))) {
-                    /* Skip the folding and register the field for run time reflection. */
-                    if (reason.duringAnalysis()) {
-                        RuntimeReflection.register(field);
-                    }
-                    return false;
+            ResolvedJavaField field = args[0].isNull() ? null : GuestAccess.get().asResolvedJavaField(args[0]);
+            if (field != null && field.isStatic() && !classInitializationSupport.maybeInitializeAtBuildTime(field.getDeclaringClass())) {
+                /* Skip the folding and register the field for run time reflection. */
+                if (reason.duringAnalysis()) {
+                    JVMCIRuntimeReflection.register(field);
                 }
+                return false;
             }
             return true;
         }, false);
@@ -330,18 +325,18 @@ public final class ReflectionPlugins {
                         "lookupConstructor", "lookupMethod", "lookupField");
 
         if (nonStrictDynamicAccessInference() && MissingRegistrationUtils.throwMissingRegistrationErrors() && reason.duringAnalysis() && reason != ParsingReason.JITCompilation) {
-            registerBulkInvocationPlugin(plugins, Class.class, "getClasses", RuntimeReflection::registerAllClasses);
-            registerBulkInvocationPlugin(plugins, Class.class, "getDeclaredClasses", RuntimeReflection::registerAllDeclaredClasses);
-            registerBulkInvocationPlugin(plugins, Class.class, "getConstructors", RuntimeReflection::registerAllConstructors);
-            registerBulkInvocationPlugin(plugins, Class.class, "getDeclaredConstructors", RuntimeReflection::registerAllDeclaredConstructors);
-            registerBulkInvocationPlugin(plugins, Class.class, "getFields", RuntimeReflection::registerAllFields);
-            registerBulkInvocationPlugin(plugins, Class.class, "getDeclaredFields", RuntimeReflection::registerAllDeclaredFields);
-            registerBulkInvocationPlugin(plugins, Class.class, "getMethods", RuntimeReflection::registerAllMethods);
-            registerBulkInvocationPlugin(plugins, Class.class, "getDeclaredMethods", RuntimeReflection::registerAllDeclaredMethods);
-            registerBulkInvocationPlugin(plugins, Class.class, "getNestMembers", RuntimeReflection::registerAllNestMembers);
-            registerBulkInvocationPlugin(plugins, Class.class, "getPermittedSubclasses", RuntimeReflection::registerAllPermittedSubclasses);
-            registerBulkInvocationPlugin(plugins, Class.class, "getRecordComponents", RuntimeReflection::registerAllRecordComponents);
-            registerBulkInvocationPlugin(plugins, Class.class, "getSigners", RuntimeReflection::registerAllSigners);
+            registerBulkInvocationPlugin(plugins, "getClasses", JVMCIRuntimeReflection::registerAllClasses);
+            registerBulkInvocationPlugin(plugins, "getDeclaredClasses", JVMCIRuntimeReflection::registerAllDeclaredClasses);
+            registerBulkInvocationPlugin(plugins, "getConstructors", JVMCIRuntimeReflection::registerAllConstructors);
+            registerBulkInvocationPlugin(plugins, "getDeclaredConstructors", JVMCIRuntimeReflection::registerAllDeclaredConstructors);
+            registerBulkInvocationPlugin(plugins, "getFields", JVMCIRuntimeReflection::registerAllFields);
+            registerBulkInvocationPlugin(plugins, "getDeclaredFields", JVMCIRuntimeReflection::registerAllDeclaredFields);
+            registerBulkInvocationPlugin(plugins, "getMethods", JVMCIRuntimeReflection::registerAllMethods);
+            registerBulkInvocationPlugin(plugins, "getDeclaredMethods", JVMCIRuntimeReflection::registerAllDeclaredMethods);
+            registerBulkInvocationPlugin(plugins, "getNestMembers", JVMCIRuntimeReflection::registerAllNestMembers);
+            registerBulkInvocationPlugin(plugins, "getPermittedSubclasses", JVMCIRuntimeReflection::registerAllPermittedSubclasses);
+            registerBulkInvocationPlugin(plugins, "getRecordComponents", JVMCIRuntimeReflection::registerAllRecordComponents);
+            registerBulkInvocationPlugin(plugins, "getSigners", JVMCIRuntimeReflection::registerAllSigners);
         }
 
         Registration r = new Registration(plugins, Class.class);
@@ -349,40 +344,22 @@ public final class ReflectionPlugins {
             r.register(new RequiredInlineOnlyInvocationPlugin("forName", String.class) {
                 @Override
                 public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode nameNode) {
-                    ClassLoader loader;
-                    if (ClassRegistries.respectClassLoader()) {
-                        Class<?> callerClass = OriginalClassProvider.getJavaClass(b.getMethod().getDeclaringClass());
-                        loader = callerClass.getClassLoader();
-                    } else {
-                        loader = imageClassLoader.getClassLoader();
-                    }
+                    JavaConstant loader = ClassRegistries.respectClassLoader() ? JVMCIReflectionUtil.getClassLoader(b.getMethod().getDeclaringClass()) : null;
                     return processClassForName(b, targetMethod, nameNode, ConstantNode.forBoolean(true), loader, nameNode);
                 }
             });
             r.register(new RequiredInlineOnlyInvocationPlugin("forName", String.class, boolean.class, ClassLoader.class) {
                 @Override
                 public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode nameNode, ValueNode initializeNode, ValueNode classLoaderNode) {
-                    ClassLoader loader;
+                    JavaConstant loader = null;
                     if (ClassRegistries.respectClassLoader()) {
                         if (!classLoaderNode.isJavaConstant()) {
                             return false;
                         }
-                        loader = (ClassLoader) unboxObjectConstant(b, classLoaderNode.asJavaConstant());
-                        if (loader == NativeImageSystemClassLoader.singleton().defaultSystemClassLoader) {
-                            /*
-                             * The run time's application class loader is the build time's image
-                             * class loader.
-                             */
-                            loader = imageClassLoader.getClassLoader();
+                        loader = GuestFoldInvocationPlugin.asGuestConstant(b.getConstantReflection(), classLoaderNode.asJavaConstant());
+                        if (loader == null) {
+                            return false;
                         }
-                    } else {
-                        /*
-                         * When we ignore the ClassLoader parameter, we only intrinsify class names
-                         * that are found by the ImageClassLoader, i.e., the application class
-                         * loader at run time. We assume that every class loader used at run time
-                         * delegates to the application class loader.
-                         */
-                        loader = imageClassLoader.getClassLoader();
                     }
                     return processClassForName(b, targetMethod, nameNode, initializeNode, loader, nameNode, initializeNode, classLoaderNode);
                 }
@@ -414,37 +391,69 @@ public final class ReflectionPlugins {
              */
             return false;
         }
-        Class<?> callerClass = OriginalClassProvider.getJavaClass(b.getMethod().getDeclaringClass());
-        MethodHandles.Lookup lookup;
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType caller = OriginalClassProvider.getOriginalType(b.getMethod().getDeclaringClass());
+        JavaConstant callerClass = guest.getProviders().getConstantReflection().asJavaClass(caller);
+        JavaConstant lookup;
         try {
-            /* The constructor of Lookup is not public, so we need to invoke it via reflection. */
-            lookup = LOOKUP_CONSTRUCTOR.newInstance(callerClass);
-        } catch (Throwable ex) {
-            return throwException(b, targetMethod, null, EMPTY_ARGUMENTS, ex.getClass(), ex.getMessage(), false);
+            lookup = guest.invoke(guest.lookupMethod(LOOKUP_CONSTRUCTOR), null, callerClass);
+        } catch (InvocationException ex) {
+            /* Let the original invocation report the exception at run time. */
+            return false;
         }
-        return pushConstant(b, targetMethod, null, EMPTY_ARGUMENTS, JavaKind.Object, lookup, false, false) != null;
+        b.addPush(JavaKind.Object, ConstantNode.forConstant(getIntrinsicConstant(lookup), b.getMetaAccess()));
+        traceConstant(b, targetMethod, null, EMPTY_ARGUMENTS, lookup, false);
+        return true;
     }
 
     /**
-     * We cannot invoke Class.forName directly via reflection because we need to use the
-     * {@link ImageClassLoader} to look up the class name, not the class loader that loaded the
-     * native image generator.
+     * A null loader reference requests the application loader. A guest null constant requests the
+     * bootstrap loader. Resolve without initialization so the graph retains the initialization
+     * check at the call site.
      */
-    private boolean processClassForName(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode nameNode, ValueNode initializeNode, ClassLoader loader, ValueNode... invokeArguments) {
-        Object classNameValue = unbox(b, nameNode, JavaKind.Object);
-        Object initializeValue = unbox(b, initializeNode, JavaKind.Boolean);
+    private TypeResult<ResolvedJavaType> findClass(String className, JavaConstant loader) {
+        if (loader == null) {
+            return imageClassLoader.guestTypes.findType(className, false);
+        }
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            ClassLoader hostLoader = guest.asHostObject(ClassLoader.class, loader);
+            if (hostLoader == NativeImageSystemClassLoader.singleton().defaultSystemClassLoader) {
+                hostLoader = imageClassLoader.getClassLoader();
+            }
+            TypeResult<Class<?>> result = ImageClassLoader.findClass(className, false, hostLoader);
+            return result.isPresent() ? TypeResult.forType(className, guest.lookupType(result.get())) : TypeResult.forException(className, result.getException());
+        }
+        try {
+            JavaConstant mirror = guest.invokeStatic(guest.elements.java_lang_Class_forName, guest.asGuestString(className), JavaConstant.FALSE, loader);
+            return TypeResult.forType(className, guest.getProviders().getConstantReflection().asJavaType(mirror));
+        } catch (InvocationException ex) {
+            JavaConstant failure = ex.getExceptionObject();
+            if (failure != null && guest.lookupType(ClassNotFoundException.class).isInstance(failure)) {
+                String message = guest.asHostString(guest.invoke(guest.elements.java_lang_Throwable_getMessage, failure));
+                return TypeResult.forException(className, new ClassNotFoundException(message));
+            }
+            /* Keep the original invocation when the guest loader throws a different error. */
+            return null;
+        }
+    }
 
-        if (!(classNameValue instanceof String) || !(initializeValue instanceof Boolean)) {
+    private boolean processClassForName(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode nameNode, ValueNode initializeNode, JavaConstant loader, ValueNode... invokeArguments) {
+        JavaConstant name = foldArgument(b, nameNode, JavaKind.Object);
+        if (name == null || name.isNull() || !initializeNode.isJavaConstant()) {
             return false;
         }
-        String className = (String) classNameValue;
-        boolean initialize = (Boolean) initializeValue;
+        String className = GuestAccess.get().asHostString(name);
+        boolean initialize = initializeNode.asJavaConstant().asInt() != 0;
 
-        Object[] arguments = targetMethod.getParameters().length == 1
+        Object[] arguments = invokeArguments.length == 1
                         ? new Object[]{className}
                         : new Object[]{className, initialize, ClassRegistries.respectClassLoader() ? loader : DynamicAccessInferenceLog.ignoreArgument()};
 
-        TypeResult<Class<?>> typeResult = ImageClassLoader.findClass(className, false, loader);
+        TypeResult<ResolvedJavaType> typeResult = findClass(className, loader);
+        if (typeResult == null) {
+            return false;
+        }
         if (!typeResult.isPresent()) {
             if (RuntimeClassLoading.isSupported()) {
                 return false;
@@ -467,18 +476,17 @@ public final class ReflectionPlugins {
             Throwable e = typeResult.getException();
             return throwException(b, targetMethod, null, arguments, e.getClass(), e.getMessage(), true);
         }
-        Class<?> clazz = typeResult.get();
-        if (PredefinedClassesSupport.isPredefined(clazz)) {
+        ResolvedJavaType type = typeResult.get();
+        if (PredefinedClassesSupport.isPredefined(type) || (reason != ParsingReason.AutomaticUnsafeTransformation && reflectivityFilter.shouldExclude(type))) {
             return false;
         }
 
-        JavaConstant classConstant = pushConstant(b, targetMethod, null, arguments, JavaKind.Object, clazz, false, true);
-        if (classConstant == null) {
-            return false;
-        }
-
+        ResolvedJavaType graphType = b.getMetaAccess() instanceof UniverseMetaAccess meta ? meta.getUniverse().lookup(type) : type;
+        JavaConstant result = b.getConstantReflection().asJavaClass(graphType);
+        b.addPush(JavaKind.Object, ConstantNode.forConstant(result, b.getMetaAccess()));
+        traceConstant(b, targetMethod, null, arguments, result, true);
         if (initialize) {
-            classInitializationPlugin.apply(b, b.getMetaAccess().lookupJavaType(clazz), () -> null);
+            classInitializationPlugin.apply(b, graphType, () -> null);
         }
         return true;
     }
@@ -490,42 +498,28 @@ public final class ReflectionPlugins {
      * e.g., Class.forName calls.
      */
     private boolean processClassGetClassLoader(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-        Object classValue = unbox(b, receiver.get(false), JavaKind.Object);
-        if (!(classValue instanceof Class)) {
+        ValueNode object = receiver.get(false);
+        if (!object.isJavaConstant()) {
             return false;
         }
-        Class<?> clazz = (Class<?>) classValue;
-        if (PredefinedClassesSupport.isPredefined(clazz)) {
+        ResolvedJavaType type = b.getConstantReflection().asJavaType(object.asJavaConstant());
+        if (type == null || PredefinedClassesSupport.isPredefined(type)) {
             return false;
         }
-
-        ClassLoader loader;
+        JavaConstant loader;
         if (reason == ParsingReason.AutomaticUnsafeTransformation) {
-            /*
-             * We are getting called before analysis, DynamicHubs are not available at this point.
-             * This is acceptable because those graphs will not be used by the analysis later.
-             */
-            // GR-57649 generalize code if needed in more places
-            loader = clazz.getClassLoader();
+            /* No hubs are available yet. These graphs are used only before analysis. */
+            loader = JVMCIReflectionUtil.getClassLoader(type);
         } else {
-            /* Get loader from DynamicHub. The one from the hosted clazz can be different. */
-            loader = ((SVMHost) aUniverse.hostVM()).dynamicHub(clazz).getClassLoader();
+            /* The loader reported by a DynamicHub can differ from the original class loader. */
+            GuestAccess guest = GuestAccess.get();
+            JavaConstant hub = ((SVMHost) aUniverse.hostVM()).dynamicHubConstant(type);
+            loader = guest.invoke(guest.lookupMethod(guest.lookupType(DynamicHub.class), "getClassLoader"), hub);
         }
-
-        JavaConstant result;
-        if (loader == null) {
-            result = JavaConstant.NULL_POINTER;
-        } else {
-            result = getIntrinsicConstant(b, loader);
-        }
-
-        if (result != null) {
-            b.addPush(JavaKind.Object, ConstantNode.forConstant(result, b.getMetaAccess()));
-            traceConstant(b, targetMethod, clazz, EMPTY_ARGUMENTS, result, false);
-            return true;
-        }
-
-        return false;
+        JavaConstant result = loader.isNull() ? loader : getIntrinsicConstant(loader);
+        b.addPush(JavaKind.Object, ConstantNode.forConstant(result, b.getMetaAccess()));
+        traceConstant(b, targetMethod, type, EMPTY_ARGUMENTS, result, false);
+        return true;
     }
 
     /**
@@ -543,17 +537,16 @@ public final class ReflectionPlugins {
         }
     }
 
-    private static final Predicate<Object[]> alwaysAllowConstantFolding = _ -> true;
+    private static final Predicate<JavaConstant[]> alwaysAllowConstantFolding = _ -> true;
 
     private void registerFoldInvocationPlugin(InvocationPlugins plugins, Method reflectionMethod, boolean subjectToStrictDynamicAccessInference) {
         registerFoldInvocationPlugin(plugins, reflectionMethod, alwaysAllowConstantFolding, subjectToStrictDynamicAccessInference);
     }
 
-    private void registerFoldInvocationPlugin(InvocationPlugins plugins, Method reflectionMethod, Predicate<Object[]> allowConstantFolding, boolean subjectToStrictDynamicAccessInference) {
+    private void registerFoldInvocationPlugin(InvocationPlugins plugins, Method reflectionMethod, Predicate<JavaConstant[]> allowConstantFolding, boolean subjectToStrictDynamicAccessInference) {
         if (!isAllowedReturnType(reflectionMethod.getReturnType())) {
             throw VMError.shouldNotReachHere("Return type of method " + reflectionMethod + " is not on the allow-list for types that are immutable");
         }
-        reflectionMethod.setAccessible(true);
 
         List<Class<?>> parameterTypes = new ArrayList<>();
         if (!Modifier.isStatic(reflectionMethod.getModifiers())) {
@@ -574,63 +567,123 @@ public final class ReflectionPlugins {
     }
 
     private boolean foldInvocationUsingReflection(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Method reflectionMethod, Receiver receiver, ValueNode[] args,
-                    Predicate<Object[]> allowConstantFolding, boolean subjectToStrictDynamicAccessInference) {
+                    Predicate<JavaConstant[]> allowConstantFolding, boolean subjectToStrictDynamicAccessInference) {
         assert b.getMetaAccess().lookupJavaMethod(reflectionMethod).equals(targetMethod) : "Fold method mismatch: " + reflectionMethod + " != " + targetMethod;
 
-        Object receiverValue;
-        if (targetMethod.isStatic()) {
-            receiverValue = null;
-        } else {
-            /*
-             * Calling receiver.get(true) can add a null check guard, i.e., modifying the graph in
-             * the process. It is an error for invocation plugins that do not replace the call to
-             * modify the graph.
-             */
-            receiverValue = unbox(b, receiver.get(false), JavaKind.Object);
-            if (receiverValue == null || receiverValue == NULL_MARKER) {
+        GuestAccess guest = GuestAccess.get();
+        /* receiver.get(true) would modify the graph even if we decline to fold. */
+        JavaConstant receiverValue = null;
+        if (!targetMethod.isStatic()) {
+            receiverValue = foldArgument(b, receiver.get(false), JavaKind.Object);
+            if (receiverValue == null || receiverValue.isNull()) {
                 return false;
             }
         }
 
-        Object[] argValues = new Object[args.length];
+        JavaConstant[] argValues = new JavaConstant[args.length];
         for (int i = 0; i < args.length; i++) {
-            Object argValue = unbox(b, args[i], targetMethod.getSignature().getParameterKind(i));
-            if (argValue == null) {
+            argValues[i] = foldArgument(b, args[i], targetMethod.getSignature().getParameterKind(i));
+            if (argValues[i] == null) {
                 return false;
-            } else if (argValue == NULL_MARKER) {
-                argValues[i] = null;
-            } else {
-                argValues[i] = argValue;
             }
         }
-
         if (!allowConstantFolding.test(argValues)) {
             return false;
         }
 
-        Object returnValue;
+        JavaConstant result;
         try {
-            returnValue = reflectionMethod.invoke(receiverValue, argValues);
-        } catch (InvocationTargetException ex) {
-            return throwException(b, targetMethod, receiverValue, argValues, ex.getTargetException().getClass(), ex.getTargetException().getMessage(), subjectToStrictDynamicAccessInference);
-        } catch (Throwable ex) {
-            return throwException(b, targetMethod, receiverValue, argValues, ex.getClass(), ex.getMessage(), subjectToStrictDynamicAccessInference);
+            result = guest.invoke(guest.lookupMethod(reflectionMethod), receiverValue, argValues);
+        } catch (InvocationException ex) {
+            JavaConstant exception = ex.getExceptionObject();
+            if (exception == null) {
+                throw ex;
+            }
+            Class<? extends Throwable> exceptionClass = ExceptionSynthesizer.exceptionClass(guest.getProviders().getMetaAccess().lookupJavaType(exception));
+            if (exceptionClass == null) {
+                return false;
+            }
+            String message = guest.asHostString(guest.invoke(guest.elements.java_lang_Throwable_getMessage, exception));
+            return throwException(b, targetMethod, receiverValue, argValues, exceptionClass, message, subjectToStrictDynamicAccessInference);
         }
 
         JavaKind returnKind = targetMethod.getSignature().getReturnKind();
         if (returnKind == JavaKind.Void) {
-            /*
-             * The target method is a side-effect free void method that did not throw an exception.
-             */
             traceConstant(b, targetMethod, receiverValue, argValues, JavaKind.Void, subjectToStrictDynamicAccessInference);
             return true;
         }
 
-        return pushConstant(b, targetMethod, receiverValue, argValues, returnKind, returnValue, false, subjectToStrictDynamicAccessInference) != null;
+        if (returnKind.isObject()) {
+            if (result.isNull() || excludedResult(result)) {
+                return false;
+            }
+            result = getIntrinsicConstant(result);
+        }
+        b.addPush(returnKind, ConstantNode.forConstant(result, b.getMetaAccess()));
+        traceConstant(b, targetMethod, receiverValue, argValues, result, subjectToStrictDynamicAccessInference);
+        return true;
     }
 
-    private <T> void registerBulkInvocationPlugin(InvocationPlugins plugins, Class<T> declaringClass, String methodName, Consumer<T> registrationCallback) {
-        plugins.register(declaringClass, new RequiredInvocationPlugin(methodName, new Class<?>[]{Receiver.class}) {
+    /** Read an immutable argument in the VM that will execute the reflective lookup. */
+    private JavaConstant foldArgument(GraphBuilderContext b, ValueNode arg, JavaKind kind) {
+        GuestAccess guest = GuestAccess.get();
+        if (!arg.isJavaConstant()) {
+            ResolvedJavaType[] types = SubstrateGraphBuilderPlugins.extractClassTypes(b, annotationSubstitutions, arg, true);
+            if (types == null) {
+                return null;
+            }
+            JavaConstant[] classes = new JavaConstant[types.length];
+            for (int i = 0; i < types.length; i++) {
+                classes[i] = types[i] == null ? JavaConstant.NULL_POINTER : guest.getProviders().getConstantReflection().asJavaClass(types[i]);
+            }
+            return guest.asArrayConstant(guest.elements.java_lang_Class, classes);
+        }
+        JavaConstant constant = arg.asJavaConstant();
+        if (kind.isPrimitive()) {
+            /* The graph uses the JVM stack kind even for narrow primitive arguments. */
+            return switch (kind) {
+                case Boolean -> JavaConstant.forBoolean(constant.asInt() != 0);
+                case Byte -> JavaConstant.forByte((byte) constant.asInt());
+                case Short -> JavaConstant.forShort((short) constant.asInt());
+                case Char -> JavaConstant.forChar((char) constant.asInt());
+                default -> constant;
+            };
+        }
+        if (constant.isNull()) {
+            return constant;
+        }
+        JavaConstant value = GuestFoldInvocationPlugin.asGuestConstant(b.getConstantReflection(), constant);
+        if (value != null) {
+            ResolvedJavaType valueType = guest.getProviders().getMetaAccess().lookupJavaType(value);
+            for (Class<?> allowed : ALLOWED_CONSTANT_CLASSES) {
+                if (guest.lookupType(allowed).isAssignableFrom(valueType)) {
+                    return value;
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean excludedResult(JavaConstant result) {
+        if (reason == ParsingReason.AutomaticUnsafeTransformation) {
+            return false;
+        }
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(result);
+        if (type.equals(guest.elements.java_lang_Class)) {
+            return reflectivityFilter.shouldExclude(guest.getProviders().getConstantReflection().asJavaType(result));
+        }
+        if (type.equals(guest.elements.java_lang_reflect_Field)) {
+            return reflectivityFilter.shouldExclude(guest.asResolvedJavaField(result));
+        }
+        if (guest.elements.java_lang_reflect_Executable.isAssignableFrom(type)) {
+            return reflectivityFilter.shouldExclude(guest.asResolvedJavaMethod(result));
+        }
+        return false;
+    }
+
+    private void registerBulkInvocationPlugin(InvocationPlugins plugins, String methodName, Consumer<ResolvedJavaType> registrationCallback) {
+        plugins.register(Class.class, new RequiredInvocationPlugin(methodName, new Class<?>[]{Receiver.class}) {
             @Override
             public boolean isDecorator() {
                 return true;
@@ -644,175 +697,40 @@ public final class ReflectionPlugins {
         });
     }
 
-    @SuppressWarnings("unchecked")
-    private <T> boolean registerConstantBulkReflectionQuery(GraphBuilderContext b, Receiver receiver, Consumer<T> registrationCallback) {
-        /*
-         * Calling receiver.get(true) can add a null check guard, i.e., modifying the graph in the
-         * process. It is an error for invocation plugins that do not replace the call to modify the
-         * graph.
-         */
-        Object receiverValue = unbox(b, receiver.get(false), JavaKind.Object);
-        if (receiverValue == null || receiverValue == NULL_MARKER) {
+    private boolean registerConstantBulkReflectionQuery(GraphBuilderContext b, Receiver receiver, Consumer<ResolvedJavaType> registrationCallback) {
+        /* Avoid adding a null check to the graph when declining the plugin. */
+        ValueNode object = receiver.get(false);
+        if (!object.isJavaConstant()) {
             return false;
         }
-
-        b.add(ReachabilityCallbackNode.create(() -> registerForRuntimeReflection((T) receiverValue, registrationCallback), reason));
+        ResolvedJavaType type = b.getConstantReflection().asJavaType(object.asJavaConstant());
+        if (type == null) {
+            return false;
+        }
+        ResolvedJavaType original = OriginalClassProvider.getOriginalType(type);
+        if (original == null) {
+            return false;
+        }
+        b.add(ReachabilityCallbackNode.create(() -> {
+            try {
+                registrationCallback.accept(original);
+            } catch (LinkageError e) {
+                // The call should be registered manually.
+            }
+        }, reason));
         return true;
     }
 
-    private static <T> void registerForRuntimeReflection(T receiver, Consumer<T> registrationCallback) {
-        try {
-            registrationCallback.accept(receiver);
-        } catch (LinkageError e) {
-            // Ignore, the call should be registered manually
-        }
-    }
-
-    private static boolean isStatic(Field field) {
-        return Modifier.isStatic(field.getModifiers());
-    }
-
-    private Object unbox(GraphBuilderContext b, ValueNode arg, JavaKind argKind) {
-        if (!arg.isJavaConstant()) {
-            /*
-             * If the argument is not a constant, we try to extract a varargs-parameter list for
-             * Class[] arrays. This is used in many reflective lookup methods.
-             */
-            return SubstrateGraphBuilderPlugins.extractClassArray(b, annotationSubstitutions, arg, true);
-        }
-
-        JavaConstant argConstant = arg.asJavaConstant();
-        if (argConstant.isNull()) {
-            return NULL_MARKER;
-        }
-        switch (argKind) {
-            case Boolean:
-                return argConstant.asInt() != 0L;
-            case Byte:
-                return (byte) argConstant.asInt();
-            case Short:
-                return (short) argConstant.asInt();
-            case Char:
-                return (char) argConstant.asInt();
-            case Int:
-                return argConstant.asInt();
-            case Long:
-                return argConstant.asLong();
-            case Float:
-                return argConstant.asFloat();
-            case Double:
-                return argConstant.asDouble();
-            case Object:
-                return unboxObjectConstant(b, argConstant);
-            default:
-                throw VMError.shouldNotReachHereUnexpectedInput(argKind); // ExcludeFromJacocoGeneratedReport
-        }
-    }
-
-    private static Object unboxObjectConstant(GraphBuilderContext b, JavaConstant argConstant) {
-        ResolvedJavaType javaType = b.getConstantReflection().asJavaType(argConstant);
-        if (javaType != null) {
-            /*
-             * Get the Class object corresponding to the receiver of the reflective call. If the
-             * class is substituted we want the original class, and not the substitution. The
-             * reflective call will yield the original member, which will be intrinsified, and
-             * subsequent phases are responsible for getting the right substitution.
-             */
-            return OriginalClassProvider.getJavaClass(javaType);
-        }
-
-        /* Any other object that is not a Class. */
-        Object result = b.getSnippetReflection().asObject(Object.class, argConstant);
-        if (result != null && isAllowedConstant(result.getClass())) {
-            return result;
-        }
-        return null;
-    }
-
-    private static boolean isAllowedConstant(Class<?> clazz) {
-        for (var allowed : ALLOWED_CONSTANT_CLASSES) {
-            if (allowed.isAssignableFrom(clazz)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * This method checks if the element should be intrinsified and returns the cached intrinsic
-     * element if found. Caching intrinsic elements during analysis and reusing the same element
-     * during compilation is important! For each call to Class.getMethod/Class.getField the JDK
-     * returns a copy of the original object. Many of the reflection metadata fields are lazily
-     * initialized, therefore the copy is partial. During analysis we use the
-     * ReflectionMetadataFeature::replacer to ensure that the reflection metadata is eagerly
-     * initialized. Therefore, we want to intrinsify the same, eagerly initialized object during
-     * compilation, not a lossy copy of it.
-     */
-    @SuppressWarnings("unchecked")
-    private <T> T getIntrinsic(T element) {
+    private JavaConstant getIntrinsicConstant(JavaConstant constant) {
         if (reason == ParsingReason.AutomaticUnsafeTransformation) {
-            /* We are analyzing the static initializers and should always intrinsify. */
-            return element;
+            return constant;
         }
-        if (element instanceof AnnotatedElement annotatedElement && reflectivityFilter.shouldExcludeElement(annotatedElement)) {
-            /*
-             * Should not intrinsify. Will fail during the reflective lookup at runtime. @Delete-ed
-             * elements are ignored by the reflection plugins regardless of the value of
-             * ReportUnsupportedElementsAtRuntime.
-             */
-            return null;
-        }
-        /* GR-79060: Migrate this builder-object bridge to JVMCI constants. */
-        JavaConstant constant = GuestAccess.get().getSnippetReflection().forObject(element);
-        JavaConstant replacedConstant = aUniverse.replaceConstantWithOrdinaryReplacers(constant);
-        return (T) aUniverse.getHostedValuesProvider().asObject(Object.class, replacedConstant);
-    }
-
-    /**
-     * Same as {@link #getIntrinsic}, but returns a {@link JavaConstant}.
-     */
-    private JavaConstant getIntrinsicConstant(GraphBuilderContext context, Object element) {
-        if (reason == ParsingReason.AutomaticUnsafeTransformation) {
-            /* We are analyzing the static initializers and should always intrinsify. */
-            return context.getSnippetReflection().forObject(element);
-        }
-        if (element instanceof AnnotatedElement annotatedElement && reflectivityFilter.shouldExcludeElement(annotatedElement)) {
-            /*
-             * Should not intrinsify. Will fail during the reflective lookup at runtime. @Delete-ed
-             * elements are ignored by the reflection plugins regardless of the value of
-             * ReportUnsupportedElementsAtRuntime.
-             */
-            return null;
-        }
-        /* GR-79060: Migrate this builder-object bridge to JVMCI constants. */
-        JavaConstant constant = GuestAccess.get().getSnippetReflection().forObject(element);
         JavaConstant replacedConstant = aUniverse.replaceConstantWithAllReplacers(constant);
         if (replacedConstant instanceof ImageHeapConstant) {
             return replacedConstant;
         }
         // Make sure the result is always an ImageHeapConstant
         return aUniverse.getHeapScanner().createImageHeapConstant(replacedConstant, OtherReason.UNKNOWN);
-    }
-
-    private JavaConstant pushConstant(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Object receiver, Object[] arguments, JavaKind returnKind, Object returnValue,
-                    boolean allowNullReturnValue, boolean subjectToStrictDynamicAccessInference) {
-        Object intrinsicValue = getIntrinsic(returnValue == null && allowNullReturnValue ? NULL_MARKER : returnValue);
-        if (intrinsicValue == null) {
-            return null;
-        }
-
-        JavaConstant intrinsicConstant;
-        if (returnKind.isPrimitive()) {
-            intrinsicConstant = JavaConstant.forBoxedPrimitive(intrinsicValue);
-        } else if (intrinsicValue == NULL_MARKER) {
-            intrinsicConstant = JavaConstant.NULL_POINTER;
-        } else {
-            intrinsicConstant = b.getSnippetReflection().forObject(intrinsicValue);
-        }
-
-        b.addPush(returnKind, ConstantNode.forConstant(intrinsicConstant, b.getMetaAccess()));
-        traceConstant(b, targetMethod, receiver, arguments, intrinsicValue, subjectToStrictDynamicAccessInference);
-        return intrinsicConstant;
     }
 
     private boolean throwException(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Object receiver, Object[] arguments, Class<? extends Throwable> exceptionClass, String originalMessage,
@@ -822,8 +740,7 @@ public final class ReflectionPlugins {
         if (exceptionMethod == null) {
             return false;
         }
-        Method intrinsic = getIntrinsic(exceptionMethod);
-        if (intrinsic == null) {
+        if (reason != ParsingReason.AutomaticUnsafeTransformation && reflectivityFilter.shouldExclude(GuestAccess.get().lookupMethod(exceptionMethod))) {
             return false;
         }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.core.genscavenge.remset;
 
-import static com.oracle.svm.core.genscavenge.graal.BarrierSnippets.CARD_REMEMBERED_SET_LOCATION;
+import static com.oracle.svm.core.genscavenge.remset.CardTableBarrier.cardLocation;
 import static com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils.Long.countTrailingZeros;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
@@ -38,12 +38,12 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.HeapChunk;
 import com.oracle.svm.core.genscavenge.HeapImpl;
 import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
 import com.oracle.svm.core.genscavenge.UnalignedHeapChunk;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
@@ -61,10 +61,8 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.nodes.java.ArrayLengthNode;
-import jdk.graal.compiler.replacements.nodes.AssertionNode;
 
 public final class UnalignedChunkRememberedSet {
 
@@ -97,7 +95,7 @@ public final class UnalignedChunkRememberedSet {
         UnsignedWord headerSize = getCardTableStartOffset();
         UnsignedWord objectStartOffsetSize = Word.unsigned(sizeOfObjectStartOffsetField());
         UnsignedWord alignedObjectStartOffsetSize = UnsignedUtils.roundUp(objectStartOffsetSize, alignment);
-        UnsignedWord topOffset = chunk.getTopOffset(HeapChunk.CHUNK_HEADER_TOP_IDENTITY);
+        UnsignedWord topOffset = chunk.getTopOffset(HeapChunk.chunkHeaderTopIdentity());
         UnsignedWord ctAndObjSize = topOffset.subtract(headerSize).subtract(alignedObjectStartOffsetSize);
 
         /*
@@ -146,14 +144,7 @@ public final class UnalignedChunkRememberedSet {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static void dirtyCardForObject(Object obj, Pointer address, boolean verifyOnly) {
-        UnalignedHeader chunk = UnalignedHeapChunk.getEnclosingChunk(obj);
-        Pointer cardTableStart = getCardTableStart(chunk);
-        UnsignedWord objectIndex = CardTable.memoryOffsetToIndex(address.subtract(Word.objectToUntrackedPointer(obj)));
-        if (verifyOnly) {
-            AssertionNode.assertion(false, CardTable.isDirty(cardTableStart, objectIndex), "card must be dirty", "", "", 0L, 0L);
-        } else {
-            CardTable.setDirty(cardTableStart, objectIndex);
-        }
+        CardTableBarrier.dirtyCardForUnalignedObject(obj, address, verifyOnly);
     }
 
     /** Updates the card containing the reference using the state selected by the GC. */
@@ -171,18 +162,7 @@ public final class UnalignedChunkRememberedSet {
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static void dirtyCardRangeForObject(Object obj, Pointer startAddress, Pointer endAddress) {
-        UnalignedHeader chunk = UnalignedHeapChunk.getEnclosingChunk(obj);
-        Pointer cardTableStart = getCardTableStart(chunk);
-
-        Pointer objPtr = Word.objectToUntrackedPointer(obj);
-        UnsignedWord startIndex = CardTable.memoryOffsetToIndex(startAddress.subtract(objPtr));
-        UnsignedWord endIndex = CardTable.memoryOffsetToIndex(endAddress.subtract(objPtr));
-
-        UnsignedWord curIndex = startIndex;
-        do {
-            CardTable.setDirty(cardTableStart, curIndex);
-            curIndex = curIndex.add(1);
-        } while (GraalDirectives.injectIterationCount(10, curIndex.belowOrEqual(endIndex)));
+        CardTableBarrier.dirtyCardRangeForUnalignedObject(obj, startAddress, endAddress);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -257,7 +237,7 @@ public final class UnalignedChunkRememberedSet {
              */
             if (CardTable.isDirty(cardTableStart, Word.zero())) {
                 if (clean) {
-                    cardTableStart.writeByte(0, CardTable.CLEAN_ENTRY, CARD_REMEMBERED_SET_LOCATION);
+                    cardTableStart.writeByte(0, CardTable.CLEAN_ENTRY, cardLocation());
                 }
                 InteriorObjRefWalker.walkObjectInline(s, refVisitor);
             }
@@ -330,7 +310,7 @@ public final class UnalignedChunkRememberedSet {
         UnsignedWord wordValue = Word.zero();
         /* Word-sized steps reach limit exactly. The equality exit keeps this a simple pointer loop. */
         while (pos.notEqual(limit)) {
-            wordValue = pos.readWord(0, CARD_REMEMBERED_SET_LOCATION);
+            wordValue = pos.readWord(0, cardLocation());
             if (CardTable.anyCardNeedsScan(wordValue, skipWordMask)) {
                 break;
             }
@@ -369,26 +349,26 @@ public final class UnalignedChunkRememberedSet {
             if (!CardTable.needsScan(ctAdr, curIdx, skipMask)) {
                 return curIdx;
             } else if (updateCards) {
-                ctAdr.writeByte(curIdx, CardTable.cardStateForScan(clean), CARD_REMEMBERED_SET_LOCATION);
+                ctAdr.writeByte(curIdx, CardTable.cardStateForScan(clean), cardLocation());
             }
             curIdx = curIdx.add(1);
         }
 
         for (/* empty */; curIdx.notEqual(endIdx); curIdx = curIdx.add(wordSize)) {
-            UnsignedWord wordValue = ctAdr.readWord(curIdx, CARD_REMEMBERED_SET_LOCATION);
+            UnsignedWord wordValue = ctAdr.readWord(curIdx, cardLocation());
             if (!CardTable.allCardsNeedScan(wordValue, skipWordMask)) {
                 for (int i = 0; i < wordSize(); i++) {
                     if (!CardTable.needsScan(ctAdr, curIdx, skipMask)) {
                         return curIdx;
                     } else if (updateCards) {
-                        ctAdr.writeByte(curIdx, CardTable.cardStateForScan(clean), CARD_REMEMBERED_SET_LOCATION);
+                        ctAdr.writeByte(curIdx, CardTable.cardStateForScan(clean), cardLocation());
                     }
                     curIdx = curIdx.add(1);
                 }
                 throw VMError.shouldNotReachHere("should have returned early");
             } else if (updateCards) {
                 UnsignedWord cardStates = clean ? CardTable.CLEAN_WORD : CardTable.OLD_ONLY_WORD;
-                ctAdr.writeWord(curIdx, cardStates, CARD_REMEMBERED_SET_LOCATION);
+                ctAdr.writeWord(curIdx, cardStates, cardLocation());
             }
         }
 

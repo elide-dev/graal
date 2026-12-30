@@ -34,14 +34,13 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.code.CodeCacheManagerMXBean;
 import com.oracle.svm.core.code.CodeCachePoolMXBean;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.jdk.management.ManagementSupport;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 /**
  * Keeps track of all GC-related MX beans. The actual implementation of this class is GC-specific.
@@ -60,7 +59,7 @@ public class GCRelatedMXBeans {
         beans.addList(MemoryPoolMXBean.class, List.of(new CodeCachePoolMXBean.CodeAndDataPool(), new CodeCachePoolMXBean.NativeMetadataPool()));
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static ManagementSupport.MXBeans mxBeans() {
         return ImageSingletons.lookup(GCRelatedMXBeans.class).beans;
     }

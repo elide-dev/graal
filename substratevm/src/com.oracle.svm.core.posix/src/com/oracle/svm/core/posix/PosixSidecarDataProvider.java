@@ -35,6 +35,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.OutlinedDataProvider;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -124,6 +125,7 @@ class PosixSidecarDataFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         if (OutlinedData.usesSidecars() && !ImageLayerBuildingSupport.buildingImageLayer() && !CosmoLibCSupplier.isSelected()) {
             ImageSingletons.add(OutlinedDataProvider.class, new PosixSidecarDataProvider());
+            GuestImageSingletonSupport.installRuntimeInstance(PosixSidecarDataProvider.class, OutlinedDataProvider.class);
         }
     }
 }

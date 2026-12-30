@@ -24,11 +24,16 @@
  */
 package com.oracle.svm.core.heap;
 
+import org.graalvm.nativeimage.ImageSingletons;
+
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.HeapSizeVerifier;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Invokes guest-owned heap option verification during image building.
@@ -39,6 +44,15 @@ class HostedHeapSizeVerifierFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         /* At build-time, we can do a GC-independent verification of all the heap size settings. */
         GuestAccess guestAccess = GuestAccess.get();
+        ReferenceAccess references = ReferenceAccess.singleton();
+        long limit = references.getMaxAddressSpaceSize().rawValue();
+        int shift = references.getCompressionShift();
+        ImageSingletons.add(HeapSizeVerifier.Configuration.class, new HeapSizeVerifier.Configuration(limit, shift));
+        if (guestAccess.isFullyIsolated()) {
+            var configuration = guestAccess.lookupType(HeapSizeVerifier.Configuration.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(configuration, guestAccess.elements.primitiveLong, guestAccess.elements.primitiveInt);
+            GuestImageSingletonSupport.add(configuration, guestAccess.invoke(constructor, null, JavaConstant.forLong(limit), JavaConstant.forInt(shift)));
+        }
         var verifyHeapOptions = JVMCIReflectionUtil.getUniqueDeclaredMethod(guestAccess.lookupType(HeapSizeVerifier.class), "verifyHeapOptions");
         guestAccess.invoke(verifyHeapOptions, null);
     }

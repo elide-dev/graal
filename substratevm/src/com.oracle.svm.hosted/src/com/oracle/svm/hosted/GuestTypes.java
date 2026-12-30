@@ -377,6 +377,11 @@ public final class GuestTypes {
         }
     }
 
+    void registerBuilderType(ResolvedJavaType type) {
+        requireScannedElements().builderTypes.add(type);
+        registerType(type);
+    }
+
     /**
      * Registers a type loaded from the image class-path or module-path.
      *
@@ -457,7 +462,7 @@ public final class GuestTypes {
     }
 
     void handleClassFileName(URI container,
-                    Module module,
+                    String moduleName,
                     String className,
                     String packageName,
                     boolean includeUnconditionally,
@@ -479,7 +484,7 @@ public final class GuestTypes {
                 addClassNameToPreserve(className);
             }
             LinkageError le = t instanceof LinkageError l ? l : (LinkageError) new NoClassDefFoundError(className).initCause(t);
-            ImageClassLoader.handleClassLoadingError(le, "guest: resolving class %s in %s", className, module);
+            ImageClassLoader.handleClassLoadingError(le, "guest: resolving class %s in %s", className, moduleName);
         }
 
         if (type != null) {

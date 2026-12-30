@@ -58,6 +58,9 @@ import jdk.vm.ci.meta.JavaConstant;
 public final class LoweredStackValueNode extends StackValueNode implements LIRLowerable {
     public static final NodeClass<LoweredStackValueNode> TYPE = NodeClass.create(LoweredStackValueNode.class);
 
+    /** All C function calls in a compilation share one frame anchor, even across inlined calls. */
+    private static final StackSlotIdentity FRAME_ANCHOR_IDENTITY = new StackSlotIdentity("CFunctionSnippets.frameAnchorIdentifier", true);
+
     private int recursionDepth;
     StackSlotHolder stackSlotHolder;
 
@@ -76,6 +79,11 @@ public final class LoweredStackValueNode extends StackValueNode implements LIRLo
 
     public StackSlotHolder getStackSlotHolder() {
         return stackSlotHolder;
+    }
+
+    /** Constructor for the {@link #frameAnchorStackValue} intrinsic. */
+    protected LoweredStackValueNode(int sizeInBytes, int alignmentInBytes) {
+        this(sizeInBytes, alignmentInBytes, FRAME_ANCHOR_IDENTITY);
     }
 
     protected LoweredStackValueNode(int sizeInBytes, int alignmentInBytes, StackSlotIdentity slotIdentity) {
@@ -111,5 +119,5 @@ public final class LoweredStackValueNode extends StackValueNode implements LIRLo
     }
 
     @NodeIntrinsic
-    public static native WordBase loweredStackValue(@ConstantNodeParameter int sizeInBytes, @ConstantNodeParameter int alignmentInBytes, @ConstantNodeParameter StackSlotIdentity slotIdentifier);
+    public static native WordBase frameAnchorStackValue(@ConstantNodeParameter int sizeInBytes, @ConstantNodeParameter int alignmentInBytes);
 }

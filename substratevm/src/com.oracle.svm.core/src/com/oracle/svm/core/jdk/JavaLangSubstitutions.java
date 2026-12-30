@@ -26,12 +26,10 @@
 package com.oracle.svm.core.jdk;
 
 import static com.oracle.svm.core.annotate.RecomputeFieldValue.Kind.Reset;
-import static com.oracle.svm.guest.staging.core.graal.KnownIntrinsics.readHub;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.io.InputStream;
 import java.io.PrintStream;
-import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -43,10 +41,10 @@ import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
 import com.oracle.svm.core.AnalyzeJavaHomeAccessEnabled;
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.NeverInline;
-import com.oracle.svm.core.NeverInlineTrivial;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.AnnotateOriginal;
@@ -59,11 +57,11 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.container.Container;
 import com.oracle.svm.core.container.OperatingSystem;
-import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
 import com.oracle.svm.core.monitor.MonitorSupport;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.VMOperation;
+import com.oracle.svm.shared.NeverInlineTrivial;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.ReflectionUtil;
@@ -74,22 +72,11 @@ import jdk.graal.compiler.replacements.nodes.BinaryMathIntrinsicGenerationNode;
 import jdk.graal.compiler.replacements.nodes.BinaryMathIntrinsicNode.BinaryOperation;
 import jdk.graal.compiler.replacements.nodes.UnaryMathIntrinsicGenerationNode;
 import jdk.graal.compiler.replacements.nodes.UnaryMathIntrinsicNode.UnaryOperation;
+import jdk.vm.ci.meta.JavaConstant;
 
 @TargetClass(java.lang.Object.class)
 @SuppressWarnings("static-method")
 final class Target_java_lang_Object {
-
-    @Substitute
-    @TargetElement(name = "getClass")
-    private DynamicHub getClassSubst() {
-        return readHub(this);
-    }
-
-    @Substitute
-    @TargetElement(name = "hashCode")
-    private int hashCodeSubst() {
-        throw VMError.shouldNotReachHere("Intrinsified in SubstrateGraphBuilderPlugins");
-    }
 
     @Substitute
     @TargetElement(name = "wait")
@@ -529,7 +516,7 @@ final class Target_java_lang_Math {
 @Substitute
 final class Target_java_lang_ClassValue {
 
-    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ClassValueInitializer.class)//
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.jdk.ClassValueInitializer")//
     private final ConcurrentMap<Class<?>, Object> values;
 
     @Substitute
@@ -569,20 +556,15 @@ final class Target_java_lang_ClassValue {
     }
 }
 
-class ClassValueInitializer implements FieldValueTransformerWithAvailability {
-    // JVMCI migration blocked by GR-72533: Migrate ClassValueSupport to JVMCI.
+class ClassValueInitializer implements JVMCIFieldValueTransformerWithAvailability {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        ClassValue<?> v = (ClassValue<?>) receiver;
-        Map<Class<?>, Object> map = ClassValueSupport.getValues().get(v);
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        JavaConstant map = ClassValueSupport.getValues().get(receiver);
         assert map != null;
         return map;
     }
 
-    /*
-     * We want to wait to constant fold this value until all possible HotSpot initialization code
-     * has run.
-     */
+    /* Wait until build-time class initialization has finished before folding the map. */
     @Override
     public boolean isAvailable() {
         return BuildPhaseProvider.isHostedUniverseBuilt();
@@ -607,16 +589,6 @@ final class Target_java_lang_NullPointerException {
     @SuppressWarnings("static-method")
     private String getExtendedNPEMessage() {
         return null;
-    }
-}
-
-final class ClassLoaderValueMapFieldValueTransformer implements FieldValueTransformer {
-    @Override
-    public Object transform(Object receiver, Object originalValue) {
-        if (originalValue == null) {
-            return null;
-        }
-        return RuntimeClassLoaderValueSupport.instance().getClassLoaderValueMapForLoader((ClassLoader) receiver);
     }
 }
 

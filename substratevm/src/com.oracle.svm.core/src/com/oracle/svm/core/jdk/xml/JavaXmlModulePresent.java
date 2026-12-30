@@ -26,19 +26,14 @@ package com.oracle.svm.core.jdk.xml;
 
 import java.util.function.BooleanSupplier;
 
-import com.oracle.svm.util.JVMCIReflectionUtil;
-
 /**
- * Whether the {@code java.xml} module is part of the JDK that runs the image builder. It is not
- * required to be: {@code org.graalvm.nativeimage.base} requires it statically, so that a small JDK
- * without it can run the builder. The substitutions of its classes then have no target to apply to.
+ * This substitution predicate runs inside the guest VM. A small JDK may omit {@code java.xml},
+ * in which case the substitutions of its classes have no target.
  */
 public final class JavaXmlModulePresent implements BooleanSupplier {
 
-    private static final boolean PRESENT = JVMCIReflectionUtil.bootModuleLayer().findModule("java.xml").isPresent();
-
     @Override
     public boolean getAsBoolean() {
-        return PRESENT;
+        return ModuleLayer.boot().findModule("java.xml").isPresent();
     }
 }

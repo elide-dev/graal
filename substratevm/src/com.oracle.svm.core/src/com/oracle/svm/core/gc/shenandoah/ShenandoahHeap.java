@@ -48,7 +48,7 @@ import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunk;
-import com.oracle.svm.core.SubstrateDiagnostics.ErrorContext;
+import com.oracle.svm.guest.staging.core.ErrorContext;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.Uninterruptible;
@@ -72,7 +72,7 @@ import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahStructs.ShenandoahR
 import com.oracle.svm.core.code.RuntimeCodeInstallation;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.guest.staging.core.heap.FillerArray;
-import com.oracle.svm.core.heap.FillerObject;
+import com.oracle.svm.guest.staging.core.heap.FillerObject;
 import com.oracle.svm.guest.staging.core.heap.GC;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -120,7 +120,7 @@ import jdk.vm.ci.meta.JavaKind;
 public final class ShenandoahHeap extends Heap {
     /* Keep frequently accessed allocation and barrier fields within compact displacement range. */
     public static final FastThreadLocalBytes<Word> barrierAndAllocationDataTL = FastThreadLocalFactory.createBytes(ShenandoahConstants::barrierAndAllocationDataSize,
-                                                                                                                   "ShenandoahHeap.barrierAndAllocationData")
+                    "ShenandoahHeap.barrierAndAllocationData")
                     .setMaxOffset(FastThreadLocal.BYTE_OFFSET - ShenandoahConstants.cardTableOffsetRel());
     public static final FastThreadLocalBytes<Word> javaThreadTL = FastThreadLocalFactory.createBytes(ShenandoahConstants::javaThreadSize, "ShenandoahHeap.javaThread");
 

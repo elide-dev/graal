@@ -24,11 +24,17 @@
  */
 package com.oracle.svm.core;
 
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.OptionClassFilter;
+import com.oracle.svm.shared.option.OptionOrigin;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
@@ -36,7 +42,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
@@ -48,7 +53,30 @@ public class MissingRegistrationSupport {
         this.classFilter = classFilter;
     }
 
-    @Fold
+    /**
+     * Reconstruct the resolved selectors in the guest. Only membership matters at runtime.
+     * Option origins and the files used to expand paths stay in the builder.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    MissingRegistrationSupport(String[] classes, String[] packages, String[] wildcards, String[] modules, boolean all) {
+        LinkedHashSet<Module> selected = new LinkedHashSet<>();
+        ModuleLayer layer = MissingRegistrationSupport.class.getModule().getLayer();
+        for (String name : modules) {
+            selected.add(layer.findModule(name).orElseThrow());
+        }
+        classFilter = new OptionClassFilter(members(classes), members(packages), members(wildcards), selected, all);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static Map<String, LinkedHashSet<OptionOrigin>> members(String[] names) {
+        Map<String, LinkedHashSet<OptionOrigin>> result = new HashMap<>();
+        for (String name : names) {
+            result.put(name, new LinkedHashSet<>());
+        }
+        return result;
+    }
+
+    @GuestFold
     public static MissingRegistrationSupport singleton() {
         return ImageSingletons.lookup(MissingRegistrationSupport.class);
     }

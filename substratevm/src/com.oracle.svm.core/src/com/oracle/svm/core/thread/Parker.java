@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,10 +26,9 @@ package com.oracle.svm.core.thread;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.shared.Uninterruptible;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 
 /**
  * Per-thread blocking support. An instance is owned by at most one thread at a time for blocking
@@ -44,7 +43,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  * latter implements JSR 166 synchronization primitives {@link jdk.internal.misc.Unsafe#park} and
  * {@link jdk.internal.misc.Unsafe#unpark}, just like we do here, therefore we base this
  * implementation on {@code Parker}. Our implementation of Java object monitors,
- * {@link com.oracle.svm.core.monitor.JavaMonitor}, uses the JSR 166 primitives, so it can
+ * {@link com.oracle.svm.guest.staging.core.monitor.JavaMonitor}, uses the JSR 166 primitives, so it can
  * potentially experience interference from unrelated calls to
  * {@link jdk.internal.misc.Unsafe#unpark}. This is a difference to HotSpot's {@code ObjectMonitor},
  * which uses a separate HotSpot {@code ParkEvent} instance. Another difference is that
@@ -54,7 +53,7 @@ import jdk.graal.compiler.api.replacements.Fold;
 public abstract class Parker {
 
     public interface ParkerFactory {
-        @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+        @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
         static ParkerFactory singleton() {
             return ImageSingletons.lookup(ParkerFactory.class);
         }

@@ -31,6 +31,8 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
@@ -46,9 +48,9 @@ final class GreyObjectsWalker {
     private Space space;
 
     /* The top of the Space during capture. */
-    private AlignedHeapChunk.AlignedHeader alignedHeapChunk;
+    private AlignedHeader alignedHeapChunk;
     private Pointer alignedTop;
-    private UnalignedHeapChunk.UnalignedHeader unalignedHeapChunk;
+    private UnalignedHeader unalignedHeapChunk;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     GreyObjectsWalker() {
@@ -61,7 +63,7 @@ final class GreyObjectsWalker {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     void setScanStart(Space s) {
         space = s;
-        AlignedHeapChunk.AlignedHeader aChunk = s.getLastAlignedHeapChunk();
+        AlignedHeader aChunk = s.getLastAlignedHeapChunk();
         alignedHeapChunk = aChunk;
         alignedTop = (aChunk.isNonNull() ? HeapChunk.getTopPointer(aChunk) : Word.nullPointer());
         unalignedHeapChunk = s.getLastUnalignedHeapChunk();
@@ -87,7 +89,7 @@ final class GreyObjectsWalker {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     private void walkAlignedGreyObjects() {
-        AlignedHeapChunk.AlignedHeader aChunk;
+        AlignedHeader aChunk;
         Pointer aStart;
         if (alignedHeapChunk.isNull() && alignedTop.isNull()) {
             /* If the snapshot is empty, then I have to walk from the beginning of the Space. */
@@ -101,7 +103,7 @@ final class GreyObjectsWalker {
         /* Visit Objects in the AlignedChunks. */
         GreyToBlackObjectVisitor visitor = GCImpl.getGCImpl().getGreyToBlackObjectVisitor();
         if (aChunk.isNonNull()) {
-            AlignedHeapChunk.AlignedHeader lastChunk;
+            AlignedHeader lastChunk;
             do {
                 lastChunk = aChunk;
                 AlignedHeapChunk.walkObjectsFromInline(aChunk, aStart, visitor);
@@ -119,7 +121,7 @@ final class GreyObjectsWalker {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private void walkUnalignedGreyObjects() {
         /* Visit the Objects in the UnalignedChunk after the snapshot UnalignedChunk. */
-        UnalignedHeapChunk.UnalignedHeader uChunk;
+        UnalignedHeader uChunk;
         if (unalignedHeapChunk.isNull()) {
             uChunk = space.getFirstUnalignedHeapChunk();
         } else {
@@ -127,7 +129,7 @@ final class GreyObjectsWalker {
         }
         GreyToBlackObjectVisitor visitor = GCImpl.getGCImpl().getGreyToBlackObjectVisitor();
         if (uChunk.isNonNull()) {
-            UnalignedHeapChunk.UnalignedHeader lastChunk;
+            UnalignedHeader lastChunk;
             do {
                 lastChunk = uChunk;
                 UnalignedHeapChunk.walkObjectsInline(uChunk, visitor);

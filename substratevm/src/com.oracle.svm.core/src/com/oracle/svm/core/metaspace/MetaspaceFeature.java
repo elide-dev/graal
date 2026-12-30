@@ -26,6 +26,7 @@ package com.oracle.svm.core.metaspace;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
@@ -42,6 +43,7 @@ public class MetaspaceFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(Metaspace.class)) {
             ImageSingletons.add(Metaspace.class, new NoMetaspace());
+            GuestImageSingletonSupport.installRuntimeInstance(NoMetaspace.class, Metaspace.class);
         }
     }
 }

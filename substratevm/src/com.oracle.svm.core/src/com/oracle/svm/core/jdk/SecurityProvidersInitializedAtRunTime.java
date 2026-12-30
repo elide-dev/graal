@@ -26,11 +26,11 @@ package com.oracle.svm.core.jdk;
 
 import java.util.function.BooleanSupplier;
 
-import com.oracle.svm.core.FutureDefaultsOptions;
+import com.oracle.svm.shared.option.FutureDefaultsOptionsSupport;
 
 public class SecurityProvidersInitializedAtRunTime implements BooleanSupplier {
     @Override
     public boolean getAsBoolean() {
-        return FutureDefaultsOptions.securityProvidersInitializedAtRunTime();
+        return FutureDefaultsOptionsSupport.singleton().securityProvidersInitializedAtRunTime();
     }
 }

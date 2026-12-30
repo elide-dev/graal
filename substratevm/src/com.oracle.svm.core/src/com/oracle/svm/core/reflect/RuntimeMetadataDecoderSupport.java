@@ -29,12 +29,11 @@ import java.nio.ByteBuffer;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
-import com.oracle.svm.guest.staging.reflect.target.Target_jdk_internal_reflect_ConstantPool;
+import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.guest.staging.reflect.target.Target_jdk_internal_reflect_ConstantPool;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 
 /**
  * Provides metadata accessor lookup, constant-pool layer selection, and annotation-error decoding
@@ -52,13 +51,13 @@ public final class RuntimeMetadataDecoderSupport {
     private RuntimeMetadataDecoderSupport() {
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     public static RuntimeMetadataDecoder.MetadataAccessor metadataAccessor() {
         return ImageSingletons.lookup(RuntimeMetadataDecoder.MetadataAccessor.class);
     }
 
     public static int getConstantPoolLayerId(Target_jdk_internal_reflect_ConstantPool constPool) {
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+        if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
             return constPool.getLayerId();
         } else {
             return 0;

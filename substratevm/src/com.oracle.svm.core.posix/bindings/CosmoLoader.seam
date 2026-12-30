@@ -1,0 +1,20 @@
+# The POSIX compatibility entry points are stubs on Cosmopolitan.
+# The host loader can block and its trampoline adapts the host calling convention.
+module svm_cosmo_dlfcn target=x86_64-unknown-linux-gnu java_package=com.oracle.svm.core.posix.cosmo.headers java_class=CosmoLoader c_context=com.oracle.svm.core.posix.cosmo.headers.CosmoDirectives
+# Use the same thread-preserving entry point as JVM_LoadLibrary.
+import cosmo_dlopen symbol=svm_cosmo_dlopen return=ptr<void> error=no_failure native_leaf=false@explicit_contract
+  param file type=ptr<char> nullable=true ownership=borrowed access=read
+  param mode type=i32
+end
+import cosmo_dlsym return=ptr<void> error=no_failure native_leaf=false@explicit_contract
+  param handle type=ptr<void>
+  param name type=ptr<char> nullable=false ownership=borrowed access=read
+end
+import cosmo_dlclose return=i32 error=no_failure native_leaf=false@explicit_contract
+  param handle type=ptr<void>
+end
+import cosmo_dltramp return=ptr<void> error=no_failure native_leaf=false@explicit_contract
+  param function type=ptr<void>
+end
+import cosmo_dlerror return=ptr<char> error=no_failure native_leaf=false@explicit_contract
+end

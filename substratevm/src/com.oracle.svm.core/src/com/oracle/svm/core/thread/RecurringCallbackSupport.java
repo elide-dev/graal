@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -158,8 +158,13 @@ public class RecurringCallbackSupport {
         return isEnabled() && timerTL.get(thread) != null;
     }
 
-    static boolean needsNativeToJavaSlowpath() {
-        return isEnabled() && ConcealedOptions.CheckRecurringCallbackOnNativeToJavaTransition.getValue() && timerTL.get() != null && !isCallbackTimerSuspended();
+    /** Only expose the timer key to snippets that need the native-to-Java callback check. */
+    static FastThreadLocalObject<?> transitionTimerThreadLocal() {
+        return isEnabled() && ConcealedOptions.CheckRecurringCallbackOnNativeToJavaTransition.getValue() ? timerTL : null;
+    }
+
+    static FastThreadLocalInt suspendedThreadLocal() {
+        return suspendedTL;
     }
 
     /**

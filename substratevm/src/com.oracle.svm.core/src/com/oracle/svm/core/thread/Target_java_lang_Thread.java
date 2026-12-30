@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -42,12 +42,10 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.monitor.MonitorSupport;
+import com.oracle.svm.guest.staging.core.thread.CarrierThreadAccess;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.SubstrateUtil;
-
-import jdk.graal.compiler.api.directives.GraalDirectives;
-import jdk.graal.compiler.replacements.ReplacementsUtil;
 
 @TargetClass(Thread.class)
 @SuppressWarnings({"unused"})
@@ -99,7 +97,7 @@ public final class Target_java_lang_Thread {
 
     /* Thread ID */
     @Alias //
-    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ThreadIdRecomputation.class) //
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.thread.ThreadIdRecomputation") //
     public long tid;
 
     @Alias //
@@ -168,26 +166,13 @@ public final class Target_java_lang_Thread {
 
     @Substitute
     static Thread currentCarrierThread() {
-        Thread thread = PlatformThreads.currentThread.get();
-        assert thread != null : "Thread has not been set yet";
-        return thread;
+        return CarrierThreadAccess.getCurrentCarrierThread();
     }
-
-    /** On HotSpot, a field in C++ class {@code JavaThread}. Loads and stores are unordered. */
-    @Inject //
-    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset)//
-    Thread vthread = null;
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     @Substitute
     static Thread currentThread() {
-        Thread thread = JavaThreads.getCurrentThreadOrNull();
-        if (GraalDirectives.inIntrinsic()) {
-            ReplacementsUtil.dynamicAssert(thread != null, "Thread has not been set yet");
-        } else {
-            assert thread != null : "Thread has not been set yet";
-        }
-        return thread;
+        return CarrierThreadAccess.getCurrentThread();
     }
 
     @SuppressWarnings("static-method")
@@ -457,10 +442,7 @@ public final class Target_java_lang_Thread {
     @Substitute
     @Uninterruptible(reason = "Must not call other methods which can trigger a stack overflow.", callerMustBe = true)
     static void setScopedValueBindings(Object bindings) {
-        Target_java_lang_Thread thread = SubstrateUtil.cast(PlatformThreads.currentThread.get(), Target_java_lang_Thread.class);
-        if (thread.vthread != null) {
-            thread = SubstrateUtil.cast(thread.vthread, Target_java_lang_Thread.class);
-        }
+        Target_java_lang_Thread thread = SubstrateUtil.cast(JavaThreads.getCurrentThreadOrNull(), Target_java_lang_Thread.class);
         thread.scopedValueBindings = bindings;
     }
 
@@ -530,7 +512,7 @@ final class Target_java_lang_Thread_FieldHolder {
     @Alias //
     volatile boolean daemon;
     @Alias //
-    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ThreadHolderRecomputation.class) //
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.thread.ThreadHolderRecomputation") //
     volatile int threadStatus;
 
     @Alias

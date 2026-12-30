@@ -32,7 +32,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBarrierSupport;
-import com.oracle.svm.core.snippets.ImplicitExceptions;
+import com.oracle.svm.guest.staging.snippets.ImplicitExceptionRuntimeCalls;
 import com.oracle.svm.interpreter.InterpreterStubSection;
 import com.oracle.svm.shared.util.VMError;
 
@@ -100,7 +100,7 @@ public final class OSRTransferStackVerifier {
         String holder = callee.getDeclaringClass().toJavaName();
         String name = callee.getName();
         // Nonreturning compiler exception paths do not continue the transfer.
-        if (holder.equals(ImplicitExceptions.class.getName())) {
+        if (holder.equals(ImplicitExceptionRuntimeCalls.class.getName())) {
             return name.startsWith("throwCached") || name.startsWith("throwNew");
         }
         if (holder.equals(VMError.class.getName())) {

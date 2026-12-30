@@ -35,6 +35,9 @@ import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicSet;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.MissingRegistrationSupport;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -43,6 +46,10 @@ import com.oracle.svm.shared.option.OptionOrigin;
 import com.oracle.svm.shared.option.OptionUtils;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.util.StringUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 public class OptionClassFilterBuilder {
     private final ImageClassLoader imageClassLoader;
@@ -58,12 +65,30 @@ public class OptionClassFilterBuilder {
 
     public static OptionClassFilter createFilter(ImageClassLoader imageClassLoader, HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> baseOption,
                     HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> pathsOption) {
-        OptionClassFilterBuilder builder = new OptionClassFilterBuilder(imageClassLoader, baseOption, pathsOption);
+        return new OptionClassFilterBuilder(imageClassLoader, baseOption, pathsOption).resolve().build();
+    }
 
-        baseOption.getValue().getValuesWithOrigins().forEach(o -> builder.extractBaseOptionValue(o.value(), o.origin()));
-        pathsOption.getValue().getValuesWithOrigins().forEach(o -> builder.extractPathsOptionValue(o.value(), o.origin()));
+    static MissingRegistrationSupport createMissingRegistrationSupport(ImageClassLoader loader) {
+        var builder = new OptionClassFilterBuilder(loader, SubstrateOptions.ThrowMissingRegistrationErrors, SubstrateOptions.ThrowMissingRegistrationErrorsPaths).resolve();
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(MissingRegistrationSupport.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), type, String[].class, String[].class, String[].class, String[].class, boolean.class);
+            GuestImageSingletonSupport.add(type, guest.invoke(constructor, null,
+                            guest.asGuestStringArray(builder.requireCompletePackageOrClass.keySet().toArray(String[]::new)),
+                            guest.asGuestStringArray(builder.requireCompletePackages.keySet().toArray(String[]::new)),
+                            guest.asGuestStringArray(builder.requireCompletePackageWildcards.keySet().toArray(String[]::new)),
+                            guest.asGuestStringArray(builder.requireCompleteModules.stream().map(Module::getName).toArray(String[]::new)),
+                            JavaConstant.forBoolean(builder.requireCompleteAll)));
+        }
+        return new MissingRegistrationSupport(builder.build());
+    }
 
-        return builder.build();
+    private OptionClassFilterBuilder resolve() {
+        baseOption.getValue().getValuesWithOrigins().forEach(o -> extractBaseOptionValue(o.value(), o.origin()));
+        pathsOption.getValue().getValuesWithOrigins().forEach(o -> extractPathsOptionValue(o.value(), o.origin()));
+
+        return this;
     }
 
     public OptionClassFilterBuilder(ImageClassLoader imageClassLoader, HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> baseOption,

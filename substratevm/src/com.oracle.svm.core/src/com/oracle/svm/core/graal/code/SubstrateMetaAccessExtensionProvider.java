@@ -27,7 +27,6 @@ package com.oracle.svm.core.graal.code;
 
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
-import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.core.graal.meta.TypeCheckInfoProvider;
 
@@ -84,7 +83,7 @@ public class SubstrateMetaAccessExtensionProvider implements MetaAccessExtension
 
     @Override
     public boolean canConstantFoldDynamicAllocation(ResolvedJavaType type) {
-        return type != null && DynamicHubUtils.getHub((SharedType) type).isInstantiated();
+        return type != null && ((SharedType) type).isInstantiated();
     }
 
     @Override

@@ -31,6 +31,7 @@ import java.util.function.Function;
 
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.options.LibGraalSupport;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.vm.ci.meta.Assumptions;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -177,7 +178,7 @@ public final class SnippetResolvedJavaType implements ResolvedJavaType {
     @Override
     public boolean isInstance(JavaConstant obj) {
         if (obj instanceof SnippetObjectConstant) {
-            return javaClass.isAssignableFrom(((SnippetObjectConstant) obj).object.getClass());
+            return javaClass.isAssignableFrom(((SnippetObjectConstant) obj).asObject(Object.class).getClass());
         }
         return false;
     }

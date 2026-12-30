@@ -44,7 +44,6 @@ import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.InvalidMethodPointerHandler;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.UninterruptibleGuestValue;
@@ -52,10 +51,11 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.aarch64.AArch64InterpreterStubs;
 import com.oracle.svm.core.graal.amd64.AMD64InterpreterStubs;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
+import com.oracle.svm.core.graal.code.StubCallingConventionUtil;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.core.InvalidMethodPointerHandler;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.stack.ThreadStackPrinter;
 import com.oracle.svm.core.thread.ThreadListenerSupport;
@@ -161,7 +161,7 @@ public class InterpreterFeature implements InternalFeature {
                 return false;
             }
         }
-        if (StubCallingConvention.Utils.hasStubCallingConvention(m)) {
+        if (StubCallingConventionUtil.hasStubCallingConvention(m)) {
             /*
              * enterstub can only deal with the internal Java calling convention of SVM. If ever
              * needed, the enterstub can be adapted.
@@ -308,7 +308,7 @@ public class InterpreterFeature implements InternalFeature {
                         interpreterJNIDowncallMethodSlot, frameAccess, GOTEntryAllocator.GOT_NO_ENTRY));
         ImageSingletons.add(InterpreterDirectivesSupport.class, new InterpreterDirectivesSupportImpl());
 
-        MethodRef methodNotCompiledFtnPtr = InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD));
+        MethodRef methodNotCompiledFtnPtr = InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.Methods.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD));
         ImageSingletons.add(InterpreterKnownCompiledEntryPoints.class,
                         InterpreterKnownCompiledEntryPoints.create(methodNotCompiledFtnPtr,
                                         (m, s) -> {

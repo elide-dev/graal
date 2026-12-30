@@ -25,19 +25,18 @@
 package com.oracle.svm.hosted.reflect;
 
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.svm.configure.ClassNameSupport;
 import com.oracle.svm.configure.UnresolvedAccessCondition;
 import com.oracle.svm.configure.config.conditional.AccessConditionResolver;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
-import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.TypeResult;
+import com.oracle.svm.util.dynamicaccess.JVMCIAccessCondition;
 
 public class NativeImageConditionResolver implements AccessConditionResolver<AccessCondition> {
     private final ImageClassLoader classLoader;
-    @SuppressWarnings({"FieldCanBeLocal", "unused"}) private final ClassInitializationSupport classInitializationSupport;
+    private final ClassInitializationSupport classInitializationSupport;
 
     public NativeImageConditionResolver(ImageClassLoader classLoader, ClassInitializationSupport classInitializationSupport) {
         this.classLoader = classLoader;
@@ -47,15 +46,14 @@ public class NativeImageConditionResolver implements AccessConditionResolver<Acc
     @Override
     public TypeResult<AccessCondition> resolveCondition(UnresolvedAccessCondition unresolvedCondition) {
         String reflectionName = ClassNameSupport.typeNameToReflectionName(unresolvedCondition.getTypeName());
-        TypeResult<Class<?>> clazz = classLoader.findClass(reflectionName);
-        return clazz.map(type -> {
+        return classLoader.guestTypes.findType(reflectionName).map(type -> {
             /*
              * We don't want to track always reached types: we convert them into build-time
              * reachability checks.
              */
-            var runtimeChecked = !classInitializationSupport.isAlwaysReached(GuestAccess.get().lookupType(type)) && unresolvedCondition.isRuntimeChecked();
+            var runtimeChecked = !classInitializationSupport.isAlwaysReached(type) && unresolvedCondition.isRuntimeChecked();
             /* This condition might be typeReachable */
-            return TypeReachabilityCondition.create(type, runtimeChecked);
+            return JVMCIAccessCondition.create(type, runtimeChecked);
         });
     }
 

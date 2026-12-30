@@ -39,6 +39,7 @@ import java.security.CodeSigner;
 import java.security.CodeSource;
 import java.security.SecureClassLoader;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -267,6 +268,10 @@ final class NativeImageClassLoader extends SecureClassLoader {
             return null;
         }
 
+        return findModuleResource(mref, name);
+    }
+
+    private URL findModuleResource(ModuleReference mref, String name) throws IOException {
         URL url = null;
         Optional<URI> ouri = moduleReaderFor(mref).find(name);
         if (ouri.isPresent()) {
@@ -347,9 +352,22 @@ final class NativeImageClassLoader extends SecureClassLoader {
      */
     @Override
     public Enumeration<URL> getResources(String name) throws IOException {
+        return getResources(name, List.of());
+    }
+
+    /**
+     * Configuration lookup can also consult the isolated application's module path. Only read
+     * resources here. Defining these modules in the builder would also make their classes visible.
+     */
+    Enumeration<URL> getResources(String name, Collection<ModuleReference> guestModules) throws IOException {
         Objects.requireNonNull(name);
 
         List<URL> urls = findResourcesAsList(name);
+        if (!guestModules.isEmpty()) {
+            String pn = Resources.toPackageName(name);
+            ModuleReference owner = guestModules.stream().filter(ref -> ref.descriptor().packages().contains(pn)).findFirst().orElse(null);
+            addModuleResources(urls, name, pn, owner, guestModules);
+        }
         Enumeration<URL> e = parent.getResources(name);
 
         return new Enumeration<>() {
@@ -387,20 +405,24 @@ final class NativeImageClassLoader extends SecureClassLoader {
 
         /* ... and in module-path */
         LoadedModule module = localPackageToModule.get(pn);
-        if (module != null) {
-            URL url = findResource(module.name(), name);
-            if (url != null && (name.endsWith(".class") || url.toString().endsWith("/") || isOpen(module.mref(), pn))) {
+        addModuleResources(urls, name, pn, module == null ? null : module.mref(), localNameToModule.values());
+        return urls;
+    }
+
+    private void addModuleResources(List<URL> urls, String name, String pn, ModuleReference owner, Collection<ModuleReference> modules) throws IOException {
+        if (owner != null) {
+            URL url = findModuleResource(owner, name);
+            if (url != null && (name.endsWith(".class") || url.toString().endsWith("/") || isOpen(owner, pn))) {
                 urls.add(url);
             }
         } else {
-            for (ModuleReference mref : localNameToModule.values()) {
-                URL url = findResource(mref.descriptor().name(), name);
+            for (ModuleReference mref : modules) {
+                URL url = findModuleResource(mref, name);
                 if (url != null) {
                     urls.add(url);
                 }
             }
         }
-        return urls;
     }
 
     /**

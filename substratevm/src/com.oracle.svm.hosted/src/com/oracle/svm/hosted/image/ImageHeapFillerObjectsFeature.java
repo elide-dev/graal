@@ -24,19 +24,20 @@
  */
 package com.oracle.svm.hosted.image;
 
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.heap.FillerArray;
-import com.oracle.svm.core.heap.FillerObject;
+import com.oracle.svm.guest.staging.core.heap.FillerObject;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 class ImageHeapFillerObjectsFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess arg) {
         BeforeAnalysisAccessImpl access = (BeforeAnalysisAccessImpl) arg;
-        access.registerAsAccessed(ReflectionUtil.lookupField(FillerObject.class, "CLASS_OBJECT"));
+        access.registerAsAccessed(JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(FillerObject.class), "CLASS_OBJECT"));
         access.registerAsInHeap(FillerObject.class, "Registered by ImageHeapFillerObjectsFeature.");
         access.registerAsInHeap(FillerArray.class, "Registered by ImageHeapFillerObjectsFeature.");
         access.registerAsInHeap(int[].class, "Registered by ImageHeapFillerObjectsFeature.");

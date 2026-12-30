@@ -26,9 +26,9 @@ package com.oracle.svm.core.imagelayer;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.graal.nodes.ContainsImageSingletonNode;
 import com.oracle.svm.core.graal.nodes.LoadImageSingletonNode;
+import com.oracle.svm.guest.staging.c.CGlobalDataInfo;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.nodes.ConstantNode;

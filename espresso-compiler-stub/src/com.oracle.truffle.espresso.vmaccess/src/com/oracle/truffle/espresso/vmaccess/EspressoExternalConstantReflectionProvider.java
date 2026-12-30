@@ -22,7 +22,9 @@
  */
 package com.oracle.truffle.espresso.vmaccess;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -44,6 +46,8 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 
 final class EspressoExternalConstantReflectionProvider implements ConstantReflectionProviderWithStaticsBase {
     private final EspressoExternalVMAccess access;
+    /* All class mirrors, including arrays and primitive types, are stable within this VM. */
+    private final Map<ResolvedJavaType, EspressoExternalObjectConstant> mirrors = new ConcurrentHashMap<>();
     private final EspressoExternalMethodHandleAccessProvider methodHandleProvider;
 
     EspressoExternalConstantReflectionProvider(EspressoExternalVMAccess access) {
@@ -229,6 +233,9 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
     }
 
     static EspressoResolvedJavaType classAsType(Value value, EspressoExternalVMAccess access) {
+        if (value.isNull()) {
+            return null;
+        }
         if (value.invokeMember("isArray").asBoolean()) {
             Value elemental = value;
             int dimensions = 0;
@@ -242,6 +249,9 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
     }
 
     static EspressoExternalResolvedJavaMethod methodAsJavaResolvedMethod(Value reflectExecutable, EspressoExternalVMAccess access) {
+        if (reflectExecutable.isNull()) {
+            return null;
+        }
         Value declaringClass = reflectExecutable.invokeMember("getDeclaringClass");
         EspressoExternalResolvedInstanceType holder = (EspressoExternalResolvedInstanceType) getNonArrayType(declaringClass, access);
         Value vmMethod = access.invokeJVMCIHelper("getVMMethod", reflectExecutable);
@@ -249,6 +259,9 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
     }
 
     static EspressoExternalResolvedJavaField fieldAsJavaResolvedField(Value reflectField, EspressoExternalVMAccess access) {
+        if (reflectField.isNull()) {
+            return null;
+        }
         Value declaringClass = reflectField.invokeMember("getDeclaringClass");
         EspressoExternalResolvedInstanceType holder = (EspressoExternalResolvedInstanceType) getNonArrayType(declaringClass, access);
         Value vmField = access.invokeJVMCIHelper("getVMField", reflectField);
@@ -292,6 +305,17 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
 
     @Override
     public EspressoExternalObjectConstant asJavaClass(ResolvedJavaType type) {
+        EspressoExternalObjectConstant mirror = mirrors.get(type);
+        if (mirror != null) {
+            return mirror;
+        }
+        /* Array lookup can recursively request the elemental mirror. */
+        EspressoExternalObjectConstant resolved = resolveMirror(type);
+        EspressoExternalObjectConstant previous = mirrors.putIfAbsent(type, resolved);
+        return previous == null ? resolved : previous;
+    }
+
+    private EspressoExternalObjectConstant resolveMirror(ResolvedJavaType type) {
         switch (type) {
             case EspressoExternalResolvedInstanceType espressoType -> {
                 return new EspressoExternalObjectConstant(access, espressoType.getMetaObject().getMember("class"));

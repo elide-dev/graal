@@ -32,6 +32,8 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.genscavenge.GCImpl.ChunkReleaser;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
@@ -81,7 +83,7 @@ final class CopyingOldGeneration extends OldGeneration {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
-    public Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace) {
+    public Object promoteAlignedObject(Object original, AlignedHeader originalChunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         return ObjectPromoter.copyAlignedObject(original, originalSpace, getToSpace());
     }
@@ -89,7 +91,7 @@ final class CopyingOldGeneration extends OldGeneration {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     @Override
-    protected Object promoteUnalignedObject(Object original, UnalignedHeapChunk.UnalignedHeader originalChunk, Space originalSpace) {
+    protected Object promoteUnalignedObject(Object original, UnalignedHeader originalChunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         ObjectPromoter.promoteUnalignedHeapChunk(originalChunk, originalSpace, getToSpace());
         return original;
@@ -97,7 +99,7 @@ final class CopyingOldGeneration extends OldGeneration {
 
     @Override
     @Uninterruptible(reason = CORE_GC_CODE)
-    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeapChunk.AlignedHeader chunk, Space originalSpace) {
+    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeader chunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         ObjectPromoter.promoteAlignedChunkWithPinnedObjectsBeforeSweeping(chunk, originalSpace, getToSpace());
         return true;

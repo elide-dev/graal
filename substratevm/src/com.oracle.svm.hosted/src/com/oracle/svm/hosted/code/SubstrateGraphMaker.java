@@ -27,11 +27,13 @@ package com.oracle.svm.hosted.code;
 import java.util.BitSet;
 
 import com.oracle.svm.hosted.phases.SubstrateGraphBuilderPhase;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.bytecode.BytecodeProvider;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.graph.NodeSourcePosition;
 import jdk.graal.compiler.java.GraphBuilderPhase.Instance;
+import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
 import jdk.graal.compiler.nodes.graphbuilderconf.IntrinsicContext;
@@ -39,6 +41,8 @@ import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.ReplacementsImpl;
 import jdk.graal.compiler.replacements.ReplacementsImpl.GraphMaker;
+import jdk.graal.compiler.replacements.SnippetObjectConstant;
+import jdk.graal.compiler.replacements.Snippets;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class SubstrateGraphMaker extends GraphMaker {
@@ -58,5 +62,15 @@ public class SubstrateGraphMaker extends GraphMaker {
         StructuredGraph graph = super.buildInitialGraph(debug, bytecodeProvider, methodToParse, args, nonNullParameters, trackNodeSourcePosition, replaceePosition);
         graph.getGraphState().configureExplicitExceptionsNoDeopt();
         return graph;
+    }
+
+    @Override
+    protected void finalizeGraph(StructuredGraph graph) {
+        super.finalizeGraph(graph);
+        for (ConstantNode node : graph.getNodes().filter(ConstantNode.class)) {
+            if (node.getValue() instanceof SnippetObjectConstant constant) {
+                VMError.guarantee(constant.asObject(Snippets.class) == null, "Compiler receiver escaped inlining of %s", graph.method());
+            }
+        }
     }
 }

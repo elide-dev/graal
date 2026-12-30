@@ -60,7 +60,7 @@ final class Target_java_util_ResourceBundle {
 
         // get resource bundles for a named module only if loader is the module's class loader
         if (callerModule.isNamed() && loader == getLoader(callerModule)) {
-            if (ResourceBundleMissingRegistrationSupport.shouldReport(baseName, locale, control)) {
+            if (ResourceBundleMissingRegistrationSupport.shouldReport(callerModule, baseName, locale, control)) {
                 MissingResourceRegistrationUtils.reportResourceBundleAccess(callerModule, baseName);
             }
             return MissingRegistrationUtils.runIgnoringMissingRegistrations(new Supplier<ResourceBundle>() {
@@ -79,7 +79,7 @@ final class Target_java_util_ResourceBundle {
                         ? loader.getUnnamedModule()
                         : BootLoader.getUnnamedModule();
 
-        if (ResourceBundleMissingRegistrationSupport.shouldReport(baseName, locale, control)) {
+        if (ResourceBundleMissingRegistrationSupport.shouldReport(unnamedModule, baseName, locale, control)) {
             MissingResourceRegistrationUtils.reportResourceBundleAccess(unnamedModule, baseName);
         }
         return MissingRegistrationUtils.runIgnoringMissingRegistrations(new Supplier<ResourceBundle>() {
@@ -98,11 +98,8 @@ final class Target_java_util_ResourceBundle {
                     Control control) {
         Objects.requireNonNull(module);
         Module callerModule = getCallerModule(caller);
-        /*
-         * TODO GR-67556 - Implement proper module-aware LocalizationSupport bundle registration to
-         * ensure we show MissingResourceRegistrationError in all relevant situations.
-         */
-        if (ResourceBundleMissingRegistrationSupport.shouldReport(baseName, locale, control)) {
+        // The registration is scoped to the requested module, which may differ from the caller.
+        if (ResourceBundleMissingRegistrationSupport.shouldReport(module, baseName, locale, control)) {
             MissingResourceRegistrationUtils.reportResourceBundleAccess(module, baseName);
         }
         return MissingRegistrationUtils.runIgnoringMissingRegistrations(() -> getBundleImpl(callerModule, module, baseName, locale, control));
@@ -126,9 +123,9 @@ final class ResourceBundleMissingRegistrationSupport {
     private ResourceBundleMissingRegistrationSupport() {
     }
 
-    static boolean shouldReport(String baseName, Locale locale, Control control) {
+    static boolean shouldReport(Module module, String baseName, Locale locale, Control control) {
         return !RuntimeClassLoading.isSupported() &&
-                        !LocalizationSupport.isRegisteredBundleLookup(baseName, locale, control);
+                        !LocalizationSupport.isRegisteredBundleLookup(module, baseName, locale, control);
     }
 }
 

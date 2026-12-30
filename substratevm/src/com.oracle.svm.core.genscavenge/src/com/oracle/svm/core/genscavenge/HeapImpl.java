@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -41,15 +41,18 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.MemoryWalker;
 import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunk;
-import com.oracle.svm.core.SubstrateDiagnostics.ErrorContext;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
-import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
+import com.oracle.svm.guest.staging.core.ErrorContext;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.Header;
+import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
+import com.oracle.svm.guest.staging.core.genscavenge.TlabDescriptor;
+import com.oracle.svm.guest.staging.core.genscavenge.graal.GenScavengeRuntimeCalls.AllocationSupport;
 import com.oracle.svm.guest.staging.core.heap.GC;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -83,6 +86,7 @@ import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -90,7 +94,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.guest.staging.util.PreallocatedExceptions;
 import com.oracle.svm.shared.util.SubstrateUtil;
-import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
@@ -100,7 +103,7 @@ import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.graal.compiler.nodes.extended.MembarNode;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
-public final class HeapImpl extends Heap {
+public final class HeapImpl extends Heap implements AllocationSupport {
     /** Synchronization means for notifying {@link #refPendingList} waiters without deadlocks. */
     private static final VMMutex REF_MUTEX = new VMMutex("referencePendingList");
     private static final VMCondition REF_CONDITION = new VMCondition(REF_MUTEX, "referencePendingList");
@@ -130,11 +133,11 @@ public final class HeapImpl extends Heap {
     public HeapImpl() {
         this.gcImpl = new GCImpl();
         this.runtimeCodeInfoGcSupport = new RuntimeCodeInfoGCSupportImpl();
-        this.oldGeneration = SerialGCOptions.useCompactingOldGen() ? new CompactingOldGeneration("OldGeneration")
+        this.oldGeneration = HeapParameters.configuration().useCompactingOldGen() ? new CompactingOldGeneration("OldGeneration")
                         : new CopyingOldGeneration("OldGeneration");
     }
 
-    @Fold
+    @GuestFold
     public static HeapImpl getHeapImpl() {
         Heap heap = Heap.getHeap();
         assert heap instanceof HeapImpl : "VMConfiguration heap is not a HeapImpl.";
@@ -151,7 +154,7 @@ public final class HeapImpl extends Heap {
         return !GCImpl.hasNeverCollectPolicy();
     }
 
-    @Fold
+    @GuestFold
     static HeapChunkProvider getChunkProvider() {
         return getHeapImpl().chunkProvider;
     }
@@ -233,6 +236,18 @@ public final class HeapImpl extends Heap {
     }
 
     @Override
+    @Uninterruptible(reason = "Switch from uninterruptible to interruptible code.", calleeMustBe = false)
+    public Object slowNewInstanceInterruptibly(Word objectHeader) {
+        return ThreadLocalAllocation.slowPathNewInstance(objectHeader);
+    }
+
+    @Override
+    @Uninterruptible(reason = "Switch from uninterruptible to interruptible code.", calleeMustBe = false)
+    public Object slowNewArrayLikeObjectInterruptibly(Word objectHeader, int length, byte[] podReferenceMap) {
+        return ThreadLocalAllocation.slowPathNewArrayLikeObject(objectHeader, length, podReferenceMap);
+    }
+
+    @Override
     public void walkObjects(ObjectVisitor visitor) {
         VMOperation.guaranteeInProgressAtSafepoint("must only be executed at a safepoint");
         walkImageHeapObjects(visitor);
@@ -256,29 +271,29 @@ public final class HeapImpl extends Heap {
         return objectHeaderImpl;
     }
 
-    @Fold
+    @GuestFold
     static ObjectHeaderImpl getObjectHeaderImpl() {
         return getHeapImpl().objectHeaderImpl;
     }
 
-    @Fold
+    @GuestFold
     @Override
     public GC getGC() {
         return getHeapImpl().gcImpl;
     }
 
-    @Fold
+    @GuestFold
     static GCImpl getGCImpl() {
         return getHeapImpl().gcImpl;
     }
 
-    @Fold
+    @GuestFold
     @Override
     public RuntimeCodeInfoGCSupport getRuntimeCodeInfoGCSupport() {
         return runtimeCodeInfoGcSupport;
     }
 
-    @Fold
+    @GuestFold
     public static HeapAccounting getAccounting() {
         return getHeapImpl().accounting;
     }
@@ -525,30 +540,28 @@ public final class HeapImpl extends Heap {
         return NumUtil.safeToInt(result);
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getHeapBaseAlignment() {
         return getImageHeapAlignment();
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getMaxInstanceSize() {
-        return NumUtil.safeToInt(AlignedHeapChunk.getUsableSizeForObjects().rawValue());
+        return HeapParameters.configuration().maxInstanceSize();
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getImageHeapAlignment() {
-        return UnsignedUtils.safeToInt(HeapParameters.getAlignedHeapChunkAlignment());
+        return HeapParameters.configuration().imageHeapAlignment();
     }
 
-    @Fold
+    @GuestFold
     @Override
     public int getImageHeapOffsetInAddressSpace() {
-        int result = getNullRegionSize() + getReservedMetaspaceSize();
-        assert result % getImageHeapAlignment() == 0 : "start of image heap must be aligned";
-        return result;
+        return HeapParameters.configuration().imageHeapOffsetInAddressSpace();
     }
 
     @Override
@@ -799,7 +812,7 @@ public final class HeapImpl extends Heap {
          * values if they are plausible and not obviously racy. We also accept that certain races
          * can cause that the memory in the current aligned TLAB chunk is counted twice.
          */
-        ThreadLocalAllocation.Descriptor tlab = ThreadLocalAllocation.getTlab(thread);
+        TlabDescriptor tlab = ThreadLocalAllocation.getTlab(thread);
         Pointer start = tlab.getAlignedAllocationStart(SubstrateAllocationSnippets.TLAB_START_IDENTITY);
         Pointer top = tlab.getAllocationTop(SubstrateAllocationSnippets.TLAB_TOP_IDENTITY);
 
@@ -833,7 +846,7 @@ public final class HeapImpl extends Heap {
         if (!GraalDirectives.inIntrinsic()) {
             assert !isInImageHeap(obj) : "Image heap objects have identity hash code fields";
         }
-        HeapChunk.Header<?> chunk = HeapChunk.getEnclosingHeapChunk(obj);
+        Header<?> chunk = HeapChunk.getEnclosingHeapChunk(obj);
         return HeapChunk.getIdentityHashSalt(chunk).rawValue();
     }
 
@@ -927,8 +940,8 @@ public final class HeapImpl extends Heap {
     }
 
     @Uninterruptible(reason = "Called during early startup.")
-    private static void writeToEachChunk(HeapChunk.Header<?> firstChunk, HeapChunk.Header<?> lastChunk) {
-        HeapChunk.Header<?> curChunk = firstChunk;
+    private static void writeToEachChunk(Header<?> firstChunk, Header<?> lastChunk) {
+        Header<?> curChunk = firstChunk;
         while (curChunk.isNonNull()) {
             Pointer begin = (Pointer) curChunk;
             Pointer end = HeapChunk.getTopPointer(curChunk).subtract(1);

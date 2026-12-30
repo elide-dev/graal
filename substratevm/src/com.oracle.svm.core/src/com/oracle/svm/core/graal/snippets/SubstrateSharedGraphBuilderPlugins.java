@@ -152,7 +152,7 @@ public final class SubstrateSharedGraphBuilderPlugins {
         });
     }
 
-    public static void registerClassPlugins(InvocationPlugins plugins, Function<String, String> classNameEncoder, Function<Object, Boolean> desiredAssertionStatusProvider) {
+    public static void registerClassPlugins(InvocationPlugins plugins, Function<String, String> classNameEncoder, Function<ResolvedJavaType, Boolean> desiredAssertionStatusProvider) {
         registerClassGetNamePlugin(plugins, classNameEncoder);
         registerClassIsArrayPlugin(plugins);
         registerClassDesiredAssertionStatusPlugin(plugins, desiredAssertionStatusProvider);
@@ -160,23 +160,17 @@ public final class SubstrateSharedGraphBuilderPlugins {
 
     /// Registers `Class` plugins, allowing `desiredAssertionStatusProvider` to decline folding by
     /// returning `null` for a constant class whose status must be resolved at run time.
-    private static void registerClassDesiredAssertionStatusPlugin(InvocationPlugins plugins, Function<Object, Boolean> desiredAssertionStatusProvider) {
+    private static void registerClassDesiredAssertionStatusPlugin(InvocationPlugins plugins, Function<ResolvedJavaType, Boolean> desiredAssertionStatusProvider) {
         Registration registration = new Registration(plugins, Class.class);
         registration.register(new RequiredInvocationPlugin("desiredAssertionStatus", Receiver.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                Object clazzOrHub = asConstantObject(b, Object.class, receiver.get(false));
-                if (clazzOrHub == null) {
+                JavaConstant constant = receiver.get(false).asJavaConstant();
+                ResolvedJavaType type = constant == null ? null : b.getConstantReflection().asJavaType(constant);
+                if (type == null) {
                     return false;
                 }
-                Boolean desiredAssertionStatus;
-                if (desiredAssertionStatusProvider != null) {
-                    desiredAssertionStatus = desiredAssertionStatusProvider.apply(clazzOrHub);
-                } else if (clazzOrHub instanceof Class<?> clazz) {
-                    desiredAssertionStatus = clazz.desiredAssertionStatus();
-                } else {
-                    desiredAssertionStatus = null;
-                }
+                Boolean desiredAssertionStatus = desiredAssertionStatusProvider.apply(type);
                 if (desiredAssertionStatus == null) {
                     return false;
                 }
@@ -224,12 +218,5 @@ public final class SubstrateSharedGraphBuilderPlugins {
                 return true;
             }
         });
-    }
-
-    private static <T> T asConstantObject(GraphBuilderContext b, Class<T> type, ValueNode node) {
-        if (!node.isConstant()) {
-            return null;
-        }
-        return b.getSnippetReflection().asObject(type, node.asJavaConstant());
     }
 }

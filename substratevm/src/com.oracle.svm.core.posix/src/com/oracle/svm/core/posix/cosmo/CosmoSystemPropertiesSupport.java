@@ -26,6 +26,8 @@
 package com.oracle.svm.core.posix.cosmo;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.nativeimage.impl.RuntimeSystemPropertiesSupport;
@@ -52,6 +54,10 @@ public class CosmoSystemPropertiesSupport extends SystemPropertiesSupport {
      * Initialization code is adapted from the JDK native code that initializes the system
      * properties, as found in src/solaris/native/java/lang/java_props_md.c
      */
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    protected CosmoSystemPropertiesSupport() {
+    }
 
     public CosmoSystemPropertiesSupport(boolean compatibilityMode) {
         super(compatibilityMode);

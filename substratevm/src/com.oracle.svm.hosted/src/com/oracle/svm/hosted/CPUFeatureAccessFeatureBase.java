@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.Set;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -39,13 +40,17 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.CPUFeatureAccess;
 import com.oracle.svm.core.CPUFeatureAccessImpl;
-import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.ElementInfo;
 import com.oracle.svm.hosted.c.info.StructFieldInfo;
 import com.oracle.svm.hosted.c.info.StructInfo;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.debug.GraalError;
+import jdk.vm.ci.meta.JavaConstant;
 
 public abstract class CPUFeatureAccessFeatureBase {
     /**
@@ -120,8 +125,34 @@ public abstract class CPUFeatureAccessFeatureBase {
         }
         String errorMessage = "The current machine does not support all of the following CPU features that are required by the image: " + buildtimeCPUFeatures.toString() + "." +
                         System.lineSeparator() + "Please rebuild the executable with an appropriate setting of the -march option.\0";
-        var cpuFeatureAccess = createCPUFeatureAccessSingleton(buildtimeCPUFeatures, cpuFeatureEnumToStructOffset, errorMessage.getBytes(StandardCharsets.UTF_8), requiredFeaturesStruct);
+        byte[] messageBytes = errorMessage.getBytes(StandardCharsets.UTF_8);
+        var cpuFeatureAccess = createCPUFeatureAccessSingleton(buildtimeCPUFeatures, cpuFeatureEnumToStructOffset, messageBytes, requiredFeaturesStruct);
         ImageSingletons.add(CPUFeatureAccess.class, cpuFeatureAccess);
+        if (GuestAccess.get().isFullyIsolated()) {
+            installGuestAccess(cpuFeatureAccess.getClass(), allCPUFeatures, buildtimeCPUFeatures, cpuFeatureEnumToStructOffset, messageBytes, requiredFeaturesStruct);
+        }
+    }
+
+    /** Keep the architecture-specific masks and offsets in sync with the guest enum ordinals. */
+    private static void installGuestAccess(Class<?> implementation, Enum<?>[] allFeatures, EnumSet<?> required, int[] offsets, byte[] message, byte[] mask) {
+        GuestAccess guest = GuestAccess.get();
+        var featureType = guest.lookupType(allFeatures.getClass()).getComponentType();
+        var mirror = guest.getProviders().getConstantReflection().asJavaClass(featureType);
+        JavaConstant features = guest.invokeStatic(guest.lookupMethod(guest.lookupType(EnumSet.class), "noneOf", Class.class), mirror);
+        var ordinal = guest.lookupMethod(guest.lookupType(Enum.class), "ordinal");
+        var add = guest.lookupMethod(guest.lookupType(Set.class), "add", Object.class);
+        featureType.initialize();
+        for (Enum<?> feature : allFeatures) {
+            JavaConstant value = JVMCIReflectionUtil.readStaticField(featureType, feature.name());
+            VMError.guarantee(guest.invoke(ordinal, value).asInt() == feature.ordinal(), "Guest CPU feature ordinal differs for %s", feature);
+            if (required.contains(feature)) {
+                guest.invoke(add, features, value);
+            }
+        }
+        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), guest.lookupType(implementation), EnumSet.class, int[].class, byte[].class, byte[].class);
+        var snippetReflection = guest.getSnippetReflection();
+        JavaConstant instance = guest.invoke(constructor, null, features, snippetReflection.forObject(offsets), snippetReflection.forObject(message), snippetReflection.forObject(mask));
+        GuestImageSingletonSupport.add(CPUFeatureAccess.class, instance);
     }
 
     protected abstract CPUFeatureAccessImpl createCPUFeatureAccessSingleton(EnumSet<?> buildtimeCPUFeatures, int[] offsets, byte[] errorMessageBytes, byte[] buildtimeFeatureMaskBytes);

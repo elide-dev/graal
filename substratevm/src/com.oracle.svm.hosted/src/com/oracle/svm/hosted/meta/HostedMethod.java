@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.hosted.meta;
 
-import com.oracle.svm.guest.staging.core.code.CodeInfo;
-import com.oracle.svm.hosted.DeoptStubGuestValue;
 import static com.oracle.svm.shared.util.VMError.intentionallyUnimplemented;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereAtRuntime;
 
@@ -37,35 +35,37 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
-import com.oracle.svm.core.BuilderUtil;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
-import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccessExtensionProvider;
-import com.oracle.svm.shared.AlwaysInline;
-import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.core.BuilderUtil;
 import com.oracle.svm.core.SkipStackOverflowCheck;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.code.ImageCodeInfoProvider;
-import com.oracle.svm.jvmci.shared.meta.DeoptStub;
-import com.oracle.svm.jvmci.shared.code.CustomCallingConventionMethod;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
-import com.oracle.svm.core.graal.code.StubCallingConvention;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.core.graal.code.StubCallingConventionUtil;
 import com.oracle.svm.core.graal.phases.SubstrateSafepointInsertionPhase;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.hosted.DeoptStubGuestValue;
 import com.oracle.svm.hosted.SubstrateBytecodeHandlerStub;
 import com.oracle.svm.hosted.code.CompilationInfo;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
-import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.jvmci.shared.code.CustomCallingConventionMethod;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.jvmci.shared.meta.DeoptStub;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalMethodProvider;
@@ -197,7 +197,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
             @Override
             public String generateUniqueName(String name) {
                 boolean isConstructor = wrapped.isConstructor();
-                return BuilderUtil.uniqueShortName(holder.getJavaClass().getClassLoader(), holder, name, signature, isConstructor);
+                return BuilderUtil.uniqueShortName(holder.getNamingLoader(), holder, name, signature, isConstructor);
             }
         };
 
@@ -465,7 +465,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
 
     @Override
     public boolean hasCalleeSavedRegisters() {
-        return StubCallingConvention.Utils.hasStubCallingConvention(this);
+        return StubCallingConventionUtil.hasStubCallingConvention(this);
     }
 
     @Override

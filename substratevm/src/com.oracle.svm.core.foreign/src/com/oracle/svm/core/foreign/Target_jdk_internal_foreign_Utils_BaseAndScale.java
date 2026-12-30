@@ -24,48 +24,42 @@
  */
 package com.oracle.svm.core.foreign;
 
-import com.oracle.svm.shared.config.ObjectLayout;
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
+import java.util.List;
+import java.util.Locale;
 
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.foreign.Utils;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 @TargetClass(className = "jdk.internal.foreign.Utils", innerClass = "BaseAndScale", onlyWith = ForeignAPIPredicates.Enabled.class)
 final class Target_jdk_internal_foreign_Utils_BaseAndScale {
     @Alias //
-    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = BaseFieldRecomputer.class) //
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.foreign.BaseFieldRecomputer") //
     long base;
 }
 
-final class BaseFieldRecomputer implements FieldValueTransformer {
+/** The guest JDK caches one BaseAndScale per primitive array kind. */
+final class BaseFieldRecomputer implements JVMCIFieldValueTransformer {
+    private static final List<JavaKind> KINDS = List.of(JavaKind.Byte, JavaKind.Char, JavaKind.Short, JavaKind.Int, JavaKind.Long, JavaKind.Float, JavaKind.Double);
 
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        JavaKind kind;
-        if (receiver == Utils.BaseAndScale.BYTE) {
-            kind = JavaKind.Byte;
-        } else if (receiver == Utils.BaseAndScale.CHAR) {
-            kind = JavaKind.Char;
-        } else if (receiver == Utils.BaseAndScale.SHORT) {
-            kind = JavaKind.Short;
-        } else if (receiver == Utils.BaseAndScale.INT) {
-            kind = JavaKind.Int;
-        } else if (receiver == Utils.BaseAndScale.LONG) {
-            kind = JavaKind.Long;
-        } else if (receiver == Utils.BaseAndScale.FLOAT) {
-            kind = JavaKind.Float;
-        } else if (receiver == Utils.BaseAndScale.DOUBLE) {
-            kind = JavaKind.Double;
-        } else {
-            throw VMError.shouldNotReachHere("Unexpected BaseAndScale instance: " + receiver);
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        var holder = GuestAccess.get().lookupType(Utils.BaseAndScale.class);
+        for (JavaKind kind : KINDS) {
+            if (receiver.equals(JVMCIReflectionUtil.readStaticField(holder, kind.name().toUpperCase(Locale.ROOT)))) {
+                return JavaConstant.forLong(ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), kind));
+            }
         }
-        int offset = ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), kind);
-        return (long) offset;
+        throw VMError.shouldNotReachHere("Unexpected BaseAndScale instance: " + receiver);
     }
 }
