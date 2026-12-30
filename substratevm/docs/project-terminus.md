@@ -210,6 +210,26 @@ For heap dumps with the isolated guest, specify `--enable-monitoring=heapdump` w
 To test a change to shared code, also build the same application with the default configuration.
 See the [migration guide](terminus-migration.md) for guidance on separating guest state from builder state.
 
+### Use the Isolated Builder in Elide 25.7
+
+The Linux AMD64 Elide Community Edition archive includes the Espresso provider in _lib/svm/builder/espresso_.
+The `native-image` launcher adds these modules to the builder module path when you select Espresso.
+The application does not need them on its module path.
+Keep the separate _lib/svm/builder/guest/svm-snippets.jar_ file in place.
+
+For a Cosmopolitan executable, add `--libc=cosmo` to the isolated build command and use the Elide toolchain with its Cosmopolitan add-on.
+The default address space reservation is 1 GiB.
+You can override it at build time with a nonzero value such as `-R:ReservedAddressSpaceSize=536870912`.
+
+To check a local archive, set `ELIDE_TOOLCHAIN_HOME` and run the following command from the repository root.
+
+```shell
+ci/elide/check-terminus.sh /path/to/graalvm-ce-linux-amd64.tar.gz
+```
+
+The test verifies that Espresso initialized the application before running the glibc and Cosmopolitan executables.
+It also checks the default and overridden address space reservations.
+
 ### Record a Heap-Blob Profile on Elide
 
 Elide can record which [compressed heap blobs](../../docs/reference-manual/native-image/BuildOutput.md#glossary-compressed-heap-blobs) the executable reads.

@@ -138,6 +138,30 @@ suite = {
             "maven": False,
         },
 
+        # Only the isolated builder needs these modules. Keep them off both the application
+        # path and the default builder path, including in JDKs without a linked Polyglot API.
+        "ESPRESSO_VMACCESS_SUPPORT": {
+            "native": True,
+            "platformDependent": True,
+            "description": "Espresso modules for the isolated Native Image builder",
+            "layout": {
+                "builder/espresso/": [
+                    "dependency:espresso:ESPRESSO",
+                    "dependency:espresso:ESPRESSO_JVMCI",
+                    "dependency:espresso:ESPRESSO_LIBS_RESOURCES",
+                    "dependency:ESPRESSO_GRAAL",
+                    "dependency:ESPRESSO_VMACCESS",
+                    "dependency:espresso-shared:ESPRESSO_SHARED",
+                    "dependency:sdk:POLYGLOT",
+                    "dependency:truffle:TRUFFLE_API",
+                    "dependency:truffle:TRUFFLE_RUNTIME",
+                    "dependency:truffle:TRUFFLE_NFI",
+                    "dependency:truffle:TRUFFLE_NFI_LIBFFI",
+                ],
+            },
+            "maven": False,
+        },
+
         "ESPRESSO_GRAAL": {
             "subDir": "src",
             "moduleInfo": {
