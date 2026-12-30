@@ -29,7 +29,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
-import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
+import com.oracle.svm.hosted.option.RuntimeOptionFeature;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 
 @AutomaticallyRegisteredFeature
@@ -44,9 +44,7 @@ public class CosmoFixedOptionsFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         UserError.guarantee(SubstrateOptions.getPageSize() == 4096, "Cosmopolitan libc requires a 4096-byte page size on AMD64.");
         UserError.guarantee(SubstrateOptions.hasFramePointerSlot(), "Cosmopolitan libc requires frame pointers.");
-        if (!SubstrateGCOptions.ReservedAddressSpaceSize.hasBeenSet()) {
-            SubstrateGCOptions.ReservedAddressSpaceSize.update(1L << 30, Origin.BuildTime);
-        }
+        RuntimeOptionFeature.setRuntimeDefault(SubstrateGCOptions.ReservedAddressSpaceSize, 1L << 30);
         UserError.guarantee(SubstrateGCOptions.ReservedAddressSpaceSize.getValue() != 0, "Cosmopolitan libc requires a nonzero ReservedAddressSpaceSize.");
     }
 }
