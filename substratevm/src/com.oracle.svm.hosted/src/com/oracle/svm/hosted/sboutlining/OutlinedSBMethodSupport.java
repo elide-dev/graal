@@ -41,7 +41,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.ConstantPool;
 import jdk.vm.ci.meta.MetaAccessProvider;
@@ -241,13 +240,6 @@ public class OutlinedSBMethodSupport {
         StringBuffer,
         StringBuilder,
         Indy
-    }
-
-    /** Resolve the original guest helper before applying substitutions in the analysis universe. */
-    public static AnalysisMethod lookupTarget(AnalysisMetaAccess metaAccess, Class<?> holder, String name, Class<?>... parameterTypes) {
-        MetaAccessProvider guest = metaAccess.getWrapped();
-        ResolvedJavaMethod method = JVMCIReflectionUtil.getUniqueDeclaredMethod(guest, guest.lookupJavaType(holder), name, parameterTypes);
-        return metaAccess.getUniverse().lookup(method);
     }
 
     public ResolvedJavaMethod lookup(AnalysisMetaAccess metaAccess, MethodType methodType) {
