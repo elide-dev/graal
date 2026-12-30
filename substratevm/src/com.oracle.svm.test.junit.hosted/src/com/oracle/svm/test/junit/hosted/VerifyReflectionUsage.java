@@ -241,7 +241,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.hosted.option.HostedOptionParser"),
                     clazz("com.oracle.svm.hosted.phases.AnalysisGraphBuilderPhase$AnalysisBytecodeParser"),
                     clazz("com.oracle.svm.hosted.phases.CInterfaceInvocationPlugin"),
-                    clazz("com.oracle.svm.hosted.phases.HostedGraphKit"),
                     clazz("com.oracle.svm.hosted.phases.InlineBeforeAnalysisPolicyUtils$AccumulativeInlineScope"),
                     clazz("com.oracle.svm.hosted.phases.SharedGraphBuilderPhase$SharedBytecodeParser$BootstrapMethodHandler"),
                     clazz("com.oracle.svm.hosted.reflect.proxy.ProxyRenamingSubstitutionProcessor"),
