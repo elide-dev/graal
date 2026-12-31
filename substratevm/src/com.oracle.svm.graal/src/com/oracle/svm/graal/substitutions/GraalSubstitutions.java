@@ -27,14 +27,15 @@ package com.oracle.svm.graal.substitutions;
 import static com.oracle.svm.core.annotate.RecomputeFieldValue.Kind.Custom;
 import static com.oracle.svm.core.annotate.RecomputeFieldValue.Kind.FromAlias;
 import static com.oracle.svm.core.annotate.RecomputeFieldValue.Kind.Reset;
-import static com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature.AnyRuntimeCompilationEnabled;
 import static com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature.OnlyTruffleRuntimeCompilationEnabled;
 
 import java.io.IOException;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
@@ -58,10 +59,11 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.graal.GraalCompilerSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
-import com.oracle.svm.graal.hosted.GraalCompilerFeature;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.shared.option.HostedOptionValues;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
@@ -96,7 +98,7 @@ import jdk.graal.compiler.replacements.nodes.UnaryMathIntrinsicGenerationNode;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
-@TargetClass(value = InvocationPlugins.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = InvocationPlugins.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 final class Target_jdk_graal_compiler_nodes_graphbuilderconf_InvocationPlugins {
 
     @Alias//
@@ -146,7 +148,7 @@ final class Target_jdk_graal_compiler_phases_common_inlining_info_elem_Inlineabl
     }
 }
 
-@TargetClass(value = ComputeInliningRelevance.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = ComputeInliningRelevance.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 @SuppressWarnings({"static-method", "unused"})
 final class Target_jdk_graal_compiler_phases_common_inlining_walker_ComputeInliningRelevance {
 
@@ -164,28 +166,18 @@ final class Target_jdk_graal_compiler_phases_common_inlining_walker_ComputeInlin
     }
 }
 
-@TargetClass(value = DebugContext.class, innerClass = "Invariants", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = DebugContext.class, innerClass = "Invariants", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_debug_DebugContext_Invariants {
 }
 
-@TargetClass(value = DebugContext.class, innerClass = "Immutable", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = DebugContext.class, innerClass = "Immutable", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_debug_DebugContext_Immutable {
     static class ClearImmutableCache implements FieldValueTransformer {
         @Override
         public Object transform(Object receiver, Object originalValue) {
-            for (Class<?> c : DebugContext.class.getDeclaredClasses()) {
-                // Checkstyle: allow Class.getSimpleName
-                if (c.getSimpleName().equals("Immutable")) {
-                    // Checkstyle: disallow Class.getSimpleName
-                    Object[] cache = ReflectionUtil.readStaticField(c, "CACHE");
-                    Object[] clearedCache = cache.clone();
-                    for (int i = 0; i < clearedCache.length; i++) {
-                        clearedCache[i] = null;
-                    }
-                    return clearedCache;
-                }
-            }
-            throw VMError.shouldNotReachHere(String.format("Cannot find %s.Immutable", DebugContext.class.getName()));
+            Object[] clearedCache = ((Object[]) originalValue).clone();
+            Arrays.fill(clearedCache, null);
+            return clearedCache;
         }
     }
 
@@ -198,7 +190,7 @@ final class Target_jdk_graal_compiler_debug_DebugContext_Immutable {
     private static Target_jdk_graal_compiler_debug_DebugContext_Immutable[] CACHE;
 }
 
-@TargetClass(value = DebugDumpHandlersFactory.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = DebugDumpHandlersFactory.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_debug_DebugDumpHandlersFactory {
     static class CachedFactories implements FieldValueTransformer {
         @Override
@@ -216,7 +208,7 @@ final class Target_jdk_graal_compiler_debug_DebugDumpHandlersFactory {
     private static Iterable<DebugDumpHandlersFactory> LOADER;
 }
 
-@TargetClass(value = TimeSource.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = TimeSource.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_debug_TimeSource {
     // Checkstyle: stop
     @Alias//
@@ -225,7 +217,7 @@ final class Target_jdk_graal_compiler_debug_TimeSource {
     // Checkstyle: resume
 }
 
-@TargetClass(value = TTY.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = TTY.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 final class Target_jdk_graal_compiler_debug_TTY {
 
     @Alias//
@@ -233,7 +225,7 @@ final class Target_jdk_graal_compiler_debug_TTY {
     private static PrintStream out = Log.logStream();
 }
 
-@TargetClass(className = "jdk.graal.compiler.serviceprovider.IsolateUtil", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(className = "jdk.graal.compiler.serviceprovider.IsolateUtil", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_serviceprovider_IsolateUtil {
 
     @Substitute
@@ -247,7 +239,7 @@ final class Target_jdk_graal_compiler_serviceprovider_IsolateUtil {
     }
 }
 
-@TargetClass(className = "jdk.graal.compiler.serviceprovider.GraalServices", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(className = "jdk.graal.compiler.serviceprovider.GraalServices", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_serviceprovider_GraalServices {
 
     /**
@@ -267,7 +259,7 @@ final class Target_jdk_graal_compiler_serviceprovider_GraalServices {
  * These field and methods make HotSpot types reachable when
  * {@code jdk.graal.compiler.management.JMXServiceProvider} is registered for reflection.
  */
-@TargetClass(className = "jdk.graal.compiler.management.JMXServiceProvider", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(className = "jdk.graal.compiler.management.JMXServiceProvider", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_management_JMXServiceProvider {
     @Delete private Target_com_sun_management_HotSpotDiagnosticMXBean hotspotMXBean;
 
@@ -278,18 +270,18 @@ final class Target_jdk_graal_compiler_management_JMXServiceProvider {
     private native void initHotSpotMXBean();
 }
 
-@TargetClass(className = "com.sun.management.HotSpotDiagnosticMXBean", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(className = "com.sun.management.HotSpotDiagnosticMXBean", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_com_sun_management_HotSpotDiagnosticMXBean {
 }
 
-@TargetClass(className = "jdk.graal.compiler.serviceprovider.GlobalAtomicLong", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(className = "jdk.graal.compiler.serviceprovider.GlobalAtomicLong", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_serviceprovider_GlobalAtomicLong {
     @Alias//
     @RecomputeFieldValue(kind = Reset)//
     private volatile long address;
 }
 
-@TargetClass(className = "jdk.graal.compiler.debug.IgvDumpChannel", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(className = "jdk.graal.compiler.debug.IgvDumpChannel", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_debug_IgvDumpChannel {
     @Alias//
     @RecomputeFieldValue(kind = Reset)//
@@ -300,7 +292,7 @@ final class Target_jdk_graal_compiler_debug_IgvDumpChannel {
  * The following substitutions replace methods where reflection is used in the Graal code.
  */
 
-@TargetClass(value = KeyRegistry.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = KeyRegistry.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_debug_KeyRegistry {
 
     @Alias//
@@ -312,7 +304,7 @@ final class Target_jdk_graal_compiler_debug_KeyRegistry {
     private static List<MetricKey> keys = new ArrayList<>();
 }
 
-@TargetClass(value = MatchRuleRegistry.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = MatchRuleRegistry.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_core_match_MatchRuleRegistry {
 
     @Substitute
@@ -331,7 +323,7 @@ final class Target_jdk_graal_compiler_core_match_MatchRuleRegistry {
  * compiled. Therefore, MathIntrinsicNodes that generate foreign calls to the AOT-compiled code will
  * be used instead, but the static analysis cannot detect that, so we manually delete the class.
  */
-@TargetClass(value = BinaryMathIntrinsicGenerationNode.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = BinaryMathIntrinsicGenerationNode.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 @SuppressWarnings({"unused", "static-method"})
 final class Target_jdk_graal_compiler_replacements_nodes_BinaryMathIntrinsicGenerationNode {
     @Substitute
@@ -340,7 +332,7 @@ final class Target_jdk_graal_compiler_replacements_nodes_BinaryMathIntrinsicGene
     }
 }
 
-@TargetClass(value = UnaryMathIntrinsicGenerationNode.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = UnaryMathIntrinsicGenerationNode.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 @SuppressWarnings({"unused", "static-method"})
 final class Target_jdk_graal_compiler_replacements_nodes_UnaryMathIntrinsicGenerationNode {
     @Substitute
@@ -350,18 +342,18 @@ final class Target_jdk_graal_compiler_replacements_nodes_UnaryMathIntrinsicGener
 }
 
 @Delete
-@TargetClass(value = AMD64MathIntrinsicBinaryOp.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = AMD64MathIntrinsicBinaryOp.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 @SuppressWarnings({"unused"})
 final class Target_jdk_graal_compiler_replacements_nodes_AMD64MathIntrinsicBinaryOp {
 }
 
 @Delete
-@TargetClass(value = AMD64MathIntrinsicUnaryOp.class, onlyWith = AnyRuntimeCompilationEnabled.class)
+@TargetClass(value = AMD64MathIntrinsicUnaryOp.class, onlyWith = GraalSubstitutions.RuntimeCompilationEnabled.class)
 @SuppressWarnings({"unused"})
 final class Target_jdk_graal_compiler_replacements_nodes_AMD64MathIntrinsicUnaryOp {
 }
 
-@TargetClass(value = BasePhase.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = BasePhase.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_phases_BasePhase {
 
     @Substitute
@@ -374,7 +366,7 @@ final class Target_jdk_graal_compiler_phases_BasePhase {
     }
 }
 
-@TargetClass(value = LIRPhase.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = LIRPhase.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_lir_phases_LIRPhase {
 
     @Substitute
@@ -387,7 +379,7 @@ final class Target_jdk_graal_compiler_lir_phases_LIRPhase {
     }
 }
 
-@TargetClass(value = NamedLocationIdentity.class, innerClass = "DB", onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = NamedLocationIdentity.class, innerClass = "DB", onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_graal_compiler_nodes_NamedLocationIdentity_DB {
     @Alias//
     @RecomputeFieldValue(kind = FromAlias, declClass = EconomicMap.class)//
@@ -400,7 +392,7 @@ final class Target_jdk_graal_compiler_nodes_NamedLocationIdentity_DB {
  * created just once during the image build and accessed via {@link ImageSingletons} from many
  * locations.
  */
-@TargetClass(value = TargetDescription.class, onlyWith = GraalCompilerFeature.IsEnabled.class)
+@TargetClass(value = TargetDescription.class, onlyWith = GraalSubstitutions.IsEnabled.class)
 final class Target_jdk_vm_ci_code_TargetDescription {
     @Alias//
     @InjectAccessors(value = InlineObjectsAccessor.class) //
@@ -435,7 +427,26 @@ final class Target_jdk_graal_compiler_graphio_GraphProtocol {
     private static Set<Class<?>> badToString;
 }
 
-/** Dummy class to have a class with the file's name. Do not remove. */
+/** Build-time selection of compiler substitutions, independent of the VM hosting the features. */
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public final class GraalSubstitutions {
-    // Dummy
+    private final boolean runtimeCompilation;
+
+    public GraalSubstitutions(boolean runtimeCompilation) {
+        this.runtimeCompilation = runtimeCompilation;
+    }
+
+    public static final class IsEnabled implements BooleanSupplier {
+        @Override
+        public boolean getAsBoolean() {
+            return ImageSingletons.contains(GraalSubstitutions.class);
+        }
+    }
+
+    public static final class RuntimeCompilationEnabled implements BooleanSupplier {
+        @Override
+        public boolean getAsBoolean() {
+            return ImageSingletons.contains(GraalSubstitutions.class) && ImageSingletons.lookup(GraalSubstitutions.class).runtimeCompilation;
+        }
+    }
 }
