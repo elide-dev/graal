@@ -22,6 +22,8 @@ def javac_options():
         "-H:Preserve=package=java.lang", "-H:Preserve=package=java.util", "-H:Preserve=package=java.io",
         "-H:-PreserveIncludesJNI", "-H:Preserve=module=java.compiler", "-H:Preserve=module=jdk.compiler",
         "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version",
+        # Dynamically loaded processors use invokedynamic for string concatenation and NIO for paths.
+        "-H:Preserve=package=java.lang.invoke", "-H:Preserve=package=java.nio.file",
         "-H:-UnlockExperimentalVMOptions", "--initialize-at-run-time=jdk.internal.shellsupport.doc.JavadocHelper",
         "--add-modules=java.logging,java.management,java.xml,jdk.zipfs", "-o", "njavac", "com.sun.tools.javac.Main",
     ]
