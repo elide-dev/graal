@@ -248,6 +248,21 @@ public final class OptimizedRuntimeOptions {
     @Option(help = "Additional backedges before compiling an AST loop if its enclosing function is compiling or has compiled code. (default: 0)", usageSyntax = "[0, inf)", category = OptionCategory.EXPERT) //
     public static final OptionKey<Integer> OSRRootCompilationDelay = new OptionKey<>(0);
 
+    @Option(help = "Start eligible AST loops in the first tier for on-stack replacement on multi-tier engines (default: false).", usageSyntax = "true|false", category = OptionCategory.INTERNAL) //
+    public static final OptionKey<Boolean> OSRFirstTier = new OptionKey<>(false);
+
+    @Option(help = "Minimum AST node count of an OSR target to use OSRFirstTier. Zero disables the filter (default: 128).", usageSyntax = "[0, inf)", category = OptionCategory.INTERNAL) //
+    public static final OptionKey<Integer> OSRFirstTierMinNodes = new OptionKey<>(128);
+
+    @Option(help = "Minimum number of distinct AST node classes in an OSR target to use OSRFirstTier. Zero disables the filter (default: 40).", usageSyntax = "[0, inf)", category = OptionCategory.INTERNAL) //
+    public static final OptionKey<Integer> OSRFirstTierMinNodeClasses = new OptionKey<>(40);
+
+    @Option(help = "Require a direct call to a target with at least this many AST nodes to use OSRFirstTier. Zero disables the filter (default: 8).", usageSyntax = "[0, inf)", category = OptionCategory.INTERNAL) //
+    public static final OptionKey<Integer> OSRFirstTierMinCalleeNodes = new OptionKey<>(8);
+
+    @Option(help = "First-tier backedges before promoting a running AST OSR loop. Zero disables in-loop promotion (default: 262144).", usageSyntax = "[0, inf)", category = OptionCategory.INTERNAL) //
+    public static final OptionKey<Integer> OSRFirstTierPromotionThreshold = new OptionKey<>(1 << 18);
+
     @Option(help = "Number of compilation re-attempts before bailing out of OSR compilation for a given method (default 30). This number is an approximation of the acceptable number of deopts.", //
                     usageSyntax = "[0, inf)", category = OptionCategory.INTERNAL) //
     public static final OptionKey<Integer> OSRMaxCompilationReAttempts = new OptionKey<>(30);

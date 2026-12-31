@@ -77,6 +77,7 @@ import com.oracle.truffle.runtime.AbstractCompilationTask;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedDirectCallNode;
 import com.oracle.truffle.runtime.OptimizedOSRLoopNode;
+import com.oracle.truffle.runtime.OptimizedRuntimeOptions;
 import com.oracle.truffle.runtime.OptimizedTruffleRuntime;
 import com.oracle.truffle.runtime.OptimizedTruffleRuntimeListener;
 
@@ -122,6 +123,145 @@ public class OptimizedOSRLoopNodeTest extends TestWithSynchronousCompiling {
         target.call(2);
         assertCompiled(rootNode.getOSRTarget());
         Assert.assertTrue(rootNode.wasRepeatingCalledCompiled());
+    }
+
+    private Context.Builder firstTierContext(int minNodes, int minClasses, int minCalleeNodes) {
+        return newContextBuilder().option("engine.MultiTier", "true").option("engine.OSRFirstTier", "true") //
+                        .option("engine.OSRFirstTierMinNodes", Integer.toString(minNodes)) //
+                        .option("engine.OSRFirstTierMinNodeClasses", Integer.toString(minClasses)) //
+                        .option("engine.OSRFirstTierMinCalleeNodes", Integer.toString(minCalleeNodes));
+    }
+
+    @Theory
+    public void testInitialOSRTier(OSRLoopFactory factory) {
+        // Small loops still go directly to the last tier with the opt-in defaults.
+        setupContext("engine.MultiTier", "true", "engine.OSRFirstTier", "true");
+        assertInitialOSRTier(factory, true, new TestRepeatingNode());
+
+        setupContext(firstTierContext(0, 0, 0));
+        assertInitialOSRTier(factory, false, new TestRepeatingNode());
+        setupContext(firstTierContext(0, 0, 0).option("engine.OSRFirstTier", "false"));
+        assertInitialOSRTier(factory, true, new TestRepeatingNode());
+        setupContext(firstTierContext(0, 0, 0).option("engine.MultiTier", "false"));
+        assertInitialOSRTier(factory, true, new TestRepeatingNode());
+        setupContext("engine.Mode", "latency", "engine.OSRFirstTier", "true");
+        assertInitialOSRTier(factory, false, new TestRepeatingNode());
+    }
+
+    @Theory
+    public void testOSRFirstTierMinNodeClasses(OSRLoopFactory factory) {
+        // The OSR root, loop, repeating node and its two identical children have four classes.
+        assertOSRClassThreshold(factory, 4, false);
+        assertOSRClassThreshold(factory, 5, true);
+    }
+
+    private void assertOSRClassThreshold(OSRLoopFactory factory, int threshold, boolean lastTier) {
+        setupContext(firstTierContext(0, threshold, 0));
+        TestRepeatingNode body = new TestRepeatingNode() {
+            @Children final TestRepeatingNode[] children = {new TestRepeatingNode(), new TestRepeatingNode()};
+        };
+        assertInitialOSRTier(factory, lastTier, body);
+    }
+
+    @Theory
+    public void testOSRFirstTierFilters(OSRLoopFactory factory) {
+        // The OSR target contains its root, loop, repeating node and direct call. The callee has one node.
+        assertOSRFilters(factory, 4, 1, 4, false);
+        assertOSRFilters(factory, 4, 1, 5, true);
+        assertOSRFilters(factory, 5, 1, 0, true);
+        assertOSRFilters(factory, 4, 2, 0, true);
+        assertOSRFilters(factory, 0, 1, 0, false);
+        assertOSRFilters(factory, 5, 0, 0, true);
+        setupContext(firstTierContext(0, 0, 1));
+        assertInitialOSRTier(factory, true, new TestRepeatingNode());
+    }
+
+    private void assertOSRFilters(OSRLoopFactory factory, int nodes, int calleeNodes, int classes, boolean lastTier) {
+        setupContext(firstTierContext(nodes, classes, calleeNodes));
+        TestRepeatingNode body = new TestRepeatingNode() {
+            @Child DirectCallNode call = runtime.createDirectCallNode(RootNode.createConstantNode(true).getCallTarget());
+
+            @Override
+            public boolean executeRepeating(VirtualFrame frame) {
+                return (boolean) call.call() && super.executeRepeating(frame);
+            }
+        };
+        assertInitialOSRTier(factory, lastTier, body);
+    }
+
+    private void assertInitialOSRTier(OSRLoopFactory factory, boolean lastTier, TestRepeatingNode body) {
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, body);
+        root.getCallTarget().call(osrThreshold + 32);
+        OptimizedCallTarget osr = root.getOSRTarget();
+        assertCompiled(osr);
+        Assert.assertEquals(lastTier, osr.isValidLastTier());
+        assertTrue(root.wasRepeatingCalledCompiled());
+    }
+
+    @Theory
+    public void testOSRPromotionInOneInvocation(OSRLoopFactory factory) {
+        checkOSRPromotion(factory, false);
+        checkOSRPromotion(factory, true);
+    }
+
+    private void checkOSRPromotion(OSRLoopFactory factory, boolean background) {
+        // Let the small test loop qualify and exercise the default promotion threshold.
+        setupContext(firstTierContext(0, 0, 0).option("engine.BackgroundCompilation", Boolean.toString(background)));
+        int threshold = OptimizedRuntimeOptions.OSRFirstTierPromotionThreshold.getDefaultValue();
+        var repeating = new TestRepeatingNode() {
+            int calls;
+            int firstTier;
+            int lastTier;
+
+            @Override
+            public boolean executeRepeating(VirtualFrame frame) {
+                calls++;
+                if (CompilerDirectives.inCompiledCode()) {
+                    if (CompilerDirectives.hasNextTier()) {
+                        firstTier++;
+                        if (background && firstTier == threshold + 1) {
+                            awaitPromotion();
+                        }
+                    } else {
+                        lastTier++;
+                    }
+                }
+                return super.executeRepeating(frame);
+            }
+
+            @TruffleBoundary
+            private void awaitPromotion() {
+                waitForCompiled(((TestRootNode) getRootNode()).getOSRTarget());
+            }
+        };
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, repeating);
+        root.getCallTarget();
+        root.forceOSR();
+        waitForCompiled(root.getOSRTarget());
+        int trips = threshold + 100000;
+        root.getCallTarget().call(trips);
+        Assert.assertEquals(trips + 1, repeating.calls);
+        assertTrue(repeating.firstTier >= threshold);
+        assertTrue(repeating.firstTier <= threshold + 65536);
+        assertTrue(repeating.lastTier > 0);
+        assertTrue(root.getOSRTarget().isValidLastTier());
+
+        // Exercise the promoted target again, then invalidate it during a later invocation.
+        executeNoCallTarget(root, 20);
+        assertTrue(root.getOSRTarget().isValidLastTier());
+        repeating.invalidationCounter = 5;
+        executeNoCallTarget(root, 10);
+        assertNotCompiled(root.getOSRTarget());
+        Assert.assertEquals(trips + 1 + 21 + 11, repeating.calls);
+    }
+
+    @Theory
+    public void testOSRPromotionDisabled(OSRLoopFactory factory) {
+        setupContext(firstTierContext(0, 0, 0).option("engine.OSRFirstTierPromotionThreshold", "0"));
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, new TestRepeatingNode());
+        root.getCallTarget().call(osrThreshold + OptimizedRuntimeOptions.OSRFirstTierPromotionThreshold.getDefaultValue() + 1);
+        assertTrue(root.wasRepeatingCalledCompiled());
+        Assert.assertFalse(root.getOSRTarget().isValidLastTier());
     }
 
     @Theory

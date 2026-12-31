@@ -25,6 +25,19 @@ When the loop exits in the OSR execution, it returns to the interpreted executio
 
 See the `LoopNode` [javadoc](https://www.graalvm.org/truffle/javadoc/com/oracle/truffle/api/nodes/LoopNode.html) for more details.
 
+### First-Tier Compilation for AST Loops
+
+By default, a multi-tier engine requests the last compilation tier directly for an AST loop.
+For short-lived workloads, you can set the experimental engine option `engine.OSRFirstTier=true` to reduce compilation work for some loops.
+The runtime chooses the first tier only when the OSR target contains at least 128 nodes, at least 40 distinct node classes, and a direct call to a target with at least 8 nodes.
+The runtime checks these conditions when it submits the loop for compilation.
+
+After 262,144 first-tier backedges in the same invocation, the loop requests last-tier compilation.
+With background compilation enabled, the loop continues in the first tier while it waits for the compiled code.
+A loop that compiles in both tiers can use more CPU time than a loop that starts in the last tier.
+Measure both short and sustained runs before enabling this option.
+The option leaves ordinary function compilation, bytecode OSR, single-tier execution, and latency mode unchanged.
+
 ## OSR for bytecode interpreters
 
 OSR for bytecode interpreters requires slightly more cooperation from the language.
