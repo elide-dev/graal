@@ -41,6 +41,7 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.RuntimeRandomness;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -59,8 +60,11 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.vm.annotation.Stable;
+import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaField;
 
 @AutomaticallyRegisteredImageSingleton
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = StringInternSupport.LayeredCallbacks.class)
@@ -70,9 +74,17 @@ public final class StringInternSupport {
         Set<String> generateSet();
     }
 
+    private static final String INTERNED_STRINGS_FIELD = "internedStrings";
+
+    /** The Web Image heap writer uses the reflection-based lookup. */
     @Platforms(Platform.HOSTED_ONLY.class)
     public static Field getInternedStringsField() {
-        return ReflectionUtil.lookupField(RuntimeInternedStrings.class, "internedStrings");
+        return ReflectionUtil.lookupField(RuntimeInternedStrings.class, INTERNED_STRINGS_FIELD);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static ResolvedJavaField getInternedStringsField(MetaAccessProvider metaAccess) {
+        return JVMCIReflectionUtil.getUniqueDeclaredField(metaAccess, RuntimeInternedStrings.class, INTERNED_STRINGS_FIELD);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class) private Object priorLayersInternedStrings;
@@ -377,6 +389,7 @@ class LayeredStringInternFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        access.registerAsAccessed(StringInternSupport.getInternedStringsField());
+        var jvmci = (JVMCIFeatureAccess.BeforeAnalysisAccess) access;
+        jvmci.registerAsAccessed(StringInternSupport.getInternedStringsField(jvmci.getMetaAccess()));
     }
 }
