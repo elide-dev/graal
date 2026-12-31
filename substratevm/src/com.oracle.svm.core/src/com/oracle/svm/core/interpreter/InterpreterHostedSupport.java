@@ -27,9 +27,9 @@ package com.oracle.svm.core.interpreter;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.code.FrameInfoEncoder;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -39,11 +39,11 @@ public interface InterpreterHostedSupport {
         return ImageSingletons.lookup(InterpreterHostedSupport.class);
     }
 
-    /**
-     * Creates the interpreter type associated with this {@link DynamicHub}, inheriting the declared
-     * members of {@code type}.
-     */
-    ResolvedJavaType createInterpreterType(DynamicHub hub, ResolvedJavaType type);
+    /** Guest objects published on the hub and rescanned during analysis. */
+    record InterpreterMetadata(JavaConstant type, JavaConstant declaredMethods) {
+    }
+
+    InterpreterMetadata createInterpreterType(ResolvedJavaType type);
 
     /**
      * Array index is the unique identifier (aka. "sourceMethodId") for a compiled method, where

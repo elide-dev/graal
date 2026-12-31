@@ -47,7 +47,6 @@ import com.oracle.svm.core.encoder.IdentitySymbolEncoder;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
@@ -203,11 +202,10 @@ public class DynamicHubInitializer {
         }
 
         if (RuntimeClassLoading.isSupported()) {
-            DynamicHub interpreterHub = hostVM.dynamicHub(type);
-            ResolvedJavaType interpreterType = InterpreterHostedSupport.singleton().createInterpreterType(interpreterHub, type);
-            DynamicHubUtils.setInterpreterType(interpreterHub, interpreterType);
+            var metadata = InterpreterHostedSupport.singleton().createInterpreterType(type);
+            guest.writeField(hubCompanionInterpreterType, companion, metadata.type());
             heapScanner.rescanFieldConstant(companion, hubCompanionInterpreterType, reason);
-            heapScanner.rescanObject(CremaSupport.singleton().getAllDeclaredMethods(interpreterType), reason);
+            heapScanner.rescanConstant(metadata.declaredMethods(), reason);
         }
     }
 

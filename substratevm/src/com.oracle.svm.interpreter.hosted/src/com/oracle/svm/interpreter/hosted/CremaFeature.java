@@ -207,17 +207,17 @@ public class CremaFeature implements InternalFeature {
     @Override
     public void afterAnalysis(AfterAnalysisAccess access) {
         AnalysisUniverse aUniverse = ((FeatureImpl.AfterAnalysisAccessImpl) access).getUniverse();
-        BuildTimeInterpreterUniverse btiUniverse = BuildTimeInterpreterUniverse.singleton();
+        InterpreterHostedSupportImpl metadata = InterpreterHostedSupportImpl.singleton();
 
-        keepSuperConstructorsCompiled(aUniverse, btiUniverse);
-        keepInlineOnlyApiMethodsCompiled(aUniverse, btiUniverse);
+        keepSuperConstructorsCompiled(aUniverse, metadata);
+        keepInlineOnlyApiMethodsCompiled(aUniverse, metadata);
 
         if (assertionsEnabled()) {
             for (AnalysisType analysisType : aUniverse.getTypes()) {
                 if (!analysisType.isReachable()) {
                     continue;
                 }
-                assert btiUniverse.getType(analysisType) != null : "type is reachable but not part of interpreter universe: " + analysisType;
+                assert metadata.hasType(analysisType) : "type is reachable but not part of interpreter universe: " + analysisType;
             }
         }
     }
@@ -274,12 +274,12 @@ public class CremaFeature implements InternalFeature {
      * Compile the super constructor candidates the analysis linked on their own, see
      * {@link #keepInlinedSuperConstructorsCompiled}.
      */
-    private void keepSuperConstructorsCompiled(AnalysisUniverse aUniverse, BuildTimeInterpreterUniverse btiUniverse) {
+    private void keepSuperConstructorsCompiled(AnalysisUniverse aUniverse, InterpreterHostedSupportImpl metadata) {
         if (NativeImageOptions.PrintMethodHistogram.getValue()) {
             retainedSuperConstructors = new HashSet<>();
         }
         for (AnalysisMethod method : aUniverse.getMethods()) {
-            if (isSuperConstructorCandidate(method) && method.isSimplyImplementationInvoked() && btiUniverse.getMethod(method) != null) {
+            if (isSuperConstructorCandidate(method) && method.isSimplyImplementationInvoked() && metadata.hasMethod(method)) {
                 SubstrateCompilationDirectives.singleton().registerForcedCompilation(method);
                 if (retainedSuperConstructors != null) {
                     retainedSuperConstructors.add(method);
@@ -312,9 +312,9 @@ public class CremaFeature implements InternalFeature {
      * Compile the ones that the analysis linked and that run-time loaded code can link against
      * (exported API, see {@link #isExportedApi}) on their own as well.
      */
-    private static void keepInlineOnlyApiMethodsCompiled(AnalysisUniverse aUniverse, BuildTimeInterpreterUniverse btiUniverse) {
+    private static void keepInlineOnlyApiMethodsCompiled(AnalysisUniverse aUniverse, InterpreterHostedSupportImpl metadata) {
         for (AnalysisMethod method : aUniverse.getMethods()) {
-            if (method.isSimplyImplementationInvoked() && aUniverse.hostVM().hasAlwaysInlineDirective(method) && isExportedApi(method) && btiUniverse.getMethod(method) != null) {
+            if (method.isSimplyImplementationInvoked() && aUniverse.hostVM().hasAlwaysInlineDirective(method) && isExportedApi(method) && metadata.hasMethod(method)) {
                 SubstrateCompilationDirectives.singleton().registerForcedCompilation(method);
             }
         }
