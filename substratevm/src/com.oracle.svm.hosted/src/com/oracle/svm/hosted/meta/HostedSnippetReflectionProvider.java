@@ -252,7 +252,11 @@ public class HostedSnippetReflectionProvider extends AbstractImageHeapSnippetRef
                     if (constant.equals(JVMCIReflectionUtil.readStaticField(identityHash, "IDENTITY_HASHCODE_LOCATION"))) {
                         return type.cast(IdentityHashCodeSupport.IDENTITY_HASHCODE_LOCATION);
                     }
-                    if (constant.equals(JVMCIReflectionUtil.readStaticField(guest.lookupType(NamedLocationIdentity.class), "OFF_HEAP_LOCATION"))) {
+                    var namedLocation = guest.lookupType(NamedLocationIdentity.class);
+                    if (constant.equals(JVMCIReflectionUtil.readStaticField(namedLocation, "FINAL_LOCATION"))) {
+                        return type.cast(NamedLocationIdentity.FINAL_LOCATION);
+                    }
+                    if (constant.equals(JVMCIReflectionUtil.readStaticField(namedLocation, "OFF_HEAP_LOCATION"))) {
                         return type.cast(NamedLocationIdentity.OFF_HEAP_LOCATION);
                     }
                 }
