@@ -54,6 +54,7 @@ import com.oracle.truffle.api.frame.FrameInstance;
 import com.oracle.truffle.api.frame.FrameInstance.FrameAccess;
 import com.oracle.truffle.api.frame.FrameInstanceVisitor;
 import com.oracle.truffle.api.frame.MaterializedFrame;
+import com.oracle.truffle.api.impl.Accessor.StackTraceSupport;
 import com.oracle.truffle.api.nodes.ControlFlowException;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
@@ -97,13 +98,10 @@ public final class TruffleStackTrace extends Exception {
         this.lazyFrames = lazyFrames;
     }
 
-    /**
-     * Called when an exception leaves the guest boundary and is passed to the host language. This
-     * requires us to capture the host stack frames to build a polyglot stack trace. This can be
-     * done lazily because if an exception stays inside a guest language (is thrown and caught in
-     * the guest language) there is no need to pay the price for host frames. If the error is an
-     * internal error then the exception (e.g. NullPointerException) has already captured the host
-     * stack trace and this host exception stack trace is not used.
+    /*
+     * Capture the host snapshot at fill time even if the exception is caught in the guest. A
+     * later polyglot rethrow must see the original host frames. A runtime that captured both
+     * stacks in one walk has already supplied the snapshot.
      */
     private void materializeHostException(Throwable throwable) {
         if (this.materializedHostException == null) {
@@ -295,9 +293,11 @@ public final class TruffleStackTrace extends Exception {
         int lazyFrames = frames.size();
 
         // attach the remaining stack trace elements
-        addFramesByStackWalking(stackFrameLimit, topCallSite, topBytecodeIndex, osrFrame, frames);
+        boolean captureHost = TruffleOptions.AOT && isTruffleException && !LanguageAccessor.ENGINE.isHostException(throwable) && !LanguageAccessor.ISOLATE.isIsolateGuest();
+        Throwable hostTrace = addFramesByStackWalking(stackFrameLimit, topCallSite, topBytecodeIndex, osrFrame, frames, captureHost);
 
         TruffleStackTrace fullStackTrace = new TruffleStackTrace(frames, lazyFrames);
+        fullStackTrace.materializedHostException = hostTrace;
         // capture host stack trace for guest language exceptions;
         // internal and host language exceptions already have a stack trace attached.
         if (isTruffleException) {
@@ -465,14 +465,15 @@ public final class TruffleStackTrace extends Exception {
         return LanguageAccessor.NODES.findBytecodeIndex(root, callNode, frame);
     }
 
-    private static void addFramesByStackWalking(int stackFrameLimit, final Node topCallSite, final int topBytecodeIndex, final MaterializedFrame osrFrame, List<TruffleStackTraceElement> frames) {
+    private static Throwable addFramesByStackWalking(int stackFrameLimit, final Node topCallSite, final int topBytecodeIndex, final MaterializedFrame osrFrame,
+                    List<TruffleStackTraceElement> frames, boolean captureHost) {
         int lazyFrames = frames.size();
         if (stackFrameLimit >= 0 && lazyFrames >= stackFrameLimit) {
             // early exit: avoid costly iterateFrames call if enough frames have been recorded
             // lazily
-            return;
+            return null;
         }
-        Truffle.getRuntime().iterateFrames(new FrameInstanceVisitor<FrameInstance>() {
+        FrameInstanceVisitor<FrameInstance> visitor = new FrameInstanceVisitor<>() {
             boolean first = true;
             int stackFrameIndex = lazyFrames;
 
@@ -505,7 +506,15 @@ public final class TruffleStackTrace extends Exception {
                 }
                 return null;
             }
-        });
+        };
+        if (captureHost && Truffle.getRuntime() instanceof StackTraceSupport support) {
+            Throwable snapshot = support.tryCaptureGuestAndHostFrames(visitor);
+            if (snapshot != null) {
+                return snapshot;
+            }
+        }
+        Truffle.getRuntime().iterateFrames(visitor);
+        return null;
     }
 
     private static Frame captureFrame(FrameInstance frame, RootNode rootNode) {
