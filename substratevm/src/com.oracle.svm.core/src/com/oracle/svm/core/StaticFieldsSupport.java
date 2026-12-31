@@ -30,7 +30,6 @@ import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_1;
 
 import java.util.Objects;
 
-import com.oracle.svm.shared.util.SubstrateUtil;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -39,6 +38,7 @@ import org.graalvm.word.LocationIdentity;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
@@ -194,7 +194,7 @@ public final class StaticFieldsSupport {
             boolean primitive = sField.getStorageKind().isPrimitive();
             return new StaticFieldResolvedBaseNode(primitive, sField.getInstalledLayerNum());
         } else {
-            if (!SubstrateUtil.HOSTED && !SubstrateUtil.NATIVE_BUILDER) {
+            if (!SubstrateBackend.isAOTCompilation()) {
                 throw VMError.shouldNotReachHere("Not possible at runtime");
             }
             boolean primitive = HostedStaticFieldSupport.singleton().isPrimitive(field);
@@ -277,7 +277,7 @@ public final class StaticFieldsSupport {
                 return;
             }
             FloatingNode replacement;
-            if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
+            if (SubstrateBackend.isAOTCompilation()) {
                 /*
                  * Build-time version of lowering.
                  */
@@ -302,7 +302,7 @@ public final class StaticFieldsSupport {
     public interface StaticFieldValidator {
         static void checkFieldOffsetAllowed(ResolvedJavaField field) {
             if (field.isStatic()) {
-                if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
+                if (SubstrateBackend.isAOTCompilation()) {
                     ImageSingletons.lookup(StaticFieldValidator.class).hostedCheckFieldOffsetAllowed(field);
                 } else {
                     SharedField sField = (SharedField) field;

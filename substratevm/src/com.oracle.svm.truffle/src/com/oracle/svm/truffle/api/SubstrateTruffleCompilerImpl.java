@@ -32,6 +32,7 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.guest.staging.option.RuntimeOptionParser;
@@ -42,6 +43,7 @@ import com.oracle.svm.shared.option.CommonOptionParser;
 import com.oracle.svm.truffle.SubstrateTruffleCompilationIdentifier;
 import com.oracle.truffle.compiler.TruffleCompilable;
 import com.oracle.truffle.compiler.TruffleCompilationTask;
+import com.oracle.truffle.compiler.TruffleCompilerListener;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.CompilationWrapper;
@@ -61,10 +63,12 @@ import jdk.graal.compiler.truffle.TruffleCompilationIdentifier;
 import jdk.graal.compiler.truffle.TruffleCompilerConfiguration;
 import jdk.graal.compiler.truffle.TruffleCompilerImpl;
 import jdk.graal.compiler.truffle.TruffleCompilerOptions;
+import jdk.graal.compiler.truffle.TruffleInliningScope;
 import jdk.graal.compiler.truffle.TruffleTierConfiguration;
 import jdk.graal.compiler.truffle.TruffleTierContext;
 import jdk.graal.compiler.truffle.phases.InstrumentationSuite;
 import jdk.graal.compiler.truffle.phases.TruffleTier;
+import jdk.vm.ci.code.CompilationRequest;
 import jdk.vm.ci.code.InstalledCode;
 
 public class SubstrateTruffleCompilerImpl extends TruffleCompilerImpl implements SubstrateTruffleCompiler {
@@ -132,6 +136,12 @@ public class SubstrateTruffleCompilerImpl extends TruffleCompilerImpl implements
             /* Compiler isolates must not wait for threads compiling on behalf of their client. */
             shutdownCompilationsAndWaitAction.run();
         }
+    }
+
+    @Override
+    public CompilationResult compilePEGraph(StructuredGraph graph, String name, PhaseSuite<HighTierContext> graphBuilderSuite, TruffleCompilable compilable,
+                    CompilationRequest compilationRequest, TruffleCompilerListener listener, TruffleCompilationTask task, InstalledCode[] outInstalledCode, TruffleInliningScope inlining) {
+        return SubstrateBackend.withRuntimeCompilation(() -> super.compilePEGraph(graph, name, graphBuilderSuite, compilable, compilationRequest, listener, task, outInstalledCode, inlining));
     }
 
     @Override

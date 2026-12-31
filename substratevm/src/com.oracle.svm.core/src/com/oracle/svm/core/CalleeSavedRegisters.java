@@ -34,6 +34,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 
 import com.oracle.svm.core.code.FrameInfoEncoder;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.heap.SubstrateReferenceMapBuilder;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -41,6 +42,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -89,6 +91,21 @@ public class CalleeSavedRegisters {
         return ImageSingletons.lookup(CalleeSavedRegisters.class);
     }
 
+    /** The JIT and the application may need different register save areas on the same CPU. */
+    public static CalleeSavedRegisters forCompilation() {
+        return SubstrateUtil.NATIVE_BUILDER && SubstrateBackend.isAOTCompilation() ? hostedRegisters() : singleton();
+    }
+
+    /** Code installation can happen after the JIT has left its compilation scope. */
+    public static CalleeSavedRegisters forCodeInfo(boolean imageCode) {
+        return imageCode ? forCompilation() : singleton();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static CalleeSavedRegisters hostedRegisters() {
+        return ImageSingletons.lookup(CalleeSavedRegisters.class);
+    }
+
     protected final Register frameRegister;
     protected final List<Register> calleeSavedRegisters;
     protected final Map<Register, Integer> offsetsInSaveArea;
@@ -128,7 +145,7 @@ public class CalleeSavedRegisters {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     protected static void registerForDiagnostics(Register... registers) {
-        CalleeSavedRegisters saved = singleton();
+        CalleeSavedRegisters saved = forCompilation();
         String[] labels = new String[registers.length];
         int[] offsets = new int[registers.length];
         for (int i = 0; i < registers.length; i++) {

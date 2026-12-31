@@ -59,7 +59,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.asm.amd64.AMD64Assembler;
@@ -82,9 +81,8 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
 final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
 
-    @Fold
-    public static AMD64CalleeSavedRegisters singleton() {
-        return (AMD64CalleeSavedRegisters) CalleeSavedRegisters.singleton();
+    public static AMD64CalleeSavedRegisters forCompilation() {
+        return (AMD64CalleeSavedRegisters) CalleeSavedRegisters.forCompilation();
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

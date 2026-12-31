@@ -52,6 +52,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
@@ -79,7 +80,7 @@ public final class KnownOffsets {
 
     /** Compiler accesses must use the target layout even when the compiler itself is an image. */
     public static KnownOffsets forCompilation() {
-        return SubstrateUtil.NATIVE_BUILDER ? hostedOffsets() : singleton();
+        return SubstrateUtil.NATIVE_BUILDER && SubstrateBackend.isAOTCompilation() ? hostedOffsets() : singleton();
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

@@ -28,6 +28,7 @@ import static com.oracle.svm.shared.util.VMError.intentionallyUnimplemented;
 
 import java.lang.reflect.Method;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.random.RandomGenerator;
 
 import org.graalvm.nativeimage.Platform;
@@ -48,6 +49,7 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.code.CompilationResult;
+import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.alloc.RegisterAllocationConfig;
 import jdk.graal.compiler.core.target.Backend;
@@ -188,12 +190,30 @@ public abstract class SubstrateBackend extends Backend {
         return frameAnchor;
     }
 
+    private static final ScopedValue<Boolean> RUNTIME_COMPILATION = ScopedValue.newInstance();
+
+    /**
+     * The native generator can compile an application while Truffle or Ristretto compiles code
+     * for the running VM. Bind the runtime target to the request, including synchronous and
+     * nested compilations. Ordinary runtime images always target their own VM.
+     */
+    public static <T> T withRuntimeCompilation(Supplier<T> action) {
+        if (SubstrateUtil.NATIVE_BUILDER) {
+            return ScopedValue.where(RUNTIME_COMPILATION, true).call(action::get);
+        }
+        return action.get();
+    }
+
+    public static void compileRuntimeGraph(GraalCompiler.Request<?> request) {
+        withRuntimeCompilation(() -> GraalCompiler.compile(request));
+    }
+
     /**
      * Both generators compile an image whose final addresses are still unknown. The native
      * generator runs inside an executable but emits the same relocations as the JVM-hosted one.
      */
     public static boolean isAOTCompilation() {
-        return SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER;
+        return SubstrateUtil.HOSTED || (SubstrateUtil.NATIVE_BUILDER && !RUNTIME_COMPILATION.isBound());
     }
 
     /** For runtime compilations, emit only indirect calls to avoid additional patching. */
