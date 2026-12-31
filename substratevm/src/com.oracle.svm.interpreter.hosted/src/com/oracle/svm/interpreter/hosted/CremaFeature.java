@@ -50,6 +50,7 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.reports.ReportUtils;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -127,9 +128,11 @@ public class CremaFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(CremaSupport.class, new CremaSupportImpl());
+        GuestImageSingletonSupport.installRuntimeInstance(CremaSupportImpl.class, CremaSupport.class);
         VMError.guarantee(!RuntimeClassLoading.isSupported() || ClassRegistries.respectClassLoader());
         if (SubstrateOptions.isForeignAPIEnabled()) {
             ImageSingletons.add(InterpreterForeignFunctionsSupport.class, new InterpreterForeignFunctionsSupportImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(InterpreterForeignFunctionsSupportImpl.class, InterpreterForeignFunctionsSupport.class);
         }
     }
 

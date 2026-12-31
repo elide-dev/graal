@@ -309,10 +309,13 @@ The compiled generator still rejects applications that request run-time class lo
 Use a native `javac` executable to test Crema with JIT compilation disabled.
 The reference check builds the executable on the shared VM.
 The isolated check uses the same compiler modules and preservation options with Espresso VM access.
-The isolated check is a development reproducer.
-During analysis, `DynamicHubInitializer` still requests a local `DynamicHub` to install Crema metadata.
-The isolated VM owns that hub and its class mirror.
-The builder needs to create the corresponding interpreter types, fields, and methods in the guest and track them through image heap scanning.
+The isolated check is a development reproducer and still requires a hosted builder.
+
+During analysis, the builder selects the methods and fields to include for each reachable type.
+The guest creates the interpreter metadata using its own class mirrors and symbols.
+The builder maps analysis types, methods, and fields to guest objects through `JavaConstant` handles.
+`DynamicHubInitializer` publishes the guest type on the hub companion and asks the image heap scanner to revisit the companion field and declared methods.
+The builder tracks each compiled entry point separately so that the image writer can resolve its address or code offset.
 
 ```shell
 python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"

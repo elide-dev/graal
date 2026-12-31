@@ -156,6 +156,7 @@ class GenScavengeGCFeature implements InternalFeature {
 
         if (RuntimeClassLoading.isSupported() && ImageLayerBuildingSupport.firstImageBuild()) {
             ImageSingletons.add(Metaspace.class, new MetaspaceImpl());
+            GuestImageSingletonSupport.installRuntimeInstance(MetaspaceImpl.class, Metaspace.class);
         }
     }
 

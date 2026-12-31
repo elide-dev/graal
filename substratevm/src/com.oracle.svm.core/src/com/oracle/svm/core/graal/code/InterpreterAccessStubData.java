@@ -30,7 +30,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.Pointer;
 
-import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.config.SubstrateGuestTarget;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.NumUtil;
 
@@ -53,7 +53,7 @@ public interface InterpreterAccessStubData {
     static int getStackBufferSize() {
         int windowsAMD64ShadowArguments = Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) ? AMD64_WINDOWS_NATIVE_SHADOW_ARGUMENTS : 0;
         int stackBufferSlots = MAX_ARGUMENT_HANDLES + JNI_LEAVE_STUB_PREFIX_ARGUMENTS + JAVA_LEAVE_STUB_DEOPT_SLOT + windowsAMD64ShadowArguments;
-        return NumUtil.roundUp(stackBufferSlots * Long.BYTES, SubstrateTarget.singleton().stackAlignment);
+        return NumUtil.roundUp(stackBufferSlots * Long.BYTES, SubstrateGuestTarget.getStackAlignment());
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

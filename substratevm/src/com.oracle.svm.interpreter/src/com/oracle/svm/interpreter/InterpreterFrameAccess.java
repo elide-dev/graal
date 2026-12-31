@@ -33,12 +33,11 @@ import com.oracle.svm.core.code.FrameInfoQueryResult.ValueInfo;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.meta.GuestFold;
 
 /** Representation selection and physical-root decoding shared by interpreter entry and stack walking. */
 public interface InterpreterFrameAccess {
-    @Fold
+    @GuestFold
     static InterpreterFrameAccess singleton() {
         return ImageSingletons.lookup(InterpreterFrameAccess.class);
     }
