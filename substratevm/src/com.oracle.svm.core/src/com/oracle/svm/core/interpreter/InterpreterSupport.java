@@ -53,6 +53,7 @@ import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.BytecodeInterpreterDirectives.BytecodeInterpreterHandler;
@@ -95,7 +96,7 @@ public abstract class InterpreterSupport {
         return ImageSingletons.contains(InterpreterSupport.class);
     }
 
-    @Fold
+    @GuestFold
     public static InterpreterSupport singleton() {
         return ImageSingletons.lookup(InterpreterSupport.class);
     }

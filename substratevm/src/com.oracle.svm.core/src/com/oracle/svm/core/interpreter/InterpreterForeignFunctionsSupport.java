@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -96,7 +97,7 @@ public interface InterpreterForeignFunctionsSupport {
         return ImageSingletons.contains(InterpreterForeignFunctionsSupport.class);
     }
 
-    @Fold
+    @GuestFold
     static InterpreterForeignFunctionsSupport singleton() {
         return ImageSingletons.lookup(InterpreterForeignFunctionsSupport.class);
     }
