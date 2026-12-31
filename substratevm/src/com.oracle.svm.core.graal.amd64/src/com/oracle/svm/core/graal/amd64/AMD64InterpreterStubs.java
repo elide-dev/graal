@@ -43,6 +43,7 @@ import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.struct.RawField;
 import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.c.struct.SizeOf;
@@ -78,6 +79,7 @@ import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
@@ -111,9 +113,6 @@ public class AMD64InterpreterStubs {
         return new SubstrateAMD64RegisterConfig(SubstrateRegisterConfig.ConfigKind.NORMAL, null, SubstrateTarget.singleton(),
                         SubstrateOptions.PreserveFramePointer.getValue());
     }
-
-    private static final int JAVA_GP_REGISTERS_SIZE = getRegisterConfig().getJavaGeneralParameterRegs().size();
-    private static final int NATIVE_GP_REGISTERS_SIZE = getRegisterConfig().getNativeGeneralParameterRegs().size();
 
     public static class InterpreterEnterStubContext extends SubstrateAMD64Backend.SubstrateAMD64FrameContext {
         private final boolean emitDirectFastPath;
@@ -862,6 +861,29 @@ public class AMD64InterpreterStubs {
 
     @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = DisallowLayered.class)
     public static class AMD64InterpreterAccessStubData implements InterpreterAccessStubData {
+        private final int javaGPRegisterCount;
+        private final int nativeGPRegisterCount;
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public AMD64InterpreterAccessStubData() {
+            this(getRegisterConfig().getJavaGeneralParameterRegs().size(), getRegisterConfig().getNativeGeneralParameterRegs().size());
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public AMD64InterpreterAccessStubData(int javaGPRegisterCount, int nativeGPRegisterCount) {
+            this.javaGPRegisterCount = javaGPRegisterCount;
+            this.nativeGPRegisterCount = nativeGPRegisterCount;
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public int getJavaGPRegisterCount() {
+            return javaGPRegisterCount;
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public int getNativeGPRegisterCount() {
+            return nativeGPRegisterCount;
+        }
 
         /* Stable per-thread ABI state and buffered-return storage for interpreter FFM upcalls. */
         private static final FastThreadLocalBytes<Pointer> FFM_UPCALL_DATA = FastThreadLocalFactory.createBytes(
@@ -943,14 +965,14 @@ public class AMD64InterpreterStubs {
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
         public void setGpArgumentAt(int cArgType, Pointer data, long val, boolean incoming) {
-            setGpArgumentAt0(cArgType, data, val, incoming, JAVA_GP_REGISTERS_SIZE);
+            setGpArgumentAt0(cArgType, data, val, incoming, javaGPRegisterCount);
         }
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
         public void setGpArgumentAtNative(int cArgType, Pointer data, long val, boolean incoming) {
             int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
-            if (PreparedSignature.isRegister(cArgType) && pos == NATIVE_GP_REGISTERS_SIZE) {
+            if (PreparedSignature.isRegister(cArgType) && pos == nativeGPRegisterCount) {
                 /*
                  * SysV models the number of XMM arguments to a variadic function as a synthetic
                  * GP argument assigned to rax, immediately after the ordinary GP argument
@@ -960,7 +982,7 @@ public class AMD64InterpreterStubs {
                 ((InterpreterDataAMD64) data).setAbiGpRet(val);
                 return;
             }
-            setGpArgumentAt0(cArgType, data, val, incoming, NATIVE_GP_REGISTERS_SIZE);
+            setGpArgumentAt0(cArgType, data, val, incoming, nativeGPRegisterCount);
         }
 
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
@@ -1113,7 +1135,7 @@ public class AMD64InterpreterStubs {
         }
 
         @Override
-        @Fold
+        @GuestFold
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
         public int allocateStubDataSize() {
             return sizeOfInterpreterData();

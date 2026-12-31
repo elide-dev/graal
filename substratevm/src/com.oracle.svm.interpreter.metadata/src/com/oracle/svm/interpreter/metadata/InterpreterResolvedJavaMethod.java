@@ -533,7 +533,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     @Platforms(Platform.HOSTED_ONLY.class)
     public static InterpreterResolvedJavaMethod createInGuest(InterpreterResolvedObjectType holder, String name, String descriptor, int maxLocals, int maxStackSize, int flags,
                     MethodRef entryPoint, byte[] code, int[] lines, int[] bcis) {
-        InterpreterUnresolvedSignature signature = CremaMethodAccess.toJVMCI(SymbolsSupport.getSignatures().getOrCreateValidSignature(descriptor), SymbolsSupport.getTypes());
+        InterpreterUnresolvedSignature signature = InterpreterUnresolvedSignature.fromDescriptor(descriptor);
         LineNumberTable table = lines == null ? null : new LineNumberTable(lines, bcis);
         InterpreterResolvedJavaMethod result = new InterpreterResolvedJavaMethod(null, SymbolsSupport.getNames().getOrCreate(name), maxLocals, maxStackSize, flags, holder,
                         signature, null, code, null, table, null, null, VTBL_UNINITIALIZED, GOT_NO_ENTRY, EST_NO_ENTRY, UNKNOWN_METHOD_ID);

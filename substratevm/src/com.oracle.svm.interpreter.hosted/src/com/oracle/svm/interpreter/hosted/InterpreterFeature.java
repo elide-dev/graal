@@ -264,9 +264,19 @@ public class InterpreterFeature implements InternalFeature {
             throw VMError.unsupportedFeature("Platform not supported yet: " + ImageSingletons.lookup(Platform.class));
         }
         ImageSingletons.add(InterpreterAccessStubData.class, stubData);
-        GuestImageSingletonSupport.installRuntimeInstance(stubData.getClass(), InterpreterAccessStubData.class);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated() && stubData instanceof AMD64InterpreterStubs.AMD64InterpreterAccessStubData amd64) {
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(stubData.getClass()), guest.elements.primitiveInt, guest.elements.primitiveInt);
+            GuestImageSingletonSupport.add(InterpreterAccessStubData.class, guest.invoke(constructor, null, JavaConstant.forInt(amd64.getJavaGPRegisterCount()),
+                            JavaConstant.forInt(amd64.getNativeGPRegisterCount())));
+        } else {
+            GuestImageSingletonSupport.installRuntimeInstance(stubData.getClass(), InterpreterAccessStubData.class);
+        }
         int vTableStubSize = ImageSingletons.lookup(InterpreterStubSectionBuilder.class).getVTableStubSize();
         ImageSingletons.add(InterpreterStubSection.class, new InterpreterStubSection(vTableStubSize));
+        if (guest.isFullyIsolated()) {
+            GuestInterpreterStubs.install(guest, vTableStubSize);
+        }
     }
 
     private static LocalVariableTable rootLocals(AnalysisMethod root) {
@@ -349,6 +359,9 @@ public class InterpreterFeature implements InternalFeature {
                                             accessImpl.registerAsRoot(m, false, s);
                                             return InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(m));
                                         }));
+        if (guest.isFullyIsolated()) {
+            GuestInterpreterStubs.installEntryPoints(guest, methodNotCompiledFtnPtr);
+        }
         // Locals must be available at runtime to retrieve BCI, interpreted method and interpreter
         // frame.
         SubstrateCompilationDirectives.singleton().registerFrameInformationRequired(interpreterRoot);

@@ -38,7 +38,6 @@ import com.oracle.svm.espresso.shared.meta.ErrorType;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
-import com.oracle.svm.interpreter.metadata.InterpreterResolvedPrimitiveType;
 import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
 import com.oracle.svm.shared.StubCallingConvention;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -47,9 +46,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.JavaType;
 
 /**
  * Registry for compiled entry points that are known to the interpreter.
@@ -83,30 +79,41 @@ public class InterpreterKnownCompiledEntryPoints {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public InterpreterKnownCompiledEntryPoints(MethodRef methodNotCompiledFtnPtr, BiFunction<Executable, String, MethodRef> registrationCallback) {
-        this.methodNotCompiledFtnPtr = new MethodRefHolder(methodNotCompiledFtnPtr);
+        this(methodNotCompiledFtnPtr,
+                        registrationCallback.apply(
+                                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "throwIllegalAccessErrorStub"),
+                                        "Needed for interpreting non-public method selection for invokeinterface"),
+                        registrationCallback.apply(
+                                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "throwIncompatibleClassChangeErrorStub"),
+                                        "Needed for interpreting resolution failure"),
+                        registrationCallback.apply(
+                                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "throwAbstractMethodErrorStub"),
+                                        "Needed for interpreting abstract methods."),
+                        registrationCallback.apply(
+                                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "returnsTrueStub"),
+                                        "Needed for interpreting some folded AOT methods."),
+                        registrationCallback.apply(
+                                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "returnsFalseStub"),
+                                        "Needed for interpreting some folded AOT methods."));
+    }
 
-        this.throwIllegalAccessError = new MethodRefHolder(registrationCallback.apply(
-                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "throwIllegalAccessErrorStub"),
-                        "Needed for interpreting non-public method selection for invokeinterface"));
-        this.throwIncompatibleClassChangeError = new MethodRefHolder(registrationCallback.apply(
-                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "throwIncompatibleClassChangeErrorStub"),
-                        "Needed for interpreting resolution failure"));
-        this.throwAbstractMethodError = new MethodRefHolder(registrationCallback.apply(
-                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "throwAbstractMethodErrorStub"),
-                        "Needed for interpreting abstract methods."));
-        this.returnsTrue = new MethodRefHolder(registrationCallback.apply(
-                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "returnsTrueStub"),
-                        "Needed for interpreting some folded AOT methods."));
-        this.returnsFalse = new MethodRefHolder(registrationCallback.apply(
-                        ReflectionUtil.lookupMethod(InterpreterKnownCompiledEntryPoints.class, "returnsFalseStub"),
-                        "Needed for interpreting some folded AOT methods."));
+    /** The registration callback belongs to the builder. The guest receives its resolved references. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private InterpreterKnownCompiledEntryPoints(MethodRef methodNotCompiledFtnPtr, MethodRef throwIllegalAccessError, MethodRef throwIncompatibleClassChangeError,
+                    MethodRef throwAbstractMethodError, MethodRef returnsTrue, MethodRef returnsFalse) {
+        this.methodNotCompiledFtnPtr = new MethodRefHolder(methodNotCompiledFtnPtr);
+        this.throwIllegalAccessError = new MethodRefHolder(throwIllegalAccessError);
+        this.throwIncompatibleClassChangeError = new MethodRefHolder(throwIncompatibleClassChangeError);
+        this.throwAbstractMethodError = new MethodRefHolder(throwAbstractMethodError);
+        this.returnsTrue = new MethodRefHolder(returnsTrue);
+        this.returnsFalse = new MethodRefHolder(returnsFalse);
 
         this.stubSignature = InterpreterSupportImpl.singleton().prepareSignature(
-                        InterpreterUnresolvedSignature.create(InterpreterResolvedPrimitiveType.fromKind(JavaKind.Void), new JavaType[0]),
+                        InterpreterUnresolvedSignature.fromDescriptor("()V"),
                         false,
                         /*- Should not need resolution */ null);
         this.booleanStubSignature = InterpreterSupportImpl.singleton().prepareSignature(
-                        InterpreterUnresolvedSignature.create(InterpreterResolvedPrimitiveType.fromKind(JavaKind.Boolean), new JavaType[0]),
+                        InterpreterUnresolvedSignature.fromDescriptor("()Z"),
                         false,
                         /*- Should not need resolution */ null);
     }
