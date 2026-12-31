@@ -521,10 +521,12 @@ public final class NativeImageClassLoaderSupport {
             preserveSelectors.addModule(ALL_UNNAMED, origin);
         }
 
-        ModuleFinder guestModules = GuestAccess.get().isFullyIsolated() ? imageClassLoader.guestModules : ModuleFinder.of();
-        layerSelectors.verifyAndResolve(guestModules);
-        preserveSelectors.verifyAndResolve(guestModules);
-        dynamicAccessSelectors.verifyAndResolve(guestModules);
+        // The native builder's boot layer may omit system modules resolved by the guest.
+        // Validate selectors against the image, excluding private VMAccess modules.
+        Predicate<String> modulePresent = GuestAccess.get().isFullyIsolated() ? imageClassLoader.guestImageModules::containsKey : name -> findModule(name).isPresent();
+        layerSelectors.verifyAndResolve(modulePresent);
+        preserveSelectors.verifyAndResolve(modulePresent);
+        dynamicAccessSelectors.verifyAndResolve(modulePresent);
 
         includeConfigSealed = true;
 
@@ -1247,7 +1249,11 @@ public final class NativeImageClassLoaderSupport {
 
         private void initModule(ModuleReference moduleReference, boolean registerTypes) {
             if (registerTypes || !isolated || moduleReference.descriptor().packages().stream().anyMatch(preservePackages::shouldInclude)) {
-                findModule(moduleReference.descriptor().name()).ifPresent(module -> scanModule(moduleReference, module, registerTypes));
+                String name = moduleReference.descriptor().name();
+                Module builderModule = findModule(name).orElse(null);
+                if (builderModule != null || (isolated && imageClassLoader.guestImageModules.containsKey(name))) {
+                    scanModule(moduleReference, builderModule, registerTypes);
+                }
             }
         }
 
@@ -1568,8 +1574,8 @@ public final class NativeImageClassLoaderSupport {
             this.option = option;
         }
 
-        private void verifyAndResolve(ModuleFinder guestModules) {
-            verifyAllRequestedModulesPresent(guestModules);
+        private void verifyAndResolve(Predicate<String> modulePresent) {
+            verifyAllRequestedModulesPresent(modulePresent);
             verifyClasspathEntriesPresentAndResolve();
         }
 
@@ -1630,9 +1636,9 @@ public final class NativeImageClassLoaderSupport {
         }
 
         /* Verify all requested modules are present on the module path */
-        private void verifyAllRequestedModulesPresent(ModuleFinder guestModules) {
+        private void verifyAllRequestedModulesPresent(Predicate<String> modulePresent) {
             List<Map.Entry<String, IncludeOptionsSupport.ExtendedOptionWithOrigin>> missingModules = moduleNames.entrySet().stream()
-                            .filter(e -> findModule(e.getKey()).isEmpty() && guestModules.find(e.getKey()).isEmpty())
+                            .filter(e -> !modulePresent.test(e.getKey()))
                             .toList();
             if (!missingModules.isEmpty()) {
                 boolean plural = missingModules.size() > 1;
