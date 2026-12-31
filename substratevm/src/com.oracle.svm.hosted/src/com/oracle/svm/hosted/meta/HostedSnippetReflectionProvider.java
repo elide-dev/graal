@@ -50,6 +50,7 @@ import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.hosted.SubstrateBytecodeHandlerStubHelper.HandlerTable;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.util.GuestAccess;
@@ -119,6 +120,9 @@ public class HostedSnippetReflectionProvider extends AbstractImageHeapSnippetRef
 
     @Override
     public JavaConstant forObject(Object object) {
+        if (object instanceof HandlerTable table) {
+            return getHeapScanner().createImageHeapConstant(table.array(), ObjectScanner.OtherReason.UNKNOWN);
+        }
         if ((object instanceof JavaKind || object instanceof FillContent) && GuestAccess.get().isFullyIsolated()) {
             /*
              * Enum comparisons in snippets must use the same constants as getstatic in the VM

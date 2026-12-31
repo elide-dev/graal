@@ -34,13 +34,15 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.phases.util.BytecodeHandlerConfig;
 import jdk.graal.compiler.phases.util.BytecodeInterpreterAnnotations;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -55,12 +57,16 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 @Platforms(Platform.HOSTED_ONLY.class)
 public final class SubstrateBytecodeHandlerStubHelper {
 
-    /**
-     * Bytecode handler table. This mapping is used during image building but each handler array
-     * will be persisted in the generated image.
-     */
-    private final EconomicMap<BytecodeHandlerStubKey, MethodPointer[]> bytecodeHandlers = EconomicMap.create();
-    private final EconomicMap<BytecodeHandlerStubKey, MethodPointer[]> mainDispatchHandlers = EconomicMap.create();
+    /** A compiler node carries this handle until lowering embeds the guest array constant. */
+    public record HandlerTable(JavaConstant array) {
+        static HandlerTable create(JavaConstant[] entries) {
+            GuestAccess guest = GuestAccess.get();
+            return new HandlerTable(guest.asArrayConstant(guest.lookupType(MethodPointer.class), entries));
+        }
+    }
+
+    private final EconomicMap<BytecodeHandlerStubKey, HandlerTable> bytecodeHandlers = EconomicMap.create();
+    private final EconomicMap<BytecodeHandlerStubKey, HandlerTable> mainDispatchHandlers = EconomicMap.create();
 
     /**
      * Initializes and populates all bytecode-handler tables from the registered stub wrappers.
@@ -69,6 +75,7 @@ public final class SubstrateBytecodeHandlerStubHelper {
         if (registeredBytecodeHandlers.isEmpty()) {
             return;
         }
+        EconomicMap<BytecodeHandlerStubKey, ResolvedJavaMethod[]> tables = EconomicMap.create();
         ResolvedJavaMethod firstMethod = null;
         for (BytecodeHandlerStubKey key : registeredBytecodeHandlers.getKeys()) {
             if (key.method() != null) {
@@ -83,19 +90,17 @@ public final class SubstrateBytecodeHandlerStubHelper {
             BytecodeHandlerConfig handlerConfig = key.handlerConfig();
             ResolvedJavaMethod stubWrapper = registeredBytecodeHandlers.get(key);
 
-            MethodPointer[] handlerTable = bytecodeHandlers.get(tableKey);
+            ResolvedJavaMethod[] handlerTable = tables.get(tableKey);
             if (handlerTable == null) {
                 int maxOpcode = handlerConfig.getMaximumOperationCode();
                 GraalError.guarantee(maxOpcode >= 0 && maxOpcode < Integer.MAX_VALUE, "maximumOperationCode is %d", maxOpcode);
-                handlerTable = new MethodPointer[maxOpcode + 1];
+                handlerTable = new ResolvedJavaMethod[maxOpcode + 1];
 
                 BytecodeHandlerStubKey defaultKey = BytecodeHandlerStubKey.createDefaultHandlerKey(key.interpreterHolder(), handlerConfig, key.templateIndex());
                 ResolvedJavaMethod defaultHandler = registeredBytecodeHandlers.get(defaultKey);
                 GraalError.guarantee(defaultHandler != null, "default handler is null");
-                MethodPointer defaultHandlerPointer = MethodRefSupport.createMethodPointer(defaultHandler);
-
-                Arrays.fill(handlerTable, defaultHandlerPointer);
-                bytecodeHandlers.put(tableKey, handlerTable);
+                Arrays.fill(handlerTable, defaultHandler);
+                tables.put(tableKey, handlerTable);
             }
 
             if (key.method() == null) {
@@ -107,9 +112,20 @@ public final class SubstrateBytecodeHandlerStubHelper {
             AnnotationValue annotation = BytecodeInterpreterAnnotations.getBytecodeInterpreterHandler(handler);
             GraalError.guarantee(annotation != null, "missing @BytecodeInterpreterHandler on %s", handler.format("%H.%n(%p)"));
             for (Integer opcode : annotation.getList("value", Integer.class)) {
-                GraalError.guarantee(MethodRefSupport.getMethod(handlerTable[opcode]).equals(registeredBytecodeHandlers.get(tableKey)), "Method for opcode %d already set.", opcode);
-                handlerTable[opcode] = MethodRefSupport.createMethodPointer(stubWrapper);
+                GraalError.guarantee(handlerTable[opcode].equals(registeredBytecodeHandlers.get(tableKey)), "Method for opcode %d already set.", opcode);
+                handlerTable[opcode] = stubWrapper;
             }
+        }
+
+        for (BytecodeHandlerStubKey key : tables.getKeys()) {
+            ResolvedJavaMethod[] methods = tables.get(key);
+            ResolvedJavaMethod defaultMethod = registeredBytecodeHandlers.get(key);
+            JavaConstant defaultPointer = MethodRefSupport.createGuestMethodPointer(defaultMethod);
+            JavaConstant[] entries = new JavaConstant[methods.length];
+            for (int i = 0; i < methods.length; i++) {
+                entries[i] = methods[i].equals(defaultMethod) ? defaultPointer : MethodRefSupport.createGuestMethodPointer(methods[i]);
+            }
+            bytecodeHandlers.put(key, HandlerTable.create(entries));
         }
 
         for (BytecodeHandlerStubKey key : registeredBytecodeHandlers.getKeys()) {
@@ -127,35 +143,35 @@ public final class SubstrateBytecodeHandlerStubHelper {
             }
             ResolvedJavaMethod handler = unwrap(key.method());
 
-            MethodPointer[] dispatchTargets = new MethodPointer[handlerConfig.getTemplatesLength()];
+            JavaConstant[] dispatchTargets = new JavaConstant[handlerConfig.getTemplatesLength()];
             for (int templateIndex = 0; templateIndex < dispatchTargets.length; templateIndex++) {
                 ResolvedJavaMethod stubWrapper = registeredBytecodeHandlers.get(BytecodeHandlerStubKey.create(key.method(), key.interpreterHolder(), handlerConfig, templateIndex));
                 GraalError.guarantee(stubWrapper != null, "No main-dispatch stub registered for %s with config %s and template index %d",
                                 handler.format("%H.%n(%p)"), handlerConfig, templateIndex);
-                dispatchTargets[templateIndex] = MethodRefSupport.createMethodPointer(stubWrapper);
+                dispatchTargets[templateIndex] = MethodRefSupport.createGuestMethodPointer(stubWrapper);
             }
-            mainDispatchHandlers.put(dispatchKey, dispatchTargets);
+            mainDispatchHandlers.put(dispatchKey, HandlerTable.create(dispatchTargets));
         }
     }
 
-    public MethodPointer[] getBytecodeHandlers(ResolvedJavaType interpreterHolder, BytecodeHandlerConfig handlerConfig, int templateIndex) {
-        MethodPointer[] handlers = bytecodeHandlers.get(BytecodeHandlerStubKey.createDefaultHandlerKey(interpreterHolder, handlerConfig, templateIndex));
+    public HandlerTable getBytecodeHandlers(ResolvedJavaType interpreterHolder, BytecodeHandlerConfig handlerConfig, int templateIndex) {
+        HandlerTable handlers = bytecodeHandlers.get(BytecodeHandlerStubKey.createDefaultHandlerKey(interpreterHolder, handlerConfig, templateIndex));
         GraalError.guarantee(handlers != null, "Bytecode handlers not yet initialized!");
         return handlers;
     }
 
-    public MethodPointer[] getMainDispatchHandlers(ResolvedJavaMethod targetMethod, ResolvedJavaType interpreterHolder, BytecodeHandlerConfig handlerConfig) {
-        MethodPointer[] handlers = mainDispatchHandlers.get(BytecodeHandlerStubKey.create(unwrap(targetMethod), interpreterHolder, handlerConfig));
+    public HandlerTable getMainDispatchHandlers(ResolvedJavaMethod targetMethod, ResolvedJavaType interpreterHolder, BytecodeHandlerConfig handlerConfig) {
+        HandlerTable handlers = mainDispatchHandlers.get(BytecodeHandlerStubKey.create(unwrap(targetMethod), interpreterHolder, handlerConfig));
         GraalError.guarantee(handlers != null, "Main dispatch bytecode handlers not yet initialized!");
         return handlers;
     }
 
-    public Iterable<MethodPointer[]> getAllBytecodeHandlers() {
-        List<MethodPointer[]> handlers = new ArrayList<>();
-        for (MethodPointer[] table : bytecodeHandlers.getValues()) {
+    public Iterable<HandlerTable> getAllBytecodeHandlers() {
+        List<HandlerTable> handlers = new ArrayList<>();
+        for (HandlerTable table : bytecodeHandlers.getValues()) {
             handlers.add(table);
         }
-        for (MethodPointer[] table : mainDispatchHandlers.getValues()) {
+        for (HandlerTable table : mainDispatchHandlers.getValues()) {
             handlers.add(table);
         }
         return handlers;

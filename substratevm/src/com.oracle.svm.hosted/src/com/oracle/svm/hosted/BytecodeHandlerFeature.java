@@ -47,7 +47,6 @@ import com.oracle.svm.core.thread.ThreadListenerSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.core.thread.ThreadListener;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.thread.VMThreadFeature;
@@ -176,8 +175,8 @@ public final class BytecodeHandlerFeature implements InternalFeature {
         if (Options.BytecodeInterpreterTailCallThreading.getValue()) {
             AfterAnalysisAccessImpl accessImpl = (AfterAnalysisAccessImpl) access;
             stubHelper.initializeBytecodeHandlers(registeredBytecodeHandlers);
-            for (MethodPointer[] handlers : stubHelper.getAllBytecodeHandlers()) {
-                accessImpl.rescanObject(handlers, scanReason);
+            for (var handlers : stubHelper.getAllBytecodeHandlers()) {
+                accessImpl.rescanConstant(handlers.array(), scanReason);
             }
             bytecodeHandlers.addAll(registeredBytecodeHandlers.getValues());
         }
@@ -203,8 +202,8 @@ public final class BytecodeHandlerFeature implements InternalFeature {
             guest.invoke(guest.lookupMethod(type, "setUseSlotSentinel", boolean.class), listener, JavaConstant.forBoolean(sentinel));
         }
         if (Options.BytecodeInterpreterTailCallThreading.getValue()) {
-            for (MethodPointer[] handlers : stubHelper.getAllBytecodeHandlers()) {
-                access.registerAsImmutable(handlers);
+            for (var handlers : stubHelper.getAllBytecodeHandlers()) {
+                ((FeatureImpl.BeforeCompilationAccessImpl) access).registerAsImmutable(handlers.array());
             }
         }
     }
