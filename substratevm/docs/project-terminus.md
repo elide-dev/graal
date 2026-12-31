@@ -291,7 +291,7 @@ The checks enable relative code pointers for both.
 The generator computes method offsets after it assigns the application code layout.
 C entry points and foreign call stubs still use absolute addresses.
 
-### Check Open-World Dispatch and Native javac on Elide
+### Check Open-World Dispatch on Elide
 
 Use the dispatch check to test the open hub layout independently of run-time class loading.
 It compiles two implementations of an interface and checks virtual calls, interface calls, exact types, and multidimensional interface arrays.
@@ -304,12 +304,19 @@ python3 ci/elide/check-terminus-builder.py --without-hotspot --open-world "$JAVA
 The application and compiled generator must agree on the type world, hub layout, and class loader settings.
 The open-world test links 128 FFM upcall slots into the generator because the isolate teardown listener can reach the upcall table.
 The application keeps its own upcall configuration.
-The compiled generator still rejects applications that request run-time class loading or Ristretto.
+The compiled generator and the application must also agree on `-H:RuntimeClassLoading`.
+The open-world dispatch check leaves this option disabled.
 
-Use a native `javac` executable to test Crema with JIT compilation disabled.
-The reference check builds the executable on the shared VM.
-The isolated check uses the same compiler modules and preservation options with Espresso VM access.
-The isolated check is a development reproducer and still requires a hosted builder.
+### Check Run-Time Class Loading with Native `javac` on Elide
+
+Use a native `javac` executable to test Crema with just-in-time (JIT) compilation disabled.
+The three checks use the same compiler modules and preservation options.
+The image preserves `java.lang.invoke` for the processor's string concatenation and `java.nio.file` for its file lookups.
+The reference check uses the shared VM, and the hosted check runs the builder on HotSpot with an isolated Espresso guest.
+The `--without-hotspot` check uses the full JDK to bootstrap a native generator and expand the driver arguments.
+It then runs the generator with a JDK copy that omits _bin/java_, _bin/javac_, and _lib/server_.
+Both the generator and the compiler use `-H:+RuntimeClassLoading`, which enables guest JVMCI.
+The generator still rejects applications that request Ristretto.
 
 During analysis, the builder selects the methods and fields to include for each reachable type.
 The guest creates the interpreter metadata using its own class mirrors and symbols.
@@ -318,15 +325,21 @@ The builder maps analysis types, methods, and fields to guest objects through `J
 The builder tracks each compiled entry point separately so that the image writer can resolve its address or code offset.
 Before compilation, the builder supplies the dispatch table layout and the guest prepares calling conventions for its interpreter methods.
 The guest shares unresolved types and method signatures within a single image build.
+After analysis, the isolated builder publishes the application's boot layer in the guest.
+The generator keeps its own boot layer so that classes it defines during compilation see the same `java.base` module as `Object`.
+The guest takes its initial system properties from the target image configuration.
+It computes lazy values such as `user.dir` when the executable runs.
 
 ```shell
 python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --hosted "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --without-hotspot "$JAVA_HOME"
 ```
 
 After image generation, the check compiles an annotation processor and packages its service descriptor in a new JAR.
-It runs the native compiler with a JDK copy that omits _bin/java_, _bin/javac_, and _lib/server_.
-The processor must be discovered on the processor path and generate a source file required by the client.
+It runs the native compiler with the stripped JDK from a separate working directory to check relative processor and output paths.
+The compiler must discover the processor on the processor path.
+The processor resolves its JAR from the working directory and generates a source file required by the client.
 The processor checks that its `java.compiler` module is the one in the runtime boot layer and that the layer excludes Espresso's build-time VM access module.
 The full JDK runs the compiled client without the processor JAR.
 
