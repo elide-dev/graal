@@ -161,7 +161,6 @@ import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
-import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -2316,12 +2315,6 @@ public class NativeImageGenerator {
                     }
                 }
             }
-            // DynamicHubOffsetsFeature mirrors the target offsets into the builder's lowering
-            // tables. Field names are derived from guest hub fields during each image build.
-            var hubOffsets = guest.lookupType(DynamicHubOffsets.class);
-            var companion = GuestClassQueries.declaredField(hubOffsets, "companionOffsets");
-            JVMCIRuntimeReflection.register(GuestClassQueries.fields(hubOffsets, true));
-            JVMCIRuntimeReflection.register(GuestClassQueries.fields(companion.getType().resolve(hubOffsets), true));
             // Graal's BoxingSnippets and WriteBarrierSnippets use reflection to identify
             // these fields before resolving their location identities through meta access.
             for (JavaKind kind : List.of(JavaKind.Byte, JavaKind.Short, JavaKind.Char, JavaKind.Int, JavaKind.Long)) {

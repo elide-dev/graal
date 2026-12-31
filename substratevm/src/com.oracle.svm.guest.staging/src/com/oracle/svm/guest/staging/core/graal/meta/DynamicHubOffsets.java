@@ -25,6 +25,8 @@
 package com.oracle.svm.guest.staging.core.graal.meta;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.impl.BarrieredAccess;
 
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
@@ -37,6 +39,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 /**
  * Collects runtime field offsets for {@code DynamicHub} and {@code DynamicHubCompanion} and allows
@@ -123,6 +126,53 @@ public class DynamicHubOffsets {
 
         @UnknownPrimitiveField(availability = BuildPhaseProvider.ReadyForCompilation.class) //
         private int extensionOffset = UNINITIALIZED;
+    }
+
+    /**
+     * Populate the compiler's copy of the target layout. Unknown primitive fields are excluded
+     * from reflection in a compiled builder. Only fields present in the target layout are set.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setHubOffset(String fieldName, int offset) {
+        switch (fieldName) {
+            case "name" -> nameOffset = offset;
+            case "hubType" -> hubTypeOffset = offset;
+            case "referenceType" -> referenceTypeOffset = offset;
+            case "layoutEncoding" -> layoutEncodingOffset = offset;
+            case "typeID" -> typeIDOffset = offset;
+            case "typeIDDepth" -> typeIDDepthOffset = offset;
+            case "numClassTypes" -> numClassTypesOffset = offset;
+            case "numIterableInterfaceTypes" -> numIterableInterfaceTypesOffset = offset;
+            case "interfaceID" -> interfaceIDOffset = offset;
+            case "openTypeWorldTypeCheckSlots" -> openTypeWorldTypeCheckSlotsOffset = offset;
+            case "openTypeWorldInterfaceHashParam" -> openTypeWorldInterfaceHashParamOffset = offset;
+            case "openTypeWorldInterfaceHashTable" -> openTypeWorldInterfaceHashTableOffset = offset;
+            case "monitorOffset" -> monitorOffsetOffset = offset;
+            case "identityHashOffset" -> identityHashOffsetOffset = offset;
+            case "flags" -> flagsOffset = offset;
+            case "componentType" -> componentTypeOffset = offset;
+            case "arrayElementalType" -> arrayElementalTypeOffset = offset;
+            case "arrayDimensions" -> arrayDimensionsOffset = offset;
+            case "referenceMapCompressedOffset" -> referenceMapCompressedOffsetOffset = offset;
+            case "layerId" -> layerIdOffset = offset;
+            case "companion" -> companionOffset = offset;
+            default -> throw VMError.shouldNotReachHereUnexpectedInput(fieldName);
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setCompanionOffsets(int additionalFlagsOffset, int extensionOffset) {
+        companionOffsets.additionalFlagsOffset = additionalFlagsOffset;
+        companionOffsets.extensionOffset = extensionOffset;
+    }
+
+    /**
+     * The compiler needs the active image's offsets. Folding this lookup during bootstrap would
+     * let the next build overwrite the layout used by the generator's own class metadata.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static DynamicHubOffsets forHostedCompilation() {
+        return ImageSingletons.lookup(DynamicHubOffsets.class);
     }
 
     @GuestFold

@@ -44,7 +44,7 @@ final class RoteIdentityHash {
 
     static boolean write(DataOutputStream out, List<SubstrateIdentityHashCodeNode> hashes) throws IOException {
         var layout = ObjectLayout.singleton();
-        var offsets = DynamicHubOffsets.singleton();
+        var offsets = DynamicHubOffsets.forHostedCompilation();
         out.writeUTF(Heap.getHeap().getObjectHeader().getClass().getName());
         if (!writeLayout(out, layout, offsets.getIdentityHashOffsetOffset(), offsets.getLayoutEncodingOffset())) {
             return false;

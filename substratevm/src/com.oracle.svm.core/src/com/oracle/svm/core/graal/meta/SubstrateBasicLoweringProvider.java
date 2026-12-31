@@ -140,7 +140,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         AbstractObjectStamp hubRefStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(metaAccess.lookupJavaType(DynamicHub.class)));
         hubRefStamp = SubstrateNarrowOopStamp.compressed(hubRefStamp, ReferenceAccess.singleton().getCompressEncoding());
         hubStamp = hubRefStamp;
-        dynamicHubOffsets = DynamicHubOffsets.singleton();
+        dynamicHubOffsets = DynamicHubOffsets.forHostedCompilation();
         wordTypes = new SubstrateWordTypes(metaAccess, SubstrateTarget.getWordKind());
     }
 

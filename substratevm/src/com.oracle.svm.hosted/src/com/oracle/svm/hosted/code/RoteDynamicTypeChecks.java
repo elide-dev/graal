@@ -83,7 +83,7 @@ final class RoteDynamicTypeChecks {
     }
 
     private static boolean writeOpen(DataOutputStream out, HostedMetaAccess hosted) throws IOException {
-        var offsets = DynamicHubOffsets.singleton();
+        var offsets = DynamicHubOffsets.forHostedCompilation();
         if (!writeOffsets(out, offsets.getTypeIDOffset(), offsets.getTypeIDDepthOffset(), offsets.getNumClassTypesOffset(), offsets.getNumIterableInterfaceTypesOffset(),
                         offsets.getOpenTypeWorldTypeCheckSlotsOffset(), offsets.getInterfaceIDOffset(), offsets.getArrayDimensionsOffset(), offsets.getArrayElementalTypeOffset())) {
             return false;
