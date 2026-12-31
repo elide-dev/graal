@@ -34,7 +34,6 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probabilit
 import java.util.Map;
 import java.util.function.Predicate;
 
-import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.StackValue;
@@ -330,7 +329,7 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
     /** Computes the deoptimization allowance for image-code target frames in this graph. */
     public static long computeDeoptFrameSize(StructuredGraph graph) {
         long deoptFrameSize = 0;
-        if (ImageInfo.inImageRuntimeCode()) {
+        if (!SubstrateBackend.isAOTCompilation()) {
             /*
              * Deoptimization must not lead to stack overflow errors, i.e., the deoptimization
              * source must check for a stack frame size large enough to cover all possible
