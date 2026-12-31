@@ -108,6 +108,8 @@ final class NativeBuilderFeatures {
                     JfrEventFeature.class,
                     JvmtiFeature.class);
 
+    static final String RISTRETTO_FEATURE = "com.oracle.svm.interpreter.ristretto.RistrettoFeature";
+
     // Optional projects and package-private services are identified by their full binary names.
     private static final Set<String> EXCLUDED_SERVICES = Set.of(
                     "com.oracle.svm.core.debug.gdb.GdbSubstrateDebugInfoFeature",
@@ -123,7 +125,6 @@ final class NativeBuilderFeatures {
                     "com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupportAppLayerFeature",
                     "com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupportBaseLayerFeature",
                     "com.oracle.svm.interpreter.hosted.DebuggerFeature",
-                    "com.oracle.svm.interpreter.ristretto.RistrettoFeature",
                     "com.oracle.svm.jdwp.resident.CopyNativeJDWPLibraryFeature",
                     "com.oracle.svm.jdwp.resident.ResidentJDWPFeature");
 
@@ -144,6 +145,9 @@ final class NativeBuilderFeatures {
     }
 
     static boolean supports(Class<?> candidate) {
+        if (candidate.getName().equals(RISTRETTO_FEATURE)) {
+            return SubstrateOptions.useRistretto();
+        }
         if (candidate == RuntimeClassLoadingFeature.class || candidate.getName().equals("com.oracle.svm.interpreter.hosted.CremaFeature")) {
             return RuntimeClassLoading.isSupported();
         }
@@ -158,7 +162,8 @@ final class NativeBuilderFeatures {
         // install its thread locals into the runner and violate the layout of the active heap.
         String name = factory.getName();
         return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.") &&
-                        (!name.startsWith("com.oracle.svm.interpreter.") || (RuntimeClassLoading.isSupported() && !name.startsWith("com.oracle.svm.interpreter.ristretto.")));
+                        (!name.startsWith("com.oracle.svm.interpreter.") || RuntimeClassLoading.isSupported()) &&
+                        (!name.startsWith("com.oracle.svm.interpreter.ristretto.") || SubstrateOptions.useRistretto());
     }
 
     static void validate(Platform platform, NativeImageKind kind, boolean layered, OptionValues options) {
@@ -178,8 +183,10 @@ final class NativeBuilderFeatures {
         boolean runtimeClassLoading = RuntimeClassLoading.Options.RuntimeClassLoading.getValue(options);
         UserError.guarantee(runtimeClassLoading == RuntimeClassLoading.isSupported() && SubstrateOptions.EnableJVMCIGuest.getValue(options) == runtimeClassLoading,
                         "The application must match the native builder's RuntimeClassLoading setting and use guest JVMCI only for Crema");
-        UserError.guarantee(!SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options),
-                        "The native CE builder does not support Ristretto in applications");
+        // Ristretto changes interpreter dispatch, deoptimization and the runtime compilation
+        // feature graph. Its folded queries must agree with the application configuration.
+        UserError.guarantee(SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options) == SubstrateOptions.useRistretto(),
+                        "The application and native CE builder must use the same GraalJITCompileAtRuntime setting");
         UserError.guarantee(GuestImageCodeInfo.matchesEncoding(options) &&
                         SubstrateOptions.useCompressedReferences() == !Boolean.FALSE.equals(SubstrateOptions.ConcealedOptions.UseCompressedReferences.getValue(options)),
                         "The application must use the native builder's code metadata and reference encoding");

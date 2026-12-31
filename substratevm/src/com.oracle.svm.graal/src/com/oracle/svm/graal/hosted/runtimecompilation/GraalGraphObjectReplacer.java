@@ -63,6 +63,7 @@ import com.oracle.svm.graal.meta.SubstrateSignature;
 import com.oracle.svm.graal.meta.SubstrateType;
 import com.oracle.svm.graal.meta.SubstrateUniverseFactory;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
+import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.ameta.AnalysisConstantFieldProvider;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
@@ -78,6 +79,7 @@ import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
@@ -157,6 +159,14 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         this.beforeAnalysisAccess = beforeAnalysisAccess;
     }
 
+    void register(DuringSetupAccessImpl access) {
+        // The compiler owns the analysis graph. Do not materialize unrelated guest constants
+        // (including class mirrors and hubs) just to test their Java types in apply.
+        access.registerTypedObjectReplacer(this, MetaAccessProvider.class, JVMCIRuntime.class, GraalHotSpotVMConfig.class, HotSpotBackendFactory.class, GraalRuntime.class,
+                        AnalysisConstantReflectionProvider.class, AnalysisConstantFieldProvider.class, ForeignCallsProvider.class, SnippetReflectionProvider.class,
+                        MetricKey.class, ResolvedJavaMethod.class, ResolvedJavaField.class, ResolvedJavaType.class, Signature.class, JavaConstant.class, FieldLocationIdentity.class);
+    }
+
     @SuppressWarnings("unchecked")
     @Override
     public Object apply(Object source) {
@@ -167,7 +177,9 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
 
         Object dest = source;
 
-        if (source instanceof RelocatedPointer) {
+        // The native generator filters symbolic guest relocations before invoking the
+        // replacer. RelocatedPointer is a word type there and cannot be tested as an object.
+        if (!SubstrateUtil.NATIVE_BUILDER && source instanceof RelocatedPointer) {
             return dest;
         }
 
@@ -182,6 +194,9 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         } else if (source instanceof GraalHotSpotVMConfig) {
             throw new UnsupportedFeatureException("GraalHotSpotVMConfig should not appear in the image: " + source);
         } else if (source instanceof HotSpotBackendFactory factory) {
+            if (SubstrateUtil.NATIVE_BUILDER) {
+                throw new UnsupportedFeatureException("HotSpotBackendFactory should not appear in an isolated image: " + source);
+            }
             Architecture hostArch = HotSpotJVMCIRuntime.runtime().getHostJVMCIBackend().getTarget().arch;
             if (!factory.getArchitecture().equals(hostArch.getName())) {
                 throw new UnsupportedFeatureException("Non-host architecture HotSpotBackendFactory should not appear in the image: " + source);

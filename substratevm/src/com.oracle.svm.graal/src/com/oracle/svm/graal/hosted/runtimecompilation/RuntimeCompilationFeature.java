@@ -467,7 +467,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         SubstrateWordTypes wordTypes = new SubstrateWordTypes(aMetaAccess, SubstrateTarget.getWordKind());
         SubstrateRuntimeProviders substrateProviders = ImageSingletons.lookup(SubstrateGraalCompilerSetup.class).getSubstrateProviders(aMetaAccess, wordTypes);
         objectReplacer = new GraalGraphObjectReplacer(config.getUniverse(), substrateProviders, universeFactory);
-        config.registerObjectReplacer(objectReplacer);
+        objectReplacer.register(config);
     }
 
     private void installRuntimeConfig(BeforeAnalysisAccessImpl config) {

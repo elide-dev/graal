@@ -3694,7 +3694,7 @@ suite = {
                     "core.c" : [
                         "CCharPointerHolderImpl", "CCharPointerPointerHolderImpl", "CTypeConversionSupportImpl",
                         "CTypeConversionSupportImpl.1", "CTypeConversionSupportImpl.2", "CUnsigned",
-                        "HostedNonmovableArray", "HostedNonmovableObjectArray",
+                        "GlobalLongSupplier", "HostedNonmovableArray", "HostedNonmovableObjectArray",
                         "InitializeReservedRegistersPrologue", "NativeImageHeaderPreamble", "NonmovableArrays",
                         "ProjectHeaderFile", "Target_org_graalvm_nativeimage_c_function_CEntryPointLiteral",
                     ],
@@ -3763,7 +3763,7 @@ suite = {
                         "RuntimeCPUFeatureCheck", "RuntimeCPUFeatureCheckImpl", "RuntimeCPUFeatureCheckInitializer",
                     ],
                     "core.deopt" : [
-                        "BaselineCompiledVirtualFrame", "DeoptReturnStack", "DeoptimizationSlotPacking",
+                        "BaselineCompiledVirtualFrame", "DeoptReturnStack", "DeoptimizationRuntime", "DeoptimizationSlotPacking",
                         "DeoptimizationSlotPacking.1", "DeoptimizationSupport", "DeoptimizedBaselineCompiledFrame",
                         "DeoptimizedFrame", "DeoptimizedFrame.DeoptTargetTier", "Deoptimizer", "Deoptimizer.1",
                         "Deoptimizer.InvalidatedFramesCollector", "SubstrateInstalledCode",
@@ -3912,15 +3912,19 @@ suite = {
                         "SubstrateArraycopySnippets", "SubstrateArraycopySnippets.SubstrateGenericArrayCopyCallNode",
                         "SubstrateObjectCloneSnippets",
                     ],
-                    "core.graal.meta" : ["KnownOffsets", "SharedRuntimeMethod", "SubstrateRegisterConfig", "SubstrateRegisterConfig.ConfigKind"],
+                    "core.graal.meta" : ["InterpreterExecutionOffsets", "KnownOffsets", "SharedRuntimeMethod", "SubstrateRegisterConfig", "SubstrateRegisterConfig.ConfigKind"],
                     "core.graal.nodes" : [
+                        "CInterfaceReadNode", "ReadCallerStackPointerNode", "ReadReservedRegisterFloatingNode",
                         "ReadShadowStackPointerNode", "ShadowStackOffSlotNode", "ShadowStackPushBarrierNode",
                         "ShadowStackSwitchNode", "ShadowStackUnwindNode",
+                        "SubstrateAtomicReadAndAddNode", "SubstrateAtomicReadAndWriteNode", "SubstrateCompareAndSwapNode",
+                        "SubstrateUnsafeCompareAndExchangeNode", "SubstrateUnsafeCompareAndSwapNode",
                         "SubstrateFieldLocationIdentity", "WriteCodeBaseNode", "WriteCurrentVMThreadNode",
                         "WriteHeapBaseNode", "WriteStackPointerNode",
                     ],
                     "core.graal.riscv64" : ["RISCV64ReservedRegisters"],
                     "core.graal.snippets" : [
+                        "SafeSignedDivNode", "SafeSignedRemNode", "SafeUnsignedDivNode", "SafeUnsignedRemNode",
                         "ArithmeticSnippets", "CEntryPointSnippets", "CEntryPointSnippets.RuntimeSupportImpl",
                         "CFunctionSnippets", "DeoptHostedSnippets", "DeoptTestSnippets", "EarlyProcessWideState",
                         "ExceptionSnippets", "GCAllocationSupport", "NodeLoweringProvider",
@@ -3934,6 +3938,10 @@ suite = {
                     "core.graal.stackvalue" : [
                         "AbstractStackValueNode", "LateStackValueNode", "LoweredStackValueNode", "StackValueNode",
                         "StackValueSnippets",
+                    ],
+                    "core.graal.thread" : [
+                        "AddressOfVMThreadLocalNode", "CompareAndSetVMThreadLocalNode",
+                        "LoadVMThreadLocalNode", "StoreVMThreadLocalNode", "VMThreadLocalAccess",
                     ],
                     "core.graal.word" : [
                         "DynamicHubAccess", "SubstrateOperation", "SubstrateOperation.SubstrateOpcode",
@@ -4299,6 +4307,7 @@ suite = {
                         "CFunctionPrologueDataNode", "CFunctionPrologueMarker", "CFunctionPrologueNode",
                         "CPrologueData", "ClusterNode", "SafepointCheckNode",
                         "SafepointCheckNode.SafepointPendingConditionalNode",
+                        "SubstrateMethodCallTargetNode",
                     ],
                     "core.nodes.foreign" : [
                         "ScopedMemExceptionHandlerClusterNode", "ScopedMemExceptionHandlerClusterNode.ClusterBeginNode",
@@ -4514,7 +4523,7 @@ suite = {
                         "InterpreterStubSection.ObjectReturnKind", "InterpreterStubTable", "InterpreterSupportImpl",
                         "InterpreterStubSection.ThreadLocalInterpreterHandle", "InterpreterSupportImpl.1",
                         "InterpreterToVM", "InterpreterToVM.1", "InterpreterUtil", "MethodHandleLinkage",
-                        "ResolvedInvokeDynamicConstant", "ReturnAddress", "RuntimeInterpreterConstantPool",
+                        "ResolvedInvokeDynamicConstant", "ReturnAddress", "RistrettoInterpreterSupport", "RuntimeInterpreterConstantPool",
                         "RuntimeInterpreterConstantPool.1", "SemanticJavaException", "SuccessfulCallSiteLink",
                         "ThreadListenerThreadLocalHandlesAllocator",
                     ],
@@ -4552,6 +4561,16 @@ suite = {
                     ],
                     # The heap frame layout and installState descriptor reference this type even without JIT.
                     "interpreter.metadata.profile" : ["MethodProfile"],
+                    "interpreter.ristretto" : [
+                        "RistrettoCallSiteTargetAssumptionStartupHook", "RistrettoDirectives",
+                        "RistrettoInterpreterSupportImpl", "RistrettoOptionsStartupHook",
+                    ],
+                    "interpreter.ristretto.compile" : [
+                        "InterpreterDeoptEntryPoints", "InterpreterDeoptEntryPoints.1",
+                        "RistrettoDeoptimizationSupport", "RistrettoDeoptimizationSupport.1",
+                        "RistrettoDeoptimizationSupport.CallSiteLayout", "RistrettoDeoptimizedInterpreterFrame",
+                        "RistrettoDeoptimizedInterpreterFrame.1", "RistrettoVirtualInterpreterFrame",
+                    ],
                 },
                 "SVM_CONFIGURE" : {
                     "configure" : [
