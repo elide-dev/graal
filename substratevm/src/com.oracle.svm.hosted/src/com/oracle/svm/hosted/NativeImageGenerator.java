@@ -2341,12 +2341,11 @@ public class NativeImageGenerator {
                 }
             }
             JVMCIRuntimeReflection.register(GuestClassQueries.declaredField(GuestAccess.get().lookupType(Class.class), "componentType"));
-            // Staging substitutions refer to builder-side transformers by name. Only the
-            // concrete implementations with a no-argument constructor can be instantiated.
-            var builderModule = JVMCIReflectionUtil.getModule(GuestAccess.get().lookupType(NativeImageGenerator.class));
+            // Staging substitutions refer to builder-side transformers by name. Use the same
+            // lookup as AnnotationSubstitutionProcessor, including optional modules such as FFM.
             for (var transformer : loader.findSubclasses(JVMCIFieldValueTransformer.class, true)) {
                 var type = GuestAccess.get().lookupType(transformer);
-                if (builderModule.equals(JVMCIReflectionUtil.getModule(type)) && !Modifier.isAbstract(type.getModifiers())) {
+                if (!Modifier.isAbstract(type.getModifiers()) && loader.findBuilderClass(transformer.getName(), JVMCIFieldValueTransformer.class) == transformer) {
                     var constructor = ReflectionUtil.lookupConstructor(true, transformer);
                     if (constructor != null) {
                         RuntimeReflection.register(transformer);

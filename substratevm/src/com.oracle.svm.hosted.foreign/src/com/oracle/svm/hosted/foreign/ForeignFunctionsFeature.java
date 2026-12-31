@@ -28,6 +28,7 @@ import static com.oracle.svm.core.invoke.MethodHandleUtils.JLI_PACKAGE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.HAS_SIDE_EFFECT;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.invoke.MethodHandles.Lookup;
 import java.lang.invoke.MethodHandles;
 import java.io.FileDescriptor;
@@ -41,8 +42,6 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
-import java.lang.reflect.Executable;
-import java.lang.reflect.Modifier;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -62,7 +61,6 @@ import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.impl.RuntimeForeignAccessSupport;
 import org.graalvm.word.LocationIdentity;
@@ -108,7 +106,6 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.methodhandles.MethodHandleLinkInfo;
 import com.oracle.svm.core.methodhandles.RuntimeMethodHandleLinker;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.thread.JavaThreads;
@@ -139,6 +136,7 @@ import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
@@ -158,7 +156,6 @@ import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
@@ -238,6 +235,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     private final Deque<AnalysisMethod> pendingRuntimeCompilationEntries = new ConcurrentLinkedDeque<>();
     private volatile FeatureImpl.BeforeAnalysisAccessImpl analysisAccess;
     private volatile Lookup implLookup;
+    private final DowncallStubFactory downcallStubFactory = new DowncallStubFactory();
+    private final DowncallStubInvokerFactory downcallStubInvokerFactory = new DowncallStubInvokerFactory();
+    private final UpcallStubFactory upcallStubFactory = new UpcallStubFactory();
     private final DirectUpcallStubFactory directUpcallStubFactory = new DirectUpcallStubFactory();
 
     private final Deque<JavaConstant> nativeEntryPointsInImageHeap = new ConcurrentLinkedDeque<>();
@@ -298,9 +298,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             return null;
         }
 
-        MethodPointer downcallStubPointer = accessSupport.ensureDowncallStubCreated(resolve);
-        assert downcallStubPointer != null;
-        return MethodRefSupport.getMethod(downcallStubPointer);
+        return accessSupport.ensureDowncallStubCreated(resolve).method();
     }
 
     private static JavaConstant toHostedConstant(JavaConstant c) {
@@ -332,27 +330,28 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             setUniverse(analysisUniverse);
         }
 
-        public MethodPointer ensureDowncallStubCreated(NativeEntryPointInfo resolve) {
+        private RegisteredStub ensureDowncallStubCreated(NativeEntryPointInfo resolve) {
             if (mayRegisterDowncallStub()) {
-                if (!foreignFunctionsRuntime.downcallStubExists(resolve)) {
-                    createStub(DowncallStubFactory.INSTANCE, resolve);
-                }
-                /*
-                 * Downcall stub invokers exist per MethodType and may be used to invoke several
-                 * downcall stubs. Ensure the invoker independently from the downcall stub
-                 * registration above: the downcall stub may already exist even though the
-                 * compatible invoker has not been created yet.
-                 */
-                ensureDowncallStubInvokerRegistered(resolve.methodType());
+                createStub(downcallStubFactory, resolve);
+                // Several stubs can share an invoker. Ensure it independently of the stub.
+                createStub(downcallStubInvokerFactory, resolve.methodType());
             }
-            return (MethodPointer) foreignFunctionsRuntime.getDowncallStubPointer(resolve);
+            RegisteredStub stub = downcallStubFactory.stubs.get(resolve);
+            if (stub == null) {
+                throw foreignFunctionsRuntime.reportMissingDowncall(resolve);
+            }
+            return stub;
         }
 
-        public CFunctionPointer ensureDowncallStubInvokerCreated(MethodType methodType) {
+        private JavaConstant ensureDowncallStubInvokerCreated(MethodType methodType) {
             if (mayRegisterDowncallStub()) {
-                ensureDowncallStubInvokerRegistered(methodType);
+                createStub(downcallStubInvokerFactory, methodType);
             }
-            return foreignFunctionsRuntime.getDowncallStubInvokerPointer(methodType);
+            RegisteredStub stub = downcallStubInvokerFactory.stubs.get(methodType);
+            if (stub == null) {
+                throw foreignFunctionsRuntime.reportMissingDowncall(methodType);
+            }
+            return stub.pointer();
         }
 
         private boolean mayRegisterDowncallStub() {
@@ -361,12 +360,6 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
              * markAnalysisFinished() and this feature's afterAnalysis() calling seal().
              */
             return !isSealed() && !BuildPhaseProvider.isAnalysisFinished();
-        }
-
-        private void ensureDowncallStubInvokerRegistered(MethodType methodType) {
-            if (!foreignFunctionsRuntime.downcallStubInvokerExists(methodType)) {
-                createStub(DowncallStubInvokerFactory.INSTANCE, methodType);
-            }
         }
 
         @Override
@@ -378,9 +371,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                 Linker.Option[] optionsCopy = options.clone();
                 runConditionalTask(condition, _ -> {
                     NativeEntryPointInfo nepi = abiUtils.makeNativeEntrypoint(sharedDesc.fd, sharedDesc.options);
-                    DowncallStub stub = createStub(DowncallStubFactory.INSTANCE, nepi);
+                    DowncallStub stub = createStub(downcallStubFactory, nepi);
                     if (stub != null) {
-                        createStub(DowncallStubInvokerFactory.INSTANCE, nepi.methodType());
+                        createStub(downcallStubInvokerFactory, nepi.methodType());
                     }
                     if (specializesDowncalls() && specializedDowncalls.putIfAbsent(sharedDesc, Boolean.TRUE) == null) {
                         createSpecializedDowncall(sharedDesc, optionsCopy);
@@ -397,7 +390,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             try {
                 LinkerOptions linkerOptions = LinkerOptions.forUpcall(desc, options);
                 SharedDesc sharedDesc = new SharedDesc(desc, linkerOptions);
-                runConditionalTask(condition, _ -> createStub(UpcallStubFactory.INSTANCE, sharedDesc));
+                runConditionalTask(condition, _ -> createStub(upcallStubFactory, sharedDesc));
             } catch (IllegalArgumentException e) {
                 throw UserError.abort(e, "Could not register upcall");
             }
@@ -430,7 +423,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                 var direct = new DirectUpcallDesc(resolved, descriptor, GuestDirectUpcalls.options(descriptor, guestOptions), signature);
                 runConditionalTask(condition, _ -> {
                     JVMCIRuntimeReflection.register(resolved.method());
-                    createStub(UpcallStubFactory.INSTANCE, signature);
+                    createStub(upcallStubFactory, signature);
                     createStub(directUpcallStubFactory, direct);
                 });
             } catch (IllegalArgumentException e) {
@@ -466,20 +459,17 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
              * there is no guarantee that this condition holds until the end of this method
              * execution.
              */
-            if (factory.stubExists(foreignFunctionsRuntime, key)) {
+            if (factory.stubs.containsKey(key)) {
                 return null;
             }
 
             U stub = factory.generateStub(analysisMetaAccess.getWrapped(), universe, key);
             AnalysisMethod analysisStub = universe.lookup(stub);
 
-            /*
-             * If 'factory.registerStub' returns 'true', then the stub created in this method
-             * execution was actually "consumed" and we need to register it as root method as well.
-             * If the return value is 'false', the stub was not consumed since a concurrent method
-             * execution created an equal stub and this execution lost the race.
-             */
-            if (factory.registerStub(foreignFunctionsRuntime, key, MethodRefSupport.createMethodPointer(analysisStub))) {
+            // Only the winning thread installs the guest pointer and registers a root.
+            JavaConstant pointer = MethodRefSupport.createGuestMethodPointer(analysisStub);
+            if (factory.stubs.putIfAbsent(key, new RegisteredStub(analysisStub, pointer)) == null) {
+                factory.registerStub(key, pointer);
                 universe.getBigbang().addRootMethod(analysisStub, false, "Foreign stub, registered in " + ForeignFunctionsFeature.class);
                 if (factory.registerAsEntryPoint()) {
                     analysisStub.registerAsNativeEntryPoint(CEntryPointData.createCustomUnpublished());
@@ -495,7 +485,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
         @Override
         public BasePhase<MidTierContext> createOptimizeSharedArenaAccessPhase(boolean hosted) {
-            VMError.guarantee(SubstrateOptions.isSharedArenaSupportEnabled(), "Support for shared arenas must be enabled");
+            VMError.guarantee(SubstrateOptions.isSharedArenaSupportEnabled(HostedOptionValues.singleton().get()), "Support for shared arenas must be enabled");
 
             PhaseSuite<MidTierContext> sharedArenaPhases = new PhaseSuite<>();
             if (hosted) {
@@ -519,7 +509,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
         @Override
         public void registerSafeArenaAccessorClass(AnalysisMetaAccess metaAccess, Class<?> klass) {
-            assert SubstrateOptions.isSharedArenaSupportEnabled();
+            assert SubstrateOptions.isSharedArenaSupportEnabled(HostedOptionValues.singleton().get());
             ForeignFunctionsFeature.this.registerSafeArenaAccessorClass(metaAccess, klass);
         }
 
@@ -546,7 +536,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return SubstrateOptions.isForeignAPIEnabled();
+        return SubstrateOptions.isForeignAPIEnabled(HostedOptionValues.singleton().get());
     }
 
     @Override
@@ -558,7 +548,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     public void afterRegistration(AfterRegistrationAccess access) {
         abiUtils = AbiUtils.create();
         accessSupport = new RuntimeForeignAccessSupportImpl();
-        foreignFunctionsRuntime = new ForeignFunctionsRuntime(abiUtils, accessSupport::ensureDowncallStubCreated,
+        foreignFunctionsRuntime = new ForeignFunctionsRuntime(abiUtils, info -> accessSupport.ensureDowncallStubCreated(info).pointer(),
                         accessSupport::ensureDowncallStubInvokerCreated, SubstrateOptions.ForeignUpcallSlots.getValue() != 0);
         ImageSingletons.add(RuntimeForeignAccessSupport.class, accessSupport);
         ImageSingletons.add(AbiUtils.class, abiUtils);
@@ -568,7 +558,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         GuestForeignFunctions.install(abiUtils, foreignFunctionsRuntime.getLinkedPool() != null);
         ImageSingletons.add(ForeignHostedSupport.class, this);
 
-        boolean sharedArenas = SubstrateOptions.isSharedArenaSupportEnabled();
+        boolean sharedArenas = SubstrateOptions.isSharedArenaSupportEnabled(HostedOptionValues.singleton().get());
         ImageSingletons.add(SharedArenaConfiguration.class, new SharedArenaConfiguration(sharedArenas));
         GuestAccess guest = GuestAccess.get();
         if (guest.isFullyIsolated()) {
@@ -611,7 +601,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         accessSupport.duringSetup(access.getMetaAccess(), access.getUniverse());
         stubRenamingSubstitutionProcessor = new ForeignStubRenamingSubstitutionProcessor();
         access.registerSubstitutionProcessor(stubRenamingSubstitutionProcessor);
-        if (SubstrateOptions.isSharedArenaSupportEnabled()) {
+        if (SubstrateOptions.isSharedArenaSupportEnabled(HostedOptionValues.singleton().get())) {
             ImageSingletons.add(SharedArenaSupport.class, new SharedArenaSupportImpl());
         }
 
@@ -693,21 +683,27 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         return new ForeignFunctionsConfigurationParser(imageClassLoader, accessSupport, canonicalLayouts);
     }
 
-    private interface StubFactory<S, T, U extends ResolvedJavaMethod> {
-        S createKey(ForeignFunctionsFeature feature, T registeredDescriptor);
-
-        U generateStub(MetaAccessProvider metaAccessProvider, AnalysisUniverse universe, S stubDescriptor);
-
-        boolean registerStub(ForeignFunctionsRuntime runtime, S stubDescriptor, MethodPointer stubPointer);
-
-        boolean stubExists(ForeignFunctionsRuntime runtime, S key);
-
-        boolean registerAsEntryPoint();
+    /*
+     * The analysis resolves a downcall to its method, while field transformers and the guest
+     * runtime tables need its absolute address. A native builder cannot hold a symbolic word as
+     * a Java object. Keep the pointer in the guest and share its constant across both uses.
+     */
+    private record RegisteredStub(AnalysisMethod method, JavaConstant pointer) {
     }
 
-    private record DowncallStubFactory() implements StubFactory<NativeEntryPointInfo, NativeEntryPointInfo, DowncallStub> {
-        private static final DowncallStubFactory INSTANCE = new DowncallStubFactory();
+    private abstract static class StubFactory<S, T, U extends ResolvedJavaMethod> {
+        final ConcurrentMap<S, RegisteredStub> stubs = new ConcurrentHashMap<>();
 
+        abstract S createKey(ForeignFunctionsFeature feature, T registeredDescriptor);
+
+        abstract U generateStub(MetaAccessProvider metaAccessProvider, AnalysisUniverse universe, S stubDescriptor);
+
+        abstract void registerStub(S stubDescriptor, JavaConstant stubPointer);
+
+        abstract boolean registerAsEntryPoint();
+    }
+
+    private static final class DowncallStubFactory extends StubFactory<NativeEntryPointInfo, NativeEntryPointInfo, DowncallStub> {
         @Override
         public NativeEntryPointInfo createKey(ForeignFunctionsFeature feature, NativeEntryPointInfo nativeEntryPointInfo) {
             return nativeEntryPointInfo;
@@ -719,17 +715,8 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, NativeEntryPointInfo stubDescriptor, MethodPointer stubPointer) {
-            if (runtime.addDowncallStubPointer(stubDescriptor, stubPointer)) {
-                GuestForeignFunctions.registerDowncall(stubDescriptor, stubPointer);
-                return true;
-            }
-            return false;
-        }
-
-        @Override
-        public boolean stubExists(ForeignFunctionsRuntime runtime, NativeEntryPointInfo key) {
-            return runtime.downcallStubExists(key);
+        public void registerStub(NativeEntryPointInfo stubDescriptor, JavaConstant stubPointer) {
+            GuestForeignFunctions.registerDowncall(stubDescriptor, stubPointer);
         }
 
         @Override
@@ -738,9 +725,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
     }
 
-    private record DowncallStubInvokerFactory() implements StubFactory<MethodType, MethodType, DowncallStubInvoker> {
-        private static final DowncallStubInvokerFactory INSTANCE = new DowncallStubInvokerFactory();
-
+    private static final class DowncallStubInvokerFactory extends StubFactory<MethodType, MethodType, DowncallStubInvoker> {
         @Override
         public MethodType createKey(ForeignFunctionsFeature feature, MethodType methodType) {
             return methodType;
@@ -753,17 +738,8 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, MethodType methodType, MethodPointer stubPointer) {
-            if (runtime.addDowncallStubInvokerPointer(methodType, stubPointer)) {
-                GuestForeignFunctions.registerInvoker(methodType, stubPointer);
-                return true;
-            }
-            return false;
-        }
-
-        @Override
-        public boolean stubExists(ForeignFunctionsRuntime runtime, MethodType methodType) {
-            return runtime.downcallStubInvokerExists(methodType);
+        public void registerStub(MethodType methodType, JavaConstant stubPointer) {
+            GuestForeignFunctions.registerInvoker(methodType, stubPointer);
         }
 
         @Override
@@ -788,9 +764,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
     }
 
-    private record UpcallStubFactory() implements StubFactory<JavaEntryPointInfo, SharedDesc, UpcallStub> {
-        private static final UpcallStubFactory INSTANCE = new UpcallStubFactory();
-
+    private static final class UpcallStubFactory extends StubFactory<JavaEntryPointInfo, SharedDesc, UpcallStub> {
         @Override
         public JavaEntryPointInfo createKey(ForeignFunctionsFeature feature, SharedDesc registeredDescriptor) {
             return feature.abiUtils.makeJavaEntryPoint(registeredDescriptor.fd, registeredDescriptor.options);
@@ -802,17 +776,8 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, JavaEntryPointInfo stubDescriptor, MethodPointer stubPointer) {
-            if (runtime.addUpcallStubPointer(stubDescriptor, stubPointer)) {
-                GuestForeignFunctions.registerUpcall(stubDescriptor, stubPointer);
-                return true;
-            }
-            return false;
-        }
-
-        @Override
-        public boolean stubExists(ForeignFunctionsRuntime runtime, JavaEntryPointInfo key) {
-            return runtime.upcallStubExists(key);
+        public void registerStub(JavaEntryPointInfo stubDescriptor, JavaConstant stubPointer) {
+            GuestForeignFunctions.registerUpcall(stubDescriptor, stubPointer);
         }
 
         @Override
@@ -822,7 +787,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     }
 
     /** Builder-side ABI selection and stub generation. Each build owns its guest binding cache. */
-    private static final class DirectUpcallStubFactory implements StubFactory<DirectUpcall, DirectUpcallDesc, UpcallStub> {
+    private static final class DirectUpcallStubFactory extends StubFactory<DirectUpcall, DirectUpcallDesc, UpcallStub> {
         private final ConcurrentMap<SharedDesc, JavaConstant> bindingsMakers = new ConcurrentHashMap<>();
 
         @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-24+25/src/java.base/share/classes/jdk/internal/foreign/abi/AbstractLinker.java#L117-L135")
@@ -861,17 +826,8 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
-        public boolean registerStub(ForeignFunctionsRuntime runtime, DirectUpcall stubDescriptor, MethodPointer stubPointer) {
-            if (runtime.addDirectUpcallStubPointer(stubDescriptor.targetDesc(), stubDescriptor.nativeJep(), stubDescriptor.nativeFd(), stubPointer)) {
-                GuestForeignFunctions.registerDirectUpcall(stubDescriptor.guestTargetDesc(), stubDescriptor.nativeJep(), stubDescriptor.guestNativeFd(), stubPointer);
-                return true;
-            }
-            return false;
-        }
-
-        @Override
-        public boolean stubExists(ForeignFunctionsRuntime runtime, DirectUpcall key) {
-            return runtime.directUpcallStubExists(key.targetDesc(), key.nativeJep(), key.nativeFd());
+        public void registerStub(DirectUpcall stubDescriptor, JavaConstant stubPointer) {
+            GuestForeignFunctions.registerDirectUpcall(stubDescriptor.guestTargetDesc(), stubDescriptor.nativeJep(), stubDescriptor.guestNativeFd(), stubPointer);
         }
 
         @Override
@@ -961,11 +917,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * analysis universe was sealed. So, we eagerly register the field as accessed.
          */
         access.registerAsRead(access.getUniverse().lookup(sessionState), "field location is killed after safepoint");
-        try {
-            initSafeArenaAccessors(access);
-        } catch (Throwable t) {
-            throw GraalError.shouldNotReachHere(t);
-        }
+        initSafeArenaAccessors(access);
     }
 
     /**
@@ -1065,8 +1017,10 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
      * callees can be excluded during verification.
      */
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+14/src/java.base/share/classes/java/nio/MappedMemoryUtils.java")
-    protected void initSafeArenaAccessors(BeforeAnalysisAccessImpl access) throws NoSuchMethodException {
-        MetaAccessProvider metaAccess = access.getMetaAccess();
+    protected void initSafeArenaAccessors(BeforeAnalysisAccessImpl access) {
+        GuestAccess guest = GuestAccess.get();
+        AnalysisMetaAccess metaAccess = access.getMetaAccess();
+        AnalysisUniverse universe = access.getUniverse();
 
         registerSafeArenaAccessorClass(metaAccess, FactoryMethodHolder.class);
         registerSafeArenaAccessorClass(metaAccess, FactoryThrowMethodHolder.class);
@@ -1077,24 +1031,23 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * Some methods that are normally part of the exception handler code for the calls to
          * checkValidStateRaw
          */
-        registerSafeArenaAccessorMethod(metaAccess, Supplier.class.getMethod("get"));
-        registerSafeArenaAccessorMethod(metaAccess, ScopedAccessError.class.getMethod("newRuntimeException"));
-        registerSafeArenaAccessorMethod(metaAccess, Throwable.class.getMethod("getMessage"));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(Throwable.class, "fillInStackTrace", int.class));
+        registerSafeArenaAccessorMethod(universe, Supplier.class, "get");
+        registerSafeArenaAccessorMethod(universe, ScopedAccessError.class, "newRuntimeException");
+        registerSafeArenaAccessorMethod(universe, Throwable.class, "getMessage");
+        registerSafeArenaAccessorMethod(universe, Throwable.class, "fillInStackTrace", int.class);
         registerSafeArenaAccessorClass(metaAccess, VMError.class);
 
         /*
          * Our uninterruptible implementations of Unsafe.setMemory0, Unsafe.copyMemory0, and
          * Unsafe.copySwapMemory0 are also safe to be called.
          */
-        registerSafeArenaAccessorMethod(metaAccess,
-                        ReflectionUtil.lookupMethod(JavaMemoryUtil.class, "copyOnHeap", Object.class, UnsignedWord.class, Object.class, UnsignedWord.class, UnsignedWord.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(JavaMemoryUtil.class, "fill", Pointer.class, UnsignedWord.class, byte.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(JavaMemoryUtil.class, "fillOnHeap", Object.class, long.class, long.class, byte.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(JavaMemoryUtil.class, "copySwapOnHeap", Object.class, long.class, Object.class, long.class, long.class, long.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(JavaMemoryUtil.class, "copySwap", Pointer.class, Pointer.class, UnsignedWord.class, UnsignedWord.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(UnmanagedMemoryUtil.class, "copy", Pointer.class, Pointer.class, UnsignedWord.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(UnmanagedMemoryUtil.class, "copy0", Pointer.class, Pointer.class, UnsignedWord.class));
+        registerSafeArenaAccessorMethod(universe, JavaMemoryUtil.class, "copyOnHeap", Object.class, UnsignedWord.class, Object.class, UnsignedWord.class, UnsignedWord.class);
+        registerSafeArenaAccessorMethod(universe, JavaMemoryUtil.class, "fill", Pointer.class, UnsignedWord.class, byte.class);
+        registerSafeArenaAccessorMethod(universe, JavaMemoryUtil.class, "fillOnHeap", Object.class, long.class, long.class, byte.class);
+        registerSafeArenaAccessorMethod(universe, JavaMemoryUtil.class, "copySwapOnHeap", Object.class, long.class, Object.class, long.class, long.class, long.class);
+        registerSafeArenaAccessorMethod(universe, JavaMemoryUtil.class, "copySwap", Pointer.class, Pointer.class, UnsignedWord.class, UnsignedWord.class);
+        registerSafeArenaAccessorMethod(universe, UnmanagedMemoryUtil.class, "copy", Pointer.class, Pointer.class, UnsignedWord.class);
+        registerSafeArenaAccessorMethod(universe, UnmanagedMemoryUtil.class, "copy0", Pointer.class, Pointer.class, UnsignedWord.class);
 
         /*
          * Calls to the following methods may remain in the @Scoped-annotated methods because they
@@ -1103,19 +1056,19 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * 'MappedMemoryUtils' must be carefully considered!
          */
         Class<?> mappedMemoryUtils = Target_java_nio_MappedMemoryUtils.class;
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(mappedMemoryUtils, "force", FileDescriptor.class, long.class, boolean.class, long.class, long.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(mappedMemoryUtils, "isLoaded", long.class, boolean.class, long.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(mappedMemoryUtils, "unload", long.class, boolean.class, long.class));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(SubstrateMappedMemoryUtils.class, "load", long.class, boolean.class, long.class));
-        registerSafeArenaAccessorMethod(metaAccess, Thread.class.getMethod("currentThread"));
-        registerSafeArenaAccessorMethod(metaAccess, JavaThreads.class.getMethod("getCurrentThreadOrNull"));
-        registerSafeArenaAccessorMethod(metaAccess, CarrierThreadAccess.class.getMethod("getCurrentThreadOrNull"));
+        registerSafeArenaAccessorMethod(universe, mappedMemoryUtils, "force", FileDescriptor.class, long.class, boolean.class, long.class, long.class);
+        registerSafeArenaAccessorMethod(universe, mappedMemoryUtils, "isLoaded", long.class, boolean.class, long.class);
+        registerSafeArenaAccessorMethod(universe, mappedMemoryUtils, "unload", long.class, boolean.class, long.class);
+        registerSafeArenaAccessorMethod(universe, SubstrateMappedMemoryUtils.class, "load", long.class, boolean.class, long.class);
+        registerSafeArenaAccessorMethod(universe, Thread.class, "currentThread");
+        registerSafeArenaAccessorMethod(universe, JavaThreads.class, "getCurrentThreadOrNull");
+        registerSafeArenaAccessorMethod(universe, CarrierThreadAccess.class, "getCurrentThreadOrNull");
 
         /*
          * The actual method checking a valid session state (if not inlined) is also safe as this
          * one would yield the error.
          */
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(MemorySessionImpl.class, "checkValidStateRaw"));
+        registerSafeArenaAccessorMethod(universe, MemorySessionImpl.class, "checkValidStateRaw");
 
         /*
          * In case of open type world, methods 'ScopedMemoryAccess.(load|store)*MemorySegment*' do
@@ -1125,28 +1078,17 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * Keep this list explicit instead of matching overrides by inheritance: the safety argument
          * only applies to the concrete JDK implementations that have been inspected.
          */
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(NativeMemorySegmentImpl.class, "unsafeGetBase"));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(NativeMemorySegmentImpl.class, "unsafeGetOffset"));
-        Class<?> heapMemorySegmentImpl = ReflectionUtil.lookupClass("jdk.internal.foreign.HeapMemorySegmentImpl");
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(heapMemorySegmentImpl, "unsafeGetOffset"));
-        for (var heapSegmentImpl : List.of(
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfByte",
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfChar",
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfShort",
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfInt",
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfLong",
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfFloat",
-                        "jdk.internal.foreign.HeapMemorySegmentImpl$OfDouble")) {
-            Class<?> concreteHeapSegmentImpl = ReflectionUtil.lookupClass(heapSegmentImpl);
-            registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(concreteHeapSegmentImpl, "unsafeGetBase"));
-            for (Method method : concreteHeapSegmentImpl.getDeclaredMethods()) {
-                if (method.isBridge() && method.isSynthetic() && method.getParameterCount() == 0 &&
-                                ((method.getName().equals("unsafeGetBase") && method.getReturnType() == Object.class) ||
-                                                (method.getName().equals("unsafeGetOffset") && method.getReturnType() == long.class))) {
-                    // The covariant bridge forwards to an accessor checked below, but may not be inlined.
-                    registerSafeArenaAccessorMethod(metaAccess, method);
-                }
-            }
+        registerSafeArenaAccessorMethod(universe, NativeMemorySegmentImpl.class, "unsafeGetBase");
+        registerSafeArenaAccessorMethod(universe, NativeMemorySegmentImpl.class, "unsafeGetOffset");
+        ResolvedJavaType heapMemorySegmentImpl = guest.lookupBootClassLoaderType("jdk.internal.foreign.HeapMemorySegmentImpl");
+        neverAccessesSharedArenaMethods.add(universe.lookup(guest.lookupMethod(heapMemorySegmentImpl, "unsafeGetOffset")));
+        for (JavaKind kind : List.of(JavaKind.Byte, JavaKind.Char, JavaKind.Short, JavaKind.Int, JavaKind.Long, JavaKind.Float, JavaKind.Double)) {
+            ResolvedJavaType impl = guest.lookupBootClassLoaderType("jdk.internal.foreign.HeapMemorySegmentImpl$Of" + kind.name());
+            ResolvedJavaType arrayType = guest.lookupType(kind.toJavaClass()).getArrayClass();
+            neverAccessesSharedArenaMethods.add(universe.lookup(JVMCIReflectionUtil.getDeclaredMethod(impl, "unsafeGetBase", arrayType)));
+            // The bridges forward to checked accessors but may not be inlined.
+            registerSafeArenaBridge(universe, impl, "unsafeGetBase", guest.lookupType(Object.class));
+            registerSafeArenaBridge(universe, impl, "unsafeGetOffset", guest.elements.primitiveLong);
         }
 
         /*
@@ -1157,9 +1099,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * safepoint check of the callee), so the shared arena phase checks the session again
          * before the access that uses the returned base or offset.
          */
-        verifySegmentAccessorImplementations(metaAccess, AbstractMemorySegmentImpl.class);
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(AbstractMemorySegmentImpl.class, "unsafeGetBase"));
-        registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(AbstractMemorySegmentImpl.class, "unsafeGetOffset"));
+        verifySegmentAccessorImplementations(universe, guest.lookupType(AbstractMemorySegmentImpl.class));
+        registerSafeArenaAccessorMethod(universe, AbstractMemorySegmentImpl.class, "unsafeGetBase");
+        registerSafeArenaAccessorMethod(universe, AbstractMemorySegmentImpl.class, "unsafeGetOffset");
 
         /*
          * The @Scoped Vector API accessors 'ScopedMemoryAccess.(load|store)*MemorySegment*' call
@@ -1171,11 +1113,18 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * 'MemorySegment.get' and 'MemorySegment.set'. These are @Scoped accessors that check the
          * session themselves, so the call cannot access the memory of a closed arena.
          */
-        Class<?> vectorSupport = ReflectionUtil.lookupClass("jdk.internal.vm.vector.VectorSupport");
-        for (Method method : vectorSupport.getDeclaredMethods()) {
+        ResolvedJavaType vectorSupport = guest.lookupBootClassLoaderType("jdk.internal.vm.vector.VectorSupport");
+        for (ResolvedJavaMethod method : vectorSupport.getDeclaredMethods(false)) {
             if (VECTOR_SUPPORT_MEMORY_ACCESSORS.contains(method.getName())) {
-                registerSafeArenaAccessorMethod(metaAccess, method);
+                neverAccessesSharedArenaMethods.add(universe.lookup(method));
             }
+        }
+    }
+
+    private void registerSafeArenaBridge(AnalysisUniverse universe, ResolvedJavaType impl, String name, ResolvedJavaType returnType) {
+        ResolvedJavaMethod bridge = JVMCIReflectionUtil.getDeclaredMethod(true, impl, name, returnType);
+        if (bridge != null && bridge.isBridge() && bridge.isSynthetic()) {
+            neverAccessesSharedArenaMethods.add(universe.lookup(bridge));
         }
     }
 
@@ -1184,16 +1133,17 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
      * implementation of {@code unsafeGetBase} and {@code unsafeGetOffset} in this hierarchy has
      * been registered as safe arena accessor.
      */
-    private void verifySegmentAccessorImplementations(MetaAccessProvider metaAccess, Class<?> klass) {
-        VMError.guarantee(klass.isSealed() || Modifier.isFinal(klass.getModifiers()), "Memory segment implementation %s must be sealed or final", klass.getName());
-        for (Method method : klass.getDeclaredMethods()) {
-            if ((method.getName().equals("unsafeGetBase") || method.getName().equals("unsafeGetOffset")) && !Modifier.isAbstract(method.getModifiers())) {
-                VMError.guarantee(neverAccessesSharedArenaMethods.contains(metaAccess.lookupJavaMethod(method)), "%s must be registered as safe arena accessor", method);
+    private void verifySegmentAccessorImplementations(AnalysisUniverse universe, ResolvedJavaType klass) {
+        var permitted = klass.getPermittedSubclasses();
+        VMError.guarantee(permitted != null || Modifier.isFinal(klass.getModifiers()), "Memory segment implementation %s must be sealed or final", klass.toJavaName());
+        for (ResolvedJavaMethod method : klass.getDeclaredMethods(false)) {
+            if ((method.getName().equals("unsafeGetBase") || method.getName().equals("unsafeGetOffset")) && !method.isAbstract()) {
+                VMError.guarantee(neverAccessesSharedArenaMethods.contains(universe.lookup(method)), "%s must be registered as safe arena accessor", method);
             }
         }
-        if (klass.isSealed()) {
-            for (Class<?> subclass : klass.getPermittedSubclasses()) {
-                verifySegmentAccessorImplementations(metaAccess, subclass);
+        if (permitted != null) {
+            for (var subclass : permitted) {
+                verifySegmentAccessorImplementations(universe, subclass.resolve(klass));
             }
         }
     }
@@ -1206,8 +1156,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         neverAccessesSharedArena.add(metaAccess.lookupJavaType(klass));
     }
 
-    protected void registerSafeArenaAccessorMethod(MetaAccessProvider metaAccess, Executable method) {
-        neverAccessesSharedArenaMethods.add(metaAccess.lookupJavaMethod(method));
+    private void registerSafeArenaAccessorMethod(AnalysisUniverse universe, Class<?> holder, String name, Class<?>... parameterTypes) {
+        GuestAccess guest = GuestAccess.get();
+        neverAccessesSharedArenaMethods.add(universe.lookup(guest.lookupMethod(guest.lookupType(holder), name, parameterTypes)));
     }
 
     public EconomicSet<ResolvedJavaType> getNeverAccessesSharedArena() {
@@ -1233,7 +1184,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
          * graph builder plugin such that the invocation can already be replaced during bytecode
          * parsing where the call is still virtual (and thus, an invocation plugin won't trigger).
          */
-        if (!SubstrateOptions.isSharedArenaSupportEnabled() || !RuntimeCompilation.isEnabled()) {
+        if (!SubstrateOptions.isSharedArenaSupportEnabled(HostedOptionValues.singleton().get()) || !RuntimeCompilation.isEnabled()) {
             return;
         }
 
@@ -1375,16 +1326,16 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
     public int getCreatedDowncallStubsCount() {
         assert accessSupport.isSealed();
-        return foreignFunctionsRuntime.getDowncallStubsCount();
+        return downcallStubFactory.stubs.size();
     }
 
     public int getCreatedUpcallStubsCount() {
         assert accessSupport.isSealed();
-        return foreignFunctionsRuntime.getUpcallStubsCount();
+        return upcallStubFactory.stubs.size();
     }
 
     public int getCreatedDirectUpcallStubsCount() {
         assert accessSupport.isSealed();
-        return foreignFunctionsRuntime.getDirectUpcallStubsCount();
+        return directUpcallStubFactory.stubs.size();
     }
 }

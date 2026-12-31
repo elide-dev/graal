@@ -46,8 +46,8 @@ import com.oracle.svm.core.graal.snippets.CFunctionSnippets;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
@@ -122,22 +122,21 @@ class DowncallStub extends ForeignStub {
     }
 
     private final NativeEntryPointInfo nepi;
+    private final List<AnnotationValue> injectedAnnotations;
 
     DowncallStub(NativeEntryPointInfo nepi, MetaAccessProvider metaAccess) {
         super(stubName(nepi),
                         metaAccess.lookupJavaType(DowncallStubsHolder.class),
                         createSignature(metaAccess, nepi.methodType()));
         this.nepi = nepi;
+        // Resolve the annotation in the current guest, just as for LowLevelUpcallStub.
+        injectedAnnotations = nepi.allowHeapAccess() ? List.of(newAnnotationValue(GuestAccess.elements().Uninterruptible,
+                        "reason", "See DowncallStub.getInjectedAnnotations.", "calleeMustBe", false)) : List.of();
     }
 
     MethodType getMethodType() {
         return nepi.methodType();
     }
-
-    private static final List<AnnotationValue> INJECTED_ANNOTATIONS_FOR_ALLOW_HEAP_ACCESS = List.of(
-                    newAnnotationValue(GuestAccess.elements().Uninterruptible,
-                                    "reason", "See DowncallStub.getInjectedAnnotations.",
-                                    "calleeMustBe", false));
 
     @Override
     public List<AnnotationValue> getInjectedAnnotations() {
@@ -147,10 +146,7 @@ class DowncallStub extends ForeignStub {
          * ensure that no safepoint is generated in the stub, so that a GC cannot move the backing
          * object while the native pointer to it still exists.
          */
-        if (nepi.allowHeapAccess()) {
-            return INJECTED_ANNOTATIONS_FOR_ALLOW_HEAP_ACCESS;
-        }
-        return List.of();
+        return injectedAnnotations;
     }
 
     @Override
@@ -182,8 +178,8 @@ class DowncallStub extends ForeignStub {
         ValueNode captureAddress = null;
         if (nepi.capturesCallState()) {
             captureFunction = ForeignFunctionsFeature.CAPTURE_CALL_STATE;
-            captureMask = kit.createLoadField(runtimeNep,
-                            kit.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(Target_jdk_internal_foreign_abi_NativeEntryPoint.class, "captureMask")));
+            var entryPoint = GuestAccess.get().lookupType(Target_jdk_internal_foreign_abi_NativeEntryPoint.class);
+            captureMask = kit.createLoadField(runtimeNep, method.getUniverse().lookup(JVMCIReflectionUtil.getUniqueDeclaredField(entryPoint, "captureMask")));
             captureAddress = adapted.getArgument(AbiUtils.Adapter.Extracted.CaptureBufferAddress);
         }
 

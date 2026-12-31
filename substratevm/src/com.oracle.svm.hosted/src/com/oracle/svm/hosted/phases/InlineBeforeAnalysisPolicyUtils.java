@@ -163,7 +163,7 @@ public final class InlineBeforeAnalysisPolicyUtils {
     public final int optionScopedAllowedNodes = Options.InlineBeforeAnalysisScopedAllowedNodes.getValue();
     public final int optionScopedAllowedInvokes = Options.InlineBeforeAnalysisScopedAllowedInvokes.getValue();
 
-    public final boolean optionForeignAPISupport = SubstrateOptions.isForeignAPIEnabled();
+    public final boolean optionForeignAPISupport = SubstrateOptions.isForeignAPIEnabled(HostedOptionValues.singleton().get());
 
     /**
      * Contains methods that are explicitly registered as method handle intrinsification roots.

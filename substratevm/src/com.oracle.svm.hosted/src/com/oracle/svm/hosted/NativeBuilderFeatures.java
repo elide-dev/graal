@@ -120,7 +120,6 @@ final class NativeBuilderFeatures {
                     "com.oracle.svm.core.posix.debug.PosixPerfSubstrateDebugInfoFeature",
                     "com.oracle.svm.core.posix.linux.LinuxPLTGOTFeature",
                     "com.oracle.svm.graal.pltgot.amd64.PLTGOTAMD64Lowerings",
-                    "com.oracle.svm.hosted.foreign.ForeignFunctionsFeature",
                     "com.oracle.svm.hosted.image.NativeImageDebugInfoFeature",
                     "com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupportAppLayerFeature",
                     "com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupportBaseLayerFeature",
@@ -152,15 +151,15 @@ final class NativeBuilderFeatures {
 
     static void validate(Platform platform, NativeImageKind kind, boolean layered, OptionValues options) {
         // Read the application options directly. @Fold helpers describe the bootstrap image.
-        UserError.guarantee(GuestAccess.get().isFullyIsolated() && platform instanceof Platform.LINUX_AMD64 && !layered && kind == NativeImageKind.EXECUTABLE,
-                        "The native CE builder requires an isolated guest and a single Linux AMD64 executable");
+        UserError.guarantee(GuestAccess.get().isFullyIsolated() && platform instanceof Platform.LINUX_AMD64 && !layered &&
+                        (kind == NativeImageKind.EXECUTABLE || kind == NativeImageKind.STATIC_LIBRARY || kind == NativeImageKind.SHARED_LIBRARY),
+                        "The native CE builder requires an isolated guest and a single Linux AMD64 executable or library");
         UserError.guarantee(SubstrateOptions.SupportedGCs.getValue(options).values().equals(List.of(GCOptionValue.Serial.getValue())),
                         "The native CE builder requires --gc=serial");
         UserError.guarantee(SubstrateOptions.CompilerBackend.getValue(options).equals("lir") && !CodeCompressionOptions.ConcealedOptions.EnableCodeCompression.getValue(options),
                         "The native CE builder requires the LIR backend without code compression");
-        UserError.guarantee(!SubstrateOptions.ConcealedOptions.RelativeCodePointers.getValue(options) && Boolean.FALSE.equals(SubstrateOptions.ConcealedOptions.ForeignAPISupport.getValue(options)) &&
-                        !SubstrateOptions.SharedArenaSupport.getValue(options),
-                        "The native CE builder requires -H:-RelativeCodePointers -H:-ForeignAPISupport -H:-SharedArenaSupport");
+        UserError.guarantee(SubstrateOptions.ConcealedOptions.RelativeCodePointers.getValue(options) == SubstrateOptions.useRelativeCodePointers(),
+                        "The application and native CE builder must use the same RelativeCodePointers setting");
         UserError.guarantee(SubstrateOptions.ClosedTypeWorld.getValue(options) && SubstrateOptions.ClosedTypeWorldHubLayout.getValue(options),
                         "The native CE builder requires a closed type world and closed hub layout");
         UserError.guarantee(!RuntimeClassLoading.Options.RuntimeClassLoading.getValue(options) && !SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options),

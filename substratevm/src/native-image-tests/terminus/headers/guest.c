@@ -23,12 +23,21 @@
  * questions.
  */
 
+#include <signal.h>
 #include <stdio.h>
 #include "guest_api.h"
 
 int main(void) {
     graal_isolatethread_t *thread;
+    /* Executables install a SIGPIPE handler. A library must leave the client's disposition alone. */
+    if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
+        return 1;
+    }
     if (graal_create_isolate(NULL, NULL, &thread) != 0) {
+        return 1;
+    }
+    if (signal(SIGPIPE, SIG_DFL) != SIG_DFL) {
+        fputs("Unexpected SIGPIPE handler after isolate creation\n", stderr);
         return 1;
     }
     uint32_t (*checked)(graal_isolatethread_t *, const char *, guest_token) = guest_add;

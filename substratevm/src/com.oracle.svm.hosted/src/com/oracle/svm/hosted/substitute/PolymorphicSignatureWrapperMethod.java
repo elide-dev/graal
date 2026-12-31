@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.substitute;
 
-import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
 
 import java.lang.invoke.MethodHandle;
@@ -45,6 +44,7 @@ import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.AnnotatedWrapper;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -165,47 +165,41 @@ public class PolymorphicSignatureWrapperMethod implements ResolvedJavaMethod, Gr
                 case Long:
                     ValueNode methodHandleOrMemberName;
                     AnalysisMethod unboxMethod;
-                    try {
-                        switch (substitutionBaseMethod.getName()) {
-                            case "invokeBasic":
-                            case "invokeExact":
-                            case "invoke":
+                    switch (substitutionBaseMethod.getName()) {
+                        case "invokeBasic":
+                        case "invokeExact":
+                        case "invoke":
+                            /*
+                             * Crema returns a type based on the form's vmentry. See
+                             * CremaSupportImpl.invokeBasic*
+                             */
+                            boolean crema = RuntimeClassLoading.isSupported();
+                            methodHandleOrMemberName = receiver;
+                            unboxMethod = lookupUnboxMethod(method, returnKind + (crema ? "UnboxCrema" : "Unbox"), MethodHandle.class);
+                            break;
+                        case "linkToVirtual":
+                        case "linkToStatic":
+                        case "linkToInterface":
+                        case "linkToSpecial":
+                            if (RuntimeClassLoading.isSupported()) {
                                 /*
-                                 * Crema returns a type based on the form's vmentry. See
-                                 * CremaSupportImpl.invokeBasic*
+                                 * Crema already applies the conversion. See
+                                 * CremaSupportImpl.linkTo*
                                  */
-                                boolean crema = RuntimeClassLoading.isSupported();
-                                methodHandleOrMemberName = receiver;
-                                unboxMethod = kit.getMetaAccess().lookupJavaMethod(
-                                                MethodHandleUtils.getUnboxMethod(returnKind, crema, Object.class, MethodHandle.class));
-                                break;
-                            case "linkToVirtual":
-                            case "linkToStatic":
-                            case "linkToInterface":
-                            case "linkToSpecial":
-                                if (RuntimeClassLoading.isSupported()) {
-                                    /*
-                                     * Crema already applies the conversion. See
-                                     * CremaSupportImpl.linkTo*
-                                     */
-                                    unboxMethod = null;
-                                    methodHandleOrMemberName = null;
-                                } else {
-                                    methodHandleOrMemberName = args.getLast();
-                                    unboxMethod = kit.getMetaAccess().lookupJavaMethod(
-                                                    MethodHandleUtils.getUnboxMethod(returnKind, false, Object.class, Target_java_lang_invoke_MemberName.class));
-                                }
-                                break;
-                            case "linkToNative": {
+                                unboxMethod = null;
+                                methodHandleOrMemberName = null;
+                            } else {
                                 methodHandleOrMemberName = args.getLast();
-                                unboxMethod = kit.getMetaAccess().lookupJavaMethod(MethodHandleUtils.getUnboxForeignMethod(returnKind));
-                                break;
+                                unboxMethod = lookupUnboxMethod(method, returnKind + "Unbox", Target_java_lang_invoke_MemberName.class);
                             }
-                            default:
-                                throw shouldNotReachHereUnexpectedInput(substitutionBaseMethod.getName()); // ExcludeFromJacocoGeneratedReport
+                            break;
+                        case "linkToNative": {
+                            methodHandleOrMemberName = args.getLast();
+                            unboxMethod = lookupUnboxMethod(method, returnKind + "UnboxForeign", Object.class);
+                            break;
                         }
-                    } catch (NoSuchMethodException e) {
-                        throw shouldNotReachHere(e);
+                        default:
+                            throw shouldNotReachHereUnexpectedInput(substitutionBaseMethod.getName()); // ExcludeFromJacocoGeneratedReport
                     }
                     if (unboxMethod != null) {
                         assert methodHandleOrMemberName != null;
@@ -221,6 +215,11 @@ public class PolymorphicSignatureWrapperMethod implements ResolvedJavaMethod, Gr
         kit.createReturn(retVal, returnKind);
 
         return kit.finalizeGraph();
+    }
+
+    private static AnalysisMethod lookupUnboxMethod(AnalysisMethod caller, String name, Class<?> parameterType) {
+        GuestAccess guest = GuestAccess.get();
+        return caller.getUniverse().lookup(guest.lookupMethod(guest.lookupType(MethodHandleUtils.class), name, Object.class, parameterType));
     }
 
     /**

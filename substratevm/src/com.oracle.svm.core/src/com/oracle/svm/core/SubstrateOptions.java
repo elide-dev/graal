@@ -54,7 +54,6 @@ import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.UnmodifiableEconomicMap;
-import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platform.HOSTED_ONLY;
@@ -171,6 +170,11 @@ public class SubstrateOptions {
     @APIOption(name = "static-lib")//
     @Option(help = "Build a static library with C entry points")//
     public static final HostedOptionKey<Boolean> StaticLibrary = new HostedOptionKey<>(false);
+
+    /** The compiled image builder is itself an executable, even when the application is a library. */
+    public static boolean isLibrary(OptionValues values) {
+        return SharedLibrary.getValue(values) || StaticLibrary.getValue(values);
+    }
 
     @APIOption(name = "static")//
     @Option(help = "Build statically linked executable (requires static libc and zlib)")//
@@ -1453,7 +1457,7 @@ public class SubstrateOptions {
         @Override
         public Boolean getValue(OptionValues values) {
             if (!hasBeenSet(values)) {
-                return isExecutableHelper();
+                return isExecutableHelper(values);
             }
             return super.getValue(values);
         }
@@ -1932,14 +1936,19 @@ public class SubstrateOptions {
         if (key.getValue() < 0 || key.getValue() > 1_048_576) {
             throw UserError.invalidOptionValue(key, key.getValue(), "Expected a slot count between 0 and 1048576.");
         }
-        if (key.getValue() > 0 && !isForeignAPIEnabled()) {
+        if (key.getValue() > 0 && !isForeignAPIEnabled(HostedOptionValues.singleton().get())) {
             throw UserError.invalidOptionValue(key, key.getValue(), "Linked upcalls require the Foreign Function and Memory API.");
         }
     });
 
     @Fold
     public static boolean isForeignAPIEnabled() {
-        Boolean value = ConcealedOptions.ForeignAPISupport.getValue();
+        return isForeignAPIEnabled(HostedOptionValues.singleton().get());
+    }
+
+    /** Hosted code must read the application's options even when the builder itself uses FFM. */
+    public static boolean isForeignAPIEnabled(OptionValues options) {
+        Boolean value = ConcealedOptions.ForeignAPISupport.getValue(options);
         if (value != null) {
             return value;
         }
@@ -1955,10 +1964,14 @@ public class SubstrateOptions {
 
     @Fold
     public static boolean isSharedArenaSupportEnabled() {
-        if (!isForeignAPIEnabled() || !SubstrateOptions.SharedArenaSupport.getValue()) {
+        return isSharedArenaSupportEnabled(HostedOptionValues.singleton().get());
+    }
+
+    public static boolean isSharedArenaSupportEnabled(OptionValues options) {
+        if (!isForeignAPIEnabled(options) || !SharedArenaSupport.getValue(options)) {
             return false;
         }
-        if (SubstrateOptions.SharedArenaSupport.hasBeenSet()) {
+        if (SharedArenaSupport.hasBeenSet(options)) {
             return true;
         }
         return supportsSharedArenasByDefault();
@@ -2038,14 +2051,18 @@ public class SubstrateOptions {
         return IsolateArgumentParser.singleton().getBooleanOptionValue(optionIndex);
     }
 
+    @Fold
+    static boolean isExecutableHelper() {
+        return isExecutableHelper(HostedOptionValues.singleton().get());
+    }
+
     /**
      * When building the initial layer, it's impossible to know if the application layer will be an
      * executable, or a shared library. For this reason, the exit handlers should always be
      * installed in the initial layer and the decision to run it or not is delayed to run time.
      */
-    @Fold
-    static boolean isExecutableHelper() {
-        return ImageLayerBuildingSupport.buildingInitialLayer() || ImageInfo.isExecutable();
+    private static boolean isExecutableHelper(OptionValues values) {
+        return ImageLayerBuildingSupport.buildingInitialLayer() || (!ImageLayerBuildingSupport.buildingSharedLayer() && !isLibrary(values));
     }
 
     public static class TruffleStableOptions {
