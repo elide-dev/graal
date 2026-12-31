@@ -50,7 +50,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 /**
  * This singleton persists all the modules from the {@code bootLayer} of the shared layers and
- * allows to loads them in the extension layers. This is needed for the {@code RuntimeModuleSupport}
+ * allows to loads them in the extension layers. This is needed for the {@code RuntimeBootLayer}
  * that contains the runtime bootLayer and is only installed in the application layer.
  */
 @Platforms(Platform.HOSTED_ONLY.class)
