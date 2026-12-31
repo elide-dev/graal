@@ -270,7 +270,7 @@ public final class OpenTypeWorldDispatchTableSnippets extends SubstrateTemplates
         @Override
         public void lower(LoadOpenTypeWorldDispatchTableStartingOffset node, LoweringTool tool) {
             SharedMethod target = node.getTarget();
-            int vtableStartingOffset = KnownOffsets.singleton().getVTableBaseOffset();
+            int vtableStartingOffset = KnownOffsets.forCompilation().getVTableBaseOffset();
             if (target != null) {
                 /*
                  * Update target to point to indirect call target. The indirect call target is

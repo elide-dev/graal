@@ -51,6 +51,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -74,6 +75,16 @@ public final class KnownOffsets {
 
     @Fold
     public static KnownOffsets singleton() {
+        return ImageSingletons.lookup(KnownOffsets.class);
+    }
+
+    /** Compiler accesses must use the target layout even when the compiler itself is an image. */
+    public static KnownOffsets forCompilation() {
+        return SubstrateUtil.NATIVE_BUILDER ? hostedOffsets() : singleton();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static KnownOffsets hostedOffsets() {
         return ImageSingletons.lookup(KnownOffsets.class);
     }
 

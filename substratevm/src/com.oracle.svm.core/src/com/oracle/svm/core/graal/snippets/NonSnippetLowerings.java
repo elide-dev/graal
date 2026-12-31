@@ -155,7 +155,7 @@ public abstract class NonSnippetLowerings {
 
         lowerings.put(GetClassNode.class, new GetClassLowering());
 
-        KnownOffsets knownOffsets = KnownOffsets.singleton();
+        KnownOffsets knownOffsets = KnownOffsets.forCompilation();
         InvokeLowering invokeLowering = new InvokeLowering(runtimeConfig, verifyTypes, knownOffsets);
         lowerings.put(InvokeNode.class, invokeLowering);
         lowerings.put(InvokeWithExceptionNode.class, invokeLowering);

@@ -654,7 +654,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
          */
         crb.recordIndirectCall(startPos, masm.position(), null, state);
 
-        KnownOffsets knownOffsets = KnownOffsets.singleton();
+        KnownOffsets knownOffsets = KnownOffsets.forCompilation();
         masm.movq(new AMD64Address(anchor, knownOffsets.getJavaFrameAnchorLastIPOffset()), lastJavaIP);
         masm.movq(new AMD64Address(anchor, knownOffsets.getJavaFrameAnchorLastSPOffset()), AMD64.rsp);
 
