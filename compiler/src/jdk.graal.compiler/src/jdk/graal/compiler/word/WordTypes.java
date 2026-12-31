@@ -75,13 +75,18 @@ public class WordTypes {
     private final JavaKind wordKind;
 
     public WordTypes(MetaAccessProvider metaAccess, JavaKind wordKind) {
-        this.wordKind = wordKind;
-        this.wordBaseType = metaAccess.lookupJavaType(WordBase.class);
-        this.wordImplType = metaAccess.lookupJavaType(Word.class);
-        this.objectAccessType = metaAccess.lookupJavaType(ObjectAccess.class);
-        this.barrieredAccessType = metaAccess.lookupJavaType(BarrieredAccess.class);
+        this(wordKind, metaAccess.lookupJavaType(WordBase.class), metaAccess.lookupJavaType(Word.class), metaAccess.lookupJavaType(ObjectAccess.class),
+                        metaAccess.lookupJavaType(BarrieredAccess.class));
+        wordImplType.initialize();
+    }
 
-        this.wordImplType.initialize();
+    /** Use already resolved word types when the compiler is being prepared for a different VM. */
+    protected WordTypes(JavaKind wordKind, ResolvedJavaType wordBaseType, ResolvedJavaType wordImplType, ResolvedJavaType objectAccessType, ResolvedJavaType barrieredAccessType) {
+        this.wordKind = wordKind;
+        this.wordBaseType = wordBaseType;
+        this.wordImplType = wordImplType;
+        this.objectAccessType = objectAccessType;
+        this.barrieredAccessType = barrieredAccessType;
     }
 
     /**

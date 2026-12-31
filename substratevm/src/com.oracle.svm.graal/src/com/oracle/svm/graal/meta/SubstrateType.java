@@ -232,7 +232,8 @@ public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnn
 
     @Override
     public boolean isArray() {
-        return DynamicHub.toClass(hub).isArray();
+        // During guest setup the hub and the Class mirror are still separate objects.
+        return SubstrateUtil.HOSTED ? hub.getComponentHub() != null : DynamicHub.toClass(hub).isArray();
     }
 
     @Override
