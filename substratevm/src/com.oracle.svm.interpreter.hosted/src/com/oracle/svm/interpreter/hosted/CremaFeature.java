@@ -154,6 +154,10 @@ public class CremaFeature implements InternalFeature {
             accessImpl.registerAsRoot(enterDirectInterpreterStub, true, "stub for interpreter");
 
             if (InterpreterForeignFunctionsSupport.isAvailable()) {
+                if (GuestAccess.get().isFullyIsolated()) {
+                    /* Even an image without a direct FFM caller installs an upcall entry point. */
+                    accessImpl.rescanConstant(GuestImageSingletonSupport.lookup(InterpreterForeignFunctionsSupport.class), new OtherReason("Crema foreign upcall support"));
+                }
                 AnalysisMethod enterInterpreterForFFMUpcallTarget = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, declaringClass,
                                 "enterInterpreterForFFMUpcall", Pointer.class, Isolate.class, Pointer.class);
                 CEntryPointData entryPointData = CEntryPointData.create(enterInterpreterForFFMUpcallTarget);
