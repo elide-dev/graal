@@ -42,6 +42,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.word.Pointer;
 
@@ -89,6 +90,7 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
 /**
@@ -335,27 +337,25 @@ public class CremaFeature implements InternalFeature {
     public void beforeCompilation(BeforeCompilationAccess access) {
         FeatureImpl.BeforeCompilationAccessImpl accessImpl = (FeatureImpl.BeforeCompilationAccessImpl) access;
         HostedUniverse hUniverse = accessImpl.getUniverse();
-        BuildTimeInterpreterUniverse iUniverse = BuildTimeInterpreterUniverse.singleton();
+        ScanReason reason = new OtherReason("Manual rescan triggered before compilation from " + CremaFeature.class);
         ResolvedJavaField vtableHolderField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(InterpreterResolvedObjectType.class), VTABLE_HOLDER_FIELD);
-
-        for (HostedMethod method : hUniverse.getMethods()) {
-            InterpreterResolvedJavaMethod iMethod = iUniverse.getMethod(method);
-            if (iMethod == null) {
-                continue;
-            }
-            if (method.hasVTableIndex()) {
-                iMethod.setVTableIndex(method.getVTableIndex());
-            } else if (!(method.isStatic() || method.isConstructor()) && (method.isPrivate() || method.isFinal() || method.getDeclaringClass().isFinalFlagSet())) {
-                /*
-                 * This helps when such methods are called with call kind VTABLE_LOOKUP. Most crema
-                 * paths ensure those methods will end up being called with call kind DIRECT, but
-                 * setting this up anyway makes the crema call path more robust.
-                 */
-                iMethod.setVTableIndex(VTBL_NO_DISPATCH);
-            }
+        GuestInterpreterMetadata guestMetadata = InterpreterHostedSupportImpl.singleton().guestMetadata();
+        if (guestMetadata != null) {
+            guestMetadata.prepareDispatch(accessImpl, vtableHolderField, reason);
+            installGuestEntryPoints(accessImpl, hUniverse);
+            return;
         }
 
-        ScanReason reason = new OtherReason("Manual rescan triggered before compilation from " + CremaFeature.class);
+        BuildTimeInterpreterUniverse iUniverse = BuildTimeInterpreterUniverse.singleton();
+        for (HostedMethod method : hUniverse.getMethods()) {
+            InterpreterResolvedJavaMethod iMethod = iUniverse.getMethod(method);
+            if (iMethod != null) {
+                int index = interpreterVTableIndex(method);
+                if (index != InterpreterResolvedJavaMethod.VTBL_UNINITIALIZED) {
+                    iMethod.setVTableIndex(index);
+                }
+            }
+        }
         for (HostedType hType : hUniverse.getTypes()) {
             iUniverse.mirrorSVMVTable(hType, objectType -> accessImpl.getHeapScanner().rescanField(objectType, vtableHolderField, reason));
         }
@@ -374,6 +374,40 @@ public class CremaFeature implements InternalFeature {
                         MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVarargsNonVirtualWrapper)),
                         MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallArrayNonVirtualWrapper)),
                         MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVaListNonVirtualWrapper)));
+    }
+
+    static int interpreterVTableIndex(HostedMethod method) {
+        if (method.hasVTableIndex()) {
+            return method.getVTableIndex();
+        }
+        /* A private or final instance method can still be called with VTABLE_LOOKUP. */
+        if (!(method.isStatic() || method.isConstructor()) && (method.isPrivate() || method.isFinal() || method.getDeclaringClass().isFinalFlagSet())) {
+            return VTBL_NO_DISPATCH;
+        }
+        return InterpreterResolvedJavaMethod.VTBL_UNINITIALIZED;
+    }
+
+    private void installGuestEntryPoints(FeatureImpl.BeforeCompilationAccessImpl access, HostedUniverse universe) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant crema = GuestImageSingletonSupport.lookup(CremaSupport.class);
+        access.registerAsImmutable(crema);
+        guest.invoke(guest.lookupMethod(guest.lookupType(CremaSupport.class), "setEnterDirectInterpreterStubEntryPoint", CFunctionPointer.class), crema,
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterDirectInterpreterStub)));
+        if (InterpreterForeignFunctionsSupport.isAvailable()) {
+            JavaConstant ffi = GuestImageSingletonSupport.lookup(InterpreterForeignFunctionsSupport.class);
+            access.registerAsImmutable(ffi);
+            guest.invoke(guest.lookupMethod(guest.lookupType(InterpreterForeignFunctionsSupport.class), "setUpcallStubPointer", CFunctionPointer.class), ffi,
+                            MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterForFFMUpcall)));
+        }
+        var setWrappers = guest.lookupMethod(guest.lookupType(InterpreterSupport.class), "setInterpreterJNIUpcallWrapperEntryPoints",
+                        CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class);
+        guest.invoke(setWrappers, GuestImageSingletonSupport.lookup(InterpreterSupport.class),
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVarargsVirtualWrapper)),
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallArrayVirtualWrapper)),
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVaListVirtualWrapper)),
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVarargsNonVirtualWrapper)),
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallArrayNonVirtualWrapper)),
+                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVaListNonVirtualWrapper)));
     }
 
     /**
