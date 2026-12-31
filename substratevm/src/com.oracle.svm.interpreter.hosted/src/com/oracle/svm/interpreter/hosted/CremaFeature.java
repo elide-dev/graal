@@ -335,7 +335,7 @@ public class CremaFeature implements InternalFeature {
         ScanReason reason = new OtherReason("Manual rescan triggered before compilation from " + CremaFeature.class);
         ResolvedJavaField vtableHolderField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(InterpreterResolvedObjectType.class), VTABLE_HOLDER_FIELD);
         GuestInterpreterMetadata guestMetadata = InterpreterHostedSupportImpl.singleton().guestMetadata();
-        if (guestMetadata != null) {
+        if (GuestAccess.get().isFullyIsolated()) {
             guestMetadata.prepareDispatch(accessImpl, vtableHolderField, reason);
             installGuestEntryPoints(accessImpl, hUniverse);
             return;
@@ -414,7 +414,7 @@ public class CremaFeature implements InternalFeature {
             reportSuperConstructors(accessImpl);
         }
         GuestInterpreterMetadata guestMetadata = InterpreterHostedSupportImpl.singleton().guestMetadata();
-        if (guestMetadata != null) {
+        if (GuestAccess.get().isFullyIsolated()) {
             guestMetadata.finishFieldLayout(accessImpl.getUniverse());
             return;
         }
