@@ -4091,7 +4091,7 @@ suite = {
                         "Target_jdk_internal_module_ModuleBootstrap", "Target_jdk_internal_module_ModulePatcher",
                         "Target_jdk_internal_module_ModulePatcher_PatchedModuleReader",
                         "Target_jdk_internal_module_ModuleReferences_JarModuleReader", "Target_jdk_internal_module_ModuleReferences_SafeCloseModuleReader",
-                        "BacktraceDecoder", "BacktraceHolder", "BacktraceVisitor", "BuildStackTraceVisitor",
+                        "BacktraceDecoder", "BacktraceHolder", "BacktraceVisitor", "BacktraceVisitor.CapturedException", "BuildStackTraceVisitor",
                         "BuiltinClassLoaderSubstitutionsSupport", "ClassLoaderHelper", "ClassValueSupport",
                         "DirectByteBufferUtil", "DirectMemoryAccessors", "ForeignDisabled",
                         "ForeignDisabledSubstitutions", "GetCallerClassVisitor",
