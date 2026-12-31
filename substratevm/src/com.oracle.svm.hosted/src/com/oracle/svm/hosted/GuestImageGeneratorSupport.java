@@ -675,13 +675,13 @@ final class GuestImageGeneratorSupport {
      */
     static void setupTargetDescription(SubstrateTarget target) {
         ByteOrder order = target.arch.getByteOrder();
-        ImageSingletons.add(SubstrateGuestTarget.class, new SubstrateGuestTarget(target.wordSize, order));
+        ImageSingletons.add(SubstrateGuestTarget.class, new SubstrateGuestTarget(target.wordSize, target.stackAlignment, order));
         GuestAccess access = GuestAccess.get();
         if (access.isFullyIsolated()) {
             ResolvedJavaType type = access.lookupType(SubstrateGuestTarget.class);
-            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveInt, access.elements.java_nio_ByteOrder);
+            ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveInt, access.elements.primitiveInt, access.elements.java_nio_ByteOrder);
             JavaConstant byteOrder = JVMCIReflectionUtil.readStaticField(access.elements.java_nio_ByteOrder, order.toString());
-            GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forInt(target.wordSize), byteOrder));
+            GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forInt(target.wordSize), JavaConstant.forInt(target.stackAlignment), byteOrder));
         }
     }
 

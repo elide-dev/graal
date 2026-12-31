@@ -41,10 +41,12 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 public class SubstrateGuestTarget {
 
     private final int wordSize;
+    private final int stackAlignment;
     private final ByteOrder byteOrder;
 
-    public SubstrateGuestTarget(int wordSize, ByteOrder byteOrder) {
+    public SubstrateGuestTarget(int wordSize, int stackAlignment, ByteOrder byteOrder) {
         this.wordSize = wordSize;
+        this.stackAlignment = stackAlignment;
         this.byteOrder = byteOrder;
     }
 
@@ -56,6 +58,11 @@ public class SubstrateGuestTarget {
     @GuestFold
     public static int getWordSize() {
         return singleton().wordSize;
+    }
+
+    @GuestFold
+    public static int getStackAlignment() {
+        return singleton().stackAlignment;
     }
 
     @GuestFold

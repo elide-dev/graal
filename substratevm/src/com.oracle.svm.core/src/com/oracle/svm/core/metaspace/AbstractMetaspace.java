@@ -46,11 +46,10 @@ import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.guest.staging.util.PreallocatedExceptions;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 /**
  * Common support for allocating runtime metadata objects in memory that is not part of the
@@ -68,7 +67,7 @@ public abstract class AbstractMetaspace implements Metaspace {
         }
     }
 
-    @Fold
+    @GuestFold
     public static AbstractMetaspace singleton() {
         return (AbstractMetaspace) Metaspace.singleton();
     }

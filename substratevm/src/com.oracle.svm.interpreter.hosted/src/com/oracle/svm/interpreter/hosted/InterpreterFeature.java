@@ -44,6 +44,7 @@ import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.UninterruptibleGuestValue;
@@ -56,6 +57,7 @@ import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.core.InvalidMethodPointerHandler;
+import com.oracle.svm.guest.staging.core.thread.ThreadListener;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.stack.ThreadStackPrinter;
 import com.oracle.svm.core.thread.ThreadListenerSupport;
@@ -88,6 +90,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
@@ -109,6 +112,7 @@ import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.DebugInfo;
 import jdk.vm.ci.code.site.Call;
 import jdk.vm.ci.code.site.Infopoint;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.Local;
 import jdk.vm.ci.meta.LocalVariableTable;
@@ -239,19 +243,28 @@ public class InterpreterFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ThreadListenerSupport.get().register(new ThreadListenerThreadLocalHandlesAllocator());
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            ResolvedJavaMethod register = guest.lookupMethod(guest.lookupType(ThreadListenerSupport.class), "register", ThreadListener.class);
+            JavaConstant allocator = JVMCIReflectionUtil.newInstance(guest.lookupType(ThreadListenerThreadLocalHandlesAllocator.class));
+            guest.invoke(register, GuestImageSingletonSupport.lookup(ThreadListenerSupport.class), allocator);
+        }
     }
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        InterpreterAccessStubData stubData;
         if (Platform.includedIn(Platform.AARCH64.class)) {
             ImageSingletons.add(InterpreterStubSectionBuilder.class, new AArch64InterpreterStubSection());
-            ImageSingletons.add(InterpreterAccessStubData.class, new AArch64InterpreterStubs.AArch64InterpreterAccessStubData());
+            stubData = new AArch64InterpreterStubs.AArch64InterpreterAccessStubData();
         } else if (Platform.includedIn(Platform.AMD64.class)) {
             ImageSingletons.add(InterpreterStubSectionBuilder.class, new AMD64InterpreterStubSection());
-            ImageSingletons.add(InterpreterAccessStubData.class, new AMD64InterpreterStubs.AMD64InterpreterAccessStubData());
+            stubData = new AMD64InterpreterStubs.AMD64InterpreterAccessStubData();
         } else {
             throw VMError.unsupportedFeature("Platform not supported yet: " + ImageSingletons.lookup(Platform.class));
         }
+        ImageSingletons.add(InterpreterAccessStubData.class, stubData);
+        GuestImageSingletonSupport.installRuntimeInstance(stubData.getClass(), InterpreterAccessStubData.class);
         int vTableStubSize = ImageSingletons.lookup(InterpreterStubSectionBuilder.class).getVTableStubSize();
         ImageSingletons.add(InterpreterStubSection.class, new InterpreterStubSection(vTableStubSize));
     }
@@ -315,6 +328,19 @@ public class InterpreterFeature implements InternalFeature {
         ImageSingletons.add(InterpreterSupport.class, new InterpreterSupportImpl(bciSlot, interpreterStartBCISlot, interpreterMethodSlot, interpreterFrameSlot, intrinsicMethodSlot, intrinsicFrameSlot,
                         interpreterJNIDowncallMethodSlot, frameAccess, GOTEntryAllocator.GOT_NO_ENTRY));
         ImageSingletons.add(InterpreterDirectivesSupport.class, new InterpreterDirectivesSupportImpl());
+        GuestImageSingletonSupport.installRuntimeInstance(InterpreterDirectivesSupportImpl.class, InterpreterDirectivesSupport.class);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            ResolvedJavaType support = guest.lookupType(InterpreterSupportImpl.class);
+            JavaConstant guestFrameAccess = guest.invokeStatic(guest.lookupMethod(support, "createHeapFrameAccess"));
+            GuestImageSingletonSupport.add(InterpreterFrameAccess.class, guestFrameAccess);
+            ResolvedJavaType intType = guest.elements.primitiveInt;
+            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(support, intType, intType, intType, intType, intType, intType, intType,
+                            guest.lookupType(InterpreterFrameAccess.class), intType);
+            GuestImageSingletonSupport.add(InterpreterSupport.class, guest.invoke(constructor, null, JavaConstant.forInt(bciSlot), JavaConstant.forInt(interpreterStartBCISlot),
+                            JavaConstant.forInt(interpreterMethodSlot), JavaConstant.forInt(interpreterFrameSlot), JavaConstant.forInt(intrinsicMethodSlot), JavaConstant.forInt(intrinsicFrameSlot),
+                            JavaConstant.forInt(interpreterJNIDowncallMethodSlot), guestFrameAccess, JavaConstant.forInt(GOTEntryAllocator.GOT_NO_ENTRY)));
+        }
 
         MethodRef methodNotCompiledFtnPtr = InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.Methods.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD));
         ImageSingletons.add(InterpreterKnownCompiledEntryPoints.class,
