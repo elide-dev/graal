@@ -40,9 +40,14 @@
  */
 package com.oracle.truffle.runtime;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import org.graalvm.options.OptionValues;
 
 import com.oracle.truffle.api.CompilerDirectives;
+import com.oracle.truffle.api.CompilerDirectives.CompilationFinal;
+import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.ReplaceObserver;
 import com.oracle.truffle.api.Truffle;
 import com.oracle.truffle.api.TruffleSafepoint;
@@ -50,6 +55,7 @@ import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.nodes.LoopNode;
 import com.oracle.truffle.api.nodes.Node;
+import com.oracle.truffle.api.nodes.NodeVisitor;
 import com.oracle.truffle.api.nodes.RepeatingNode;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.api.source.SourceSection;
@@ -315,7 +321,8 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
         if (speculationLog == null) {
             speculationLog = OptimizedTruffleRuntime.getRuntime().createSpeculationLog();
         }
-        OptimizedCallTarget osrTarget = (OptimizedCallTarget) createRootNodeImpl(root, frame.getClass()).getCallTarget();
+        AbstractLoopOSRRootNode osrRoot = createRootNodeImpl(root, frame.getClass());
+        OptimizedCallTarget osrTarget = (OptimizedCallTarget) osrRoot.getCallTarget();
         if (!osrTarget.acceptForCompilation()) {
             /*
              * Don't retry if the target will not be accepted anyway.
@@ -325,8 +332,65 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
         }
 
         osrTarget.setSpeculationLog(speculationLog);
-        osrTarget.compile(true);
+        boolean firstTier = shouldStartInFirstTier(osrTarget);
+        if (firstTier) {
+            osrRoot.promotionThreshold = osrTarget.getOptionValue(OptimizedRuntimeOptions.OSRFirstTierPromotionThreshold);
+        }
+        osrTarget.compile(!firstTier);
         return osrTarget;
+    }
+
+    private static boolean shouldStartInFirstTier(OptimizedCallTarget target) {
+        if (!target.engine.multiTier || target.engine.firstTierOnly || !target.getOptionValue(OptimizedRuntimeOptions.OSRFirstTier)) {
+            return false;
+        }
+        int minNodes = target.getOptionValue(OptimizedRuntimeOptions.OSRFirstTierMinNodes);
+        int minClasses = target.getOptionValue(OptimizedRuntimeOptions.OSRFirstTierMinNodeClasses);
+        int minCalleeNodes = target.getOptionValue(OptimizedRuntimeOptions.OSRFirstTierMinCalleeNodes);
+        if (minNodes <= 0 && minClasses <= 0 && minCalleeNodes <= 0) {
+            return true;
+        }
+        FirstTierFilter filter = new FirstTierFilter(minNodes, minClasses, minCalleeNodes);
+        target.getRootNode().accept(filter);
+        return filter.accepts();
+    }
+
+    /*
+     * Inspect the OSR tree once at submission. Large trees can still be cheap to compile when they
+     * repeat the same simple operations. Distinct node classes approximate the variety of operations.
+     * A direct call can add inlining work. Stop at the selected limits and never follow calls
+     * transitively.
+     */
+    private static final class FirstTierFilter implements NodeVisitor {
+        private final int minClasses;
+        private final Set<Class<?>> classes;
+        private int remainingNodes;
+        private int minCalleeNodes;
+
+        FirstTierFilter(int minNodes, int minClasses, int minCalleeNodes) {
+            this.minClasses = minClasses;
+            this.classes = minClasses > 0 ? new HashSet<>() : null;
+            this.remainingNodes = minNodes;
+            this.minCalleeNodes = minCalleeNodes;
+        }
+
+        boolean accepts() {
+            return remainingNodes <= 0 && minCalleeNodes <= 0 && (classes == null || classes.size() >= minClasses);
+        }
+
+        @Override
+        public boolean visit(Node node) {
+            if (remainingNodes > 0) {
+                remainingNodes--;
+            }
+            if (classes != null && classes.size() < minClasses) {
+                classes.add(node.getClass());
+            }
+            if (minCalleeNodes > 0 && node instanceof OptimizedDirectCallNode call && call.getCurrentCallTarget().getNonTrivialNodeCount() >= minCalleeNodes) {
+                minCalleeNodes = 0;
+            }
+            return !accepts();
+        }
     }
 
     @Override
@@ -407,6 +471,33 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
     abstract static class AbstractLoopOSRRootNode extends BaseOSRRootNode {
 
         protected final Class<? extends VirtualFrame> clazz;
+        private static final int PROMOTION_POLL_INTERVAL = 1 << 16;
+        @CompilationFinal private int promotionThreshold;
+
+        private enum Promotion {
+            PENDING,
+            READY,
+            STOP
+        }
+
+        /*
+         * Keep executing first-tier code during background compilation. Request at most once per
+         * invocation. A failed or cancelled compilation must not spin or discard valid code.
+         */
+        @TruffleBoundary
+        private Promotion pollPromotion(boolean request) {
+            OptimizedCallTarget target = (OptimizedCallTarget) getCallTarget();
+            if (getLoopNode().compiledOSRLoop != target || !target.isValid()) {
+                return Promotion.STOP;
+            }
+            if (request && !target.isCompilationFailed() && !target.isSubmittedForCompilation() && !target.isValidLastTier()) {
+                target.compile(true);
+            }
+            if (target.isSubmittedForCompilation()) {
+                return Promotion.PENDING;
+            }
+            return target.isValidLastTier() ? Promotion.READY : Promotion.STOP;
+        }
 
         AbstractLoopOSRRootNode(OptimizedOSRLoopNode loop, FrameDescriptor frameDescriptor, Class<? extends VirtualFrame> clazz) {
             super(null, frameDescriptor, loop);
@@ -429,6 +520,7 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
             RepeatingNode loopBody = loop.repeatingNode;
             Object status;
             long iterationsCompleted = 0;
+            long nextCheck = promotionThreshold;
             try {
                 while (loop.inject(loopBody.shouldContinue(status = loopBody.executeRepeatingWithValue(parentFrame)))) {
                     if (CompilerDirectives.hasNextTier()) {
@@ -438,6 +530,14 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
                         return loopBody.initialLoopStatus();
                     }
                     TruffleSafepoint.poll(loop);
+                    if (CompilerDirectives.hasNextTier() && promotionThreshold > 0 && iterationsCompleted == nextCheck) {
+                        Promotion state = pollPromotion(nextCheck == promotionThreshold);
+                        if (state == Promotion.READY) {
+                            // Resume through the interpreter's OSR dispatch with the same parent frame.
+                            return loopBody.initialLoopStatus();
+                        }
+                        nextCheck = state == Promotion.PENDING ? nextCheck + PROMOTION_POLL_INTERVAL : Long.MAX_VALUE;
+                    }
                 }
             } finally {
                 if (loop.firstTierBackedgeCounts && iterationsCompleted > 1) {
