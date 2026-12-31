@@ -79,6 +79,8 @@ import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
+import com.oracle.svm.core.code.RuntimeCodeInstallation;
+import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
@@ -1298,6 +1300,21 @@ public class SVMHost extends HostVM {
             }
         }
         return true;
+    }
+
+    /**
+     * The runner can have a runtime compiler even when the application has none. In hosted
+     * callers, keep the original fold body so its singleton queries use the active build.
+     * Calls from the runner's own runtime still fold against the bootstrap configuration.
+     */
+    public boolean deferApplicationCompilerQuery(ResolvedJavaMethod caller, ResolvedJavaMethod target) {
+        if (!buildingNativeImageRunner || !(target.getName().equals("isEnabled") || target.getName().equals("enabled"))) {
+            return false;
+        }
+        var owner = OriginalClassProvider.getOriginalType(target.getDeclaringClass());
+        return (owner.equals(lookupOriginalType(RuntimeCompilation.class)) || owner.equals(lookupOriginalType(RuntimeCodeInstallation.class)) ||
+                        owner.equals(lookupOriginalType(DeoptimizationSupport.class))) &&
+                        NativeImageGenerator.BuilderFeature.BuilderCalls.isHostedCaller(loader, featureType, caller);
     }
 
     /**

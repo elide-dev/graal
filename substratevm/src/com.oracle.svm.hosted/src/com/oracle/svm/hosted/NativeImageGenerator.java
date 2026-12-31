@@ -2503,14 +2503,18 @@ public class NativeImageGenerator {
             }
 
             private boolean isHostedCaller(GraphBuilderContext b) {
-                var owner = OriginalClassProvider.getOriginalType(b.getMethod().getDeclaringClass());
+                return isHostedCaller(loader, featureType, b.getMethod());
+            }
+
+            static boolean isHostedCaller(ImageClassLoader loader, ResolvedJavaType featureType, ResolvedJavaMethod caller) {
+                var owner = OriginalClassProvider.getOriginalType(caller.getDeclaringClass());
                 // Classify the caller at the invoke, including inlined compiler callbacks. Some
                 // builder packages (such as JNI) have no package-level @Platforms annotation.
                 String name = owner.toClassName();
                 return name.startsWith("com.oracle.svm.hosted.") || featureType.isAssignableFrom(owner) || name.equals(FeatureHandlerBase.class.getName()) ||
                                 loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED ||
-                                isFoldImplementation(b.getMethod()) ||
-                                loader.isPlatformSupported(OriginalMethodProvider.getOriginalMethod(b.getMethod()), loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
+                                isFoldImplementation(caller) ||
+                                loader.isPlatformSupported(OriginalMethodProvider.getOriginalMethod(caller), loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
             }
 
             static int get(Class<? extends PointerBase> type) {

@@ -358,6 +358,9 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
 
         @Override
         protected boolean tryInvocationPlugin(InvokeKind invokeKind, ValueNode[] args, ResolvedJavaMethod targetMethod, JavaKind resultType) {
+            if (hostVM.deferApplicationCompilerQuery(getMethod(), targetMethod)) {
+                return false;
+            }
             boolean result = super.tryInvocationPlugin(invokeKind, args, targetMethod, resultType);
             if (result) {
                 ((AnalysisMethod) targetMethod).registerAsIntrinsicMethod(nonNullReason(graph.currentNodeSourcePosition()));
