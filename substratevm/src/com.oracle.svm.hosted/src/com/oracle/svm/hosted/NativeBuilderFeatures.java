@@ -68,6 +68,7 @@ import com.oracle.svm.hosted.jni.JNIAccessFeature;
 import com.oracle.svm.hosted.jni.JNIFeature;
 import com.oracle.svm.hosted.jvmti.JvmtiFeature;
 import com.oracle.svm.hosted.pltgot.PLTGOTOptions;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.options.OptionValues;
@@ -87,7 +88,6 @@ final class NativeBuilderFeatures {
                     JCmdFeature.class,
                     JfrFeature.class,
                     NmtFeature.class,
-                    RuntimeClassLoadingFeature.class,
                     CodeCompressionFeature.class,
                     ShenandoahFeature.class,
                     AccessImageSingletonFeature.class,
@@ -122,7 +122,6 @@ final class NativeBuilderFeatures {
                     "com.oracle.svm.hosted.image.NativeImageDebugInfoFeature",
                     "com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupportAppLayerFeature",
                     "com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupportBaseLayerFeature",
-                    "com.oracle.svm.interpreter.hosted.CremaFeature",
                     "com.oracle.svm.interpreter.hosted.DebuggerFeature",
                     "com.oracle.svm.interpreter.ristretto.RistrettoFeature",
                     "com.oracle.svm.jdwp.resident.CopyNativeJDWPLibraryFeature",
@@ -130,6 +129,13 @@ final class NativeBuilderFeatures {
 
     // Required features are instantiated transitively, without automatic registration.
     static void registerDependencies() {
+        if (RuntimeClassLoading.isSupported()) {
+            // These dependencies are requested by CremaFeature and InterpreterFeature, which
+            // live in projects above the hosted builder in the dependency graph.
+            RuntimeReflection.registerForReflectiveInstantiation(ReflectionUtil.lookupClass("com.oracle.svm.interpreter.hosted.InterpreterFeature"));
+            RuntimeReflection.registerForReflectiveInstantiation(ReflectionUtil.lookupClass("com.oracle.svm.interpreter.debug.DebuggerEventsFeature"));
+            RuntimeReflection.registerForReflectiveInstantiation(BytecodeHandlerFeature.class);
+        }
         RuntimeReflection.registerForReflectiveInstantiation(SymbolsFeature.class);
         RuntimeReflection.registerForReflectiveInstantiation(JNIAccessFeature.class);
         for (var dependency : new JNIFeature().getRequiredFeatures()) {
@@ -138,6 +144,9 @@ final class NativeBuilderFeatures {
     }
 
     static boolean supports(Class<?> candidate) {
+        if (candidate == RuntimeClassLoadingFeature.class || candidate.getName().equals("com.oracle.svm.interpreter.hosted.CremaFeature")) {
+            return RuntimeClassLoading.isSupported();
+        }
         if (candidate == OpenTypeWorldFeature.class) {
             return !SubstrateOptions.useClosedTypeWorldHubLayout();
         }
@@ -148,8 +157,8 @@ final class NativeBuilderFeatures {
         // Only Serial GC is supported. Retaining another collector's fold plugins would also
         // install its thread locals into the runner and violate the layout of the active heap.
         String name = factory.getName();
-        // Interpreter folds depend on Crema singletons absent from the compiled CE builder.
-        return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.") && !name.startsWith("com.oracle.svm.interpreter.");
+        return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.") &&
+                        (!name.startsWith("com.oracle.svm.interpreter.") || (RuntimeClassLoading.isSupported() && !name.startsWith("com.oracle.svm.interpreter.ristretto.")));
     }
 
     static void validate(Platform platform, NativeImageKind kind, boolean layered, OptionValues options) {
@@ -166,15 +175,18 @@ final class NativeBuilderFeatures {
         UserError.guarantee(SubstrateOptions.ClosedTypeWorld.getValue(options) == SubstrateOptions.useClosedTypeWorld() &&
                         SubstrateOptions.ClosedTypeWorldHubLayout.getValue(options) == SubstrateOptions.useClosedTypeWorldHubLayout(),
                         "The application must use the native builder's type world and hub layout");
-        UserError.guarantee(!RuntimeClassLoading.Options.RuntimeClassLoading.getValue(options) && !SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options),
-                        "The native CE builder does not support runtime class loading or Ristretto in applications");
+        boolean runtimeClassLoading = RuntimeClassLoading.Options.RuntimeClassLoading.getValue(options);
+        UserError.guarantee(runtimeClassLoading == RuntimeClassLoading.isSupported() && SubstrateOptions.EnableJVMCIGuest.getValue(options) == runtimeClassLoading,
+                        "The application must match the native builder's RuntimeClassLoading setting and use guest JVMCI only for Crema");
+        UserError.guarantee(!SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options),
+                        "The native CE builder does not support Ristretto in applications");
         UserError.guarantee(GuestImageCodeInfo.matchesEncoding(options) &&
                         SubstrateOptions.useCompressedReferences() == !Boolean.FALSE.equals(SubstrateOptions.ConcealedOptions.UseCompressedReferences.getValue(options)),
                         "The application must use the native builder's code metadata and reference encoding");
         UserError.guarantee(ClassRegistries.respectClassLoader() == ClassRegistries.Options.ClassForNameRespectsClassLoader.getValue(options),
                         "The application must use the native builder's ClassForNameRespectsClassLoader setting for class and resource lookups");
-        UserError.guarantee(!PLTGOTOptions.EnablePLTGOT.getValue(options) && !SubstrateOptions.EnableJVMCIGuest.getValue(options) && !SubstrateOptions.JVMTI.getValue(options),
-                        "The native CE builder does not support PLT/GOT, interpreter debugging, JDWP, JVMCI or JVMTI in applications");
+        UserError.guarantee(!PLTGOTOptions.EnablePLTGOT.getValue(options) && !SubstrateOptions.JVMTI.getValue(options),
+                        "The native CE builder does not support PLT/GOT, interpreter debugging, JDWP or JVMTI in applications");
         UserError.guarantee(SubstrateOptions.GenerateDebugInfo.getValue(options) == 0 && !SubstrateOptions.RuntimeDebugInfo.getValue(options),
                         "The native CE builder does not support debug information");
         UserError.guarantee(VMInspectionOptions.EnableMonitoringFeatures.getValue(options).values().isEmpty(),
