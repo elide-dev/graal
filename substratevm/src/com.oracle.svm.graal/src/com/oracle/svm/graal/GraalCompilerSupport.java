@@ -44,7 +44,9 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
+import jdk.graal.compiler.core.common.FieldIntrospection;
 import jdk.graal.compiler.core.gen.NodeMatchRules;
+import jdk.graal.compiler.core.match.MatchRuleRegistry;
 import jdk.graal.compiler.core.match.MatchStatement;
 import jdk.graal.compiler.debug.DebugDumpHandlersFactory;
 import jdk.graal.compiler.graph.Node;
@@ -99,8 +101,44 @@ public class GraalCompilerSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void allocatePhaseStatisticsCache() {
-        GraalCompilerSupport.forImageBuild().basePhaseStatistics = ImageHeapMap.create("basePhaseStatistics");
-        GraalCompilerSupport.forImageBuild().lirPhaseStatistics = ImageHeapMap.create("lirPhaseStatistics");
+        forImageBuild().initializePhaseStatistics();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void initializePhaseStatistics() {
+        basePhaseStatistics = ImageHeapMap.create("basePhaseStatistics");
+        lirPhaseStatistics = ImageHeapMap.create("lirPhaseStatistics");
+    }
+
+    /** Recreate the selected target rules with the guest compiler's node identities. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void initializeGuestCompiler(Class<?>[] rules) {
+        initializePhaseStatistics();
+        matchRuleRegistry = new HashMap<>();
+        for (Class<?> rule : rules) {
+            var key = rule.asSubclass(NodeMatchRules.class);
+            matchRuleRegistry.put(key, MatchRuleRegistry.createRules(key));
+        }
+    }
+
+    /** Called in the guest for compiler types selected by the analysis reachability listener. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public FieldIntrospection<?> registerGuestClass(Class<?> type) {
+        if (Node.class.isAssignableFrom(type)) {
+            NodeClass<?> node = NodeClass.get(type);
+            node.shortName();
+            nodeClasses.put(type, node);
+            return node;
+        } else if (BasePhase.class.isAssignableFrom(type)) {
+            basePhaseStatistics.put(type, new BasePhase.BasePhaseStatistics(type));
+        } else if (LIRPhase.class.isAssignableFrom(type)) {
+            lirPhaseStatistics.put(type, new LIRPhase.LIRPhaseStatistics(type));
+        } else {
+            LIRInstructionClass<?> instruction = LIRInstructionClass.get(type);
+            instructionClasses.put(type, instruction);
+            return instruction;
+        }
+        return null;
     }
 
     /* Invoked once for every class that is reachable in the native image. */
