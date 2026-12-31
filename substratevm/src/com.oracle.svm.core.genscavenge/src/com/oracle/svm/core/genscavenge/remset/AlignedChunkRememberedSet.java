@@ -52,7 +52,6 @@ import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.core.util.PointerUtils;
 import com.oracle.svm.shared.util.UnsignedUtils;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 
@@ -79,10 +78,11 @@ public final class AlignedChunkRememberedSet {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    static void enableRememberedSet(HostedByteBufferPointer chunk, int chunkPosition, List<ImageHeapObject> objects) {
+    static void enableRememberedSet(Pointer chunk, int chunkPosition, List<ImageHeapObject> objects) {
         // Completely clean the card table and the first object table.
         CardTable.cleanTable(getCardTableStart(chunk), getCardTableSize());
-        FirstObjectTable.initializeTable(getFirstObjectTableStart(chunk), getFirstObjectTableSize());
+        // The serialized table must have the same initial contents with or without builder assertions.
+        FirstObjectTable.doInitializeTable(getFirstObjectTableStart(chunk), getFirstObjectTableSize());
 
         Pointer fotStart = getFirstObjectTableStart(chunk);
         UnsignedWord objectsStartOffset = AlignedHeapChunk.getObjectsStartOffset();

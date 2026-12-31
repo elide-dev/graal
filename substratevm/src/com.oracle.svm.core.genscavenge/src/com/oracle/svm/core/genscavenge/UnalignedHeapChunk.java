@@ -37,7 +37,6 @@ import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedH
 import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.config.ObjectLayout;
@@ -87,7 +86,7 @@ public final class UnalignedHeapChunk {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static void initialize(HostedByteBufferPointer chunk, UnsignedWord objectSize) {
+    public static void initialize(Pointer chunk, UnsignedWord objectSize) {
         UnsignedWord objectStartOffset = calculateObjectStartOffset(objectSize);
         RememberedSet.get().setObjectStartOffsetOfUnalignedChunk(chunk, objectStartOffset);
     }

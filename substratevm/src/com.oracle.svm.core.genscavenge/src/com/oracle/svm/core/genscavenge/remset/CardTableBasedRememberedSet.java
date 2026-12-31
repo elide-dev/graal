@@ -65,7 +65,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
@@ -93,7 +92,7 @@ public class CardTableBasedRememberedSet implements RememberedSet {
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void setObjectStartOffsetOfUnalignedChunk(HostedByteBufferPointer chunk, UnsignedWord objectStartOffset) {
+    public void setObjectStartOffsetOfUnalignedChunk(Pointer chunk, UnsignedWord objectStartOffset) {
         UnalignedChunkRememberedSet.setObjectStartOffset(chunk, objectStartOffset);
     }
 
@@ -117,13 +116,13 @@ public class CardTableBasedRememberedSet implements RememberedSet {
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void enableRememberedSetForAlignedChunk(HostedByteBufferPointer chunk, int chunkPosition, List<ImageHeapObject> objects) {
+    public void enableRememberedSetForAlignedChunk(Pointer chunk, int chunkPosition, List<ImageHeapObject> objects) {
         AlignedChunkRememberedSet.enableRememberedSet(chunk, chunkPosition, objects);
     }
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void enableRememberedSetForUnalignedChunk(HostedByteBufferPointer chunk, UnsignedWord objectSize) {
+    public void enableRememberedSetForUnalignedChunk(Pointer chunk, UnsignedWord objectSize) {
         UnalignedChunkRememberedSet.enableRememberedSet(chunk, objectSize);
     }
 

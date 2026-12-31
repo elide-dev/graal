@@ -27,7 +27,7 @@ package com.oracle.svm.core.genscavenge;
 import java.nio.ByteBuffer;
 import java.util.List;
 
-import org.graalvm.nativeimage.ImageInfo;
+import org.graalvm.nativeimage.PinnedObject;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.AlignedChunk;
@@ -41,6 +41,7 @@ import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -151,7 +152,7 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
     }
 
     private static String getTypeName(ImageHeapObject info) {
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
             return JVMCIReflectionUtil.getTypeName(info.getObjectType());
         }
         return getTypeNameRuntime(info);
@@ -165,7 +166,7 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
     private Error reportObjectTooLargeForAlignedChunkError(ImageHeapObject info, String objectTypeMsg, String objectText) {
         String msg = String.format(objectTypeMsg + " with size %d B and the limit is %d B. Use '%s' to increase GC chunk size to be large enough for the object.",
                         objectText, info.getSize(), alignedChunkCapacity, ALIGNED_HEAP_CHUNK_OPTION);
-        if (ImageInfo.inImageBuildtimeCode()) {
+        if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
             throw UserError.abort(msg);
         } else {
             throw VMError.shouldNotReachHere(msg);
@@ -258,8 +259,23 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
     public void writeMetadata(ByteBuffer imageHeapBytes, long imageHeapOffsetInBuffer) {
         VMError.guarantee(allocator != null, "Image heap layout metadata is not available.");
         long layoutToBufferOffsetAddend = imageHeapOffsetInBuffer - startOffset;
-        ImageHeapChunkWriter writer = SubstrateUtil.HOSTED ? new HostedImageHeapChunkWriter(imageHeapBytes, layoutToBufferOffsetAddend)
-                        : new RuntimeImageHeapChunkWriter(imageHeapBytes, layoutToBufferOffsetAddend);
+        if (SubstrateUtil.HOSTED) {
+            writeChunkHeaders(new HostedImageHeapChunkWriter(imageHeapBytes, new HostedByteBufferPointer(imageHeapBytes, 0), layoutToBufferOffsetAddend));
+        } else if (SubstrateUtil.NATIVE_BUILDER) {
+            /*
+             * The serialized heap contains target references. Build the remembered set from
+             * layout records, since walking these bytes as live objects would dereference them
+             * in the builder. Keep the backing array pinned only for the header writes.
+             */
+            try (PinnedObject pin = PinnedObject.create(imageHeapBytes.array())) {
+                writeChunkHeaders(new HostedImageHeapChunkWriter(imageHeapBytes, pin.addressOfArrayElement(imageHeapBytes.arrayOffset()), layoutToBufferOffsetAddend));
+            }
+        } else {
+            writeChunkHeaders(new RuntimeImageHeapChunkWriter(imageHeapBytes, layoutToBufferOffsetAddend));
+        }
+    }
+
+    private void writeChunkHeaders(ImageHeapChunkWriter writer) {
         writeHeaders(writer, allocator.getAlignedChunks());
         writeHeaders(writer, allocator.getUnalignedChunks());
     }
