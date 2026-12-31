@@ -101,7 +101,8 @@ public class InterpreterResolvedJavaField extends InterpreterAnnotated implement
                     canBeNull = true, availability = AfterCompilation.class) //
     private JavaConstant constantValue;
 
-    @Platforms(Platform.HOSTED_ONLY.class) private AnalysisField originalField;
+    /* AtomicReferenceFieldUpdater resolves every field type in the guest, including hosted-only fields. */
+    @Platforms(Platform.HOSTED_ONLY.class) private ResolvedJavaField originalField;
 
     /**
      * Ensures that the field metadata is kept for the interpreter, without forcing it into the
@@ -143,20 +144,21 @@ public class InterpreterResolvedJavaField extends InterpreterAnnotated implement
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static InterpreterResolvedJavaField createAtBuildTime(AnalysisField originalField, InterpreterResolvedObjectType declaringClass) {
-        Symbol<Name> nameSymbol = SymbolsSupport.getNames().getOrCreate(originalField.getName());
-        Symbol<Type> typeSymbol = CremaTypeAccess.jvmciNameToType(originalField.getType().getName());
-        boolean isStable = GuestAnnotationAccess.isAnnotationPresent(originalField, jdk.internal.vm.annotation.Stable.class);
-        boolean isHidden = originalField.isInternal();
-        int flags = createFlags(originalField.getModifiers(), isStable, isHidden);
-        InterpreterResolvedJavaField field = new InterpreterResolvedJavaField(
-                        nameSymbol, typeSymbol, flags,
-                        /*- resolvedType */ null,
-                        declaringClass,
-                        OFFSET_UNINITIALIZED,
-                        /*- constantValue */ null,
-                        originalField.getType().isWordType());
+        boolean wordStorage = originalField.getType().isWordType();
+        InterpreterResolvedJavaField field = createInGuest(declaringClass, originalField.getName(), originalField.getType().getName(), buildTimeFlags(originalField), wordStorage);
         field.setOriginalField(originalField);
         return field;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static int buildTimeFlags(AnalysisField field) {
+        return createFlags(field.getModifiers(), GuestAnnotationAccess.isAnnotationPresent(field, jdk.internal.vm.annotation.Stable.class), field.isInternal());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static InterpreterResolvedJavaField createInGuest(InterpreterResolvedObjectType holder, String name, String descriptor, int flags, boolean wordStorage) {
+        return new InterpreterResolvedJavaField(SymbolsSupport.getNames().getOrCreate(name), CremaTypeAccess.jvmciNameToType(descriptor), flags, null, holder,
+                        OFFSET_UNINITIALIZED, null, wordStorage);
     }
 
     private static int createFlags(int modifiers, boolean isStable, boolean isHidden) {
@@ -183,7 +185,7 @@ public class InterpreterResolvedJavaField extends InterpreterAnnotated implement
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final AnalysisField getOriginalField() {
-        return originalField;
+        return (AnalysisField) originalField;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

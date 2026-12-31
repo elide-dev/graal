@@ -203,21 +203,12 @@ public final class BuildTimeInterpreterUniverse {
         }
     }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public static InterpreterResolvedJavaMethod createResolveJavaMethod(ResolvedJavaMethod originalMethod, boolean retainMethodCode) {
-        assert originalMethod instanceof AnalysisMethod;
-        MetadataUtil.requireNonNull(originalMethod);
-        BuildTimeInterpreterUniverse universe = BuildTimeInterpreterUniverse.singleton();
-        String name = universe.dedup(originalMethod.getName());
-        int maxLocals = originalMethod.getMaxLocals();
-        int maxStackSize = originalMethod.getMaxStackSize();
-        int modifiers = originalMethod.getModifiers();
-        InterpreterResolvedObjectType declaringClass = universe.referenceType(originalMethod.getDeclaringClass());
-        InterpreterUnresolvedSignature signature = universe.unresolvedSignature(originalMethod.getSignature());
-        byte[] interpretedCode = retainMethodCode && originalMethod.getCode() != null ? originalMethod.getCode().clone() : null;
+    record MethodModifiers(int modifiers, boolean substitutedNative) {
+    }
 
+    static MethodModifiers methodModifiers(AnalysisMethod analysisMethod) {
+        int modifiers = analysisMethod.getModifiers();
         boolean isSubstitutedNative = false;
-        AnalysisMethod analysisMethod = (AnalysisMethod) originalMethod;
         if (analysisMethod.wrapped instanceof SubstitutionMethod substitutionMethod) {
             modifiers = substitutionMethod.getOriginal().getModifiers();
             isSubstitutedNative = Modifier.isNative(modifiers);
@@ -232,16 +223,33 @@ public final class BuildTimeInterpreterUniverse {
             }
         }
 
+        return new MethodModifiers(modifiers, isSubstitutedNative);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static InterpreterResolvedJavaMethod createResolveJavaMethod(ResolvedJavaMethod originalMethod, boolean retainMethodCode) {
+        assert originalMethod instanceof AnalysisMethod;
+        MetadataUtil.requireNonNull(originalMethod);
+        BuildTimeInterpreterUniverse universe = BuildTimeInterpreterUniverse.singleton();
+        String name = universe.dedup(originalMethod.getName());
+        int maxLocals = originalMethod.getMaxLocals();
+        int maxStackSize = originalMethod.getMaxStackSize();
+        InterpreterResolvedObjectType declaringClass = universe.referenceType(originalMethod.getDeclaringClass());
+        InterpreterUnresolvedSignature signature = universe.unresolvedSignature(originalMethod.getSignature());
+        byte[] interpretedCode = retainMethodCode && originalMethod.getCode() != null ? originalMethod.getCode().clone() : null;
+
+        AnalysisMethod analysisMethod = (AnalysisMethod) originalMethod;
+        MethodModifiers methodModifiers = methodModifiers(analysisMethod);
         LineNumberTable lineNumberTable = retainMethodCode ? originalMethod.getLineNumberTable() : null;
         return InterpreterResolvedJavaMethod.createAtBuildTime(
                         analysisMethod,
                         name,
                         maxLocals,
                         maxStackSize,
-                        modifiers,
+                        methodModifiers.modifiers(),
                         declaringClass,
                         signature,
-                        isSubstitutedNative,
+                        methodModifiers.substitutedNative(),
                         interpretedCode,
                         null,
                         lineNumberTable,

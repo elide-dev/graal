@@ -3895,7 +3895,7 @@ suite = {
                         "AMD64ReservedRegisters", "SubstrateAMD64ArrayCopySnippets",
                     ],
                     "core.graal.code" : [
-                        "ExplicitCallingConvention", "PreparedSignature", "PreparedSignature.ArgumentAdaptation",
+                        "ExplicitCallingConvention", "InterpreterAccessStubData", "PreparedSignature", "PreparedSignature.ArgumentAdaptation",
                     ],
                     "core.graal.jdk" : [
                         "SubstrateArraycopySnippets", "SubstrateArraycopySnippets.SubstrateGenericArrayCopyCallNode",
@@ -4470,7 +4470,7 @@ suite = {
                         "InterpreterToVM",
                     ],
                     "interpreter.metadata" : [
-                        "CremaFieldAccess", "CremaMethodAccess", "CremaResolvedJavaFieldImpl",
+                        "CremaFieldAccess", "CremaMethodAccess", "CremaMethodAccess.1", "CremaResolvedJavaFieldImpl",
                         "CremaResolvedJavaMethodImpl", "CremaResolvedMember", "CremaResolvedObjectType",
                         "CremaTypeAccess", "InterpreterAnnotated", "InterpreterConstantPool",
                         "InterpreterConstantPool.1", "InterpreterConstantPool.LinkedInvoke",
