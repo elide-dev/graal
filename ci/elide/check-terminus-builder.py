@@ -9,9 +9,10 @@ from pathlib import Path
 import re
 import runpy
 import shlex
-import shutil
 import subprocess
 import tempfile
+
+from terminus_jdk import copy_without_hotspot
 
 
 def espresso_exports():
@@ -301,7 +302,10 @@ def zstd_metadata():
     return {"resources": [{"glob": "linux/amd64/libzstd-jni-*.so"}], "foreign": {"downcalls": calls}}
 
 
-def build_runner(run, driver, args, work):
+OPEN_WORLD_OPTIONS = ("-H:-ClosedTypeWorld", "-H:+ClassForNameRespectsClassLoader")
+
+
+def build_runner(run, driver, args, work, open_world=False):
     module_path = args[args.index("--module-path") + 1]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
@@ -336,10 +340,14 @@ def build_runner(run, driver, args, work):
     if not zstd.is_file():
         raise FileNotFoundError(zstd)
     (work / "reachability-metadata.json").write_text(json.dumps(zstd_metadata()))
+    # An open runner keeps the FFM isolate teardown listener reachable. Link its upcall
+    # records into the runner only. The application chooses its own trampoline policy.
+    runner_options = (*OPEN_WORLD_OPTIONS, "-H:ForeignUpcallSlots=128") if open_world else ()
     print("Building the CE runner with JIT disabled", flush=True)
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
         "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
         "-H:+RelativeCodePointers", "-H:+SharedArenaSupport", "-H:-RuntimeClassLoading",
+        *runner_options,
         "--enable-url-protocols=jar", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
         "-H:ReflectionConfigurationFiles=reflect.json", "-H:ConfigurationFileDirectories=.",
         "-cp", zstd, "--enable-native-access=ALL-UNNAMED",
@@ -352,19 +360,6 @@ def build_runner(run, driver, args, work):
         "--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=org.graalvm.truffle.runtime.svm",
         *espresso_exports(), "-o", "builder",
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
-
-
-def copy_without_hotspot(home, destination):
-    # Preserve Espresso's lib/svm/builder/espresso/lib/libjvm.so and the guest JDK modules.
-    excluded = {home / "bin/java", home / "bin/javac", home / "lib/server"}
-
-    def ignore(directory, names):
-        return [name for name in names if Path(directory) / name in excluded]
-
-    shutil.copytree(home, destination, symlinks=True, ignore=ignore)
-    for path in excluded:
-        if (destination / path.relative_to(home)).exists():
-            raise RuntimeError(f"Unexpected entry in the stripped JDK: {path.relative_to(home)}")
 
 
 def run_generator(run, home, target_home, args):
@@ -406,7 +401,7 @@ def check_myna_loader(home, work, generate, inputs):
         tests(home, source, jspecify, "espresso").loader(generate)
 
 
-def check(home, work, hosted=False, trust=False, without_hotspot=False, libraries=False, foreign=False, myna_loader=None):
+def check(home, work, hosted=False, trust=False, without_hotspot=False, libraries=False, foreign=False, myna_loader=None, open_world=False):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
@@ -416,22 +411,30 @@ def check(home, work, hosted=False, trust=False, without_hotspot=False, librarie
     def generate(options):
         options = ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "-H:+UnlockExperimentalVMOptions",
                    "-H:+RelativeCodePointers", "-H:+ForeignAPISupport", "-H:+SharedArenaSupport",
-                   "-H:-UnlockExperimentalVMOptions", *options]
+                   *(OPEN_WORLD_OPTIONS if open_world else ()), "-H:-UnlockExperimentalVMOptions", *options]
         if hosted:
             run(driver, "-J-Dtruffle.UseFallbackRuntime=true", *options)
             return
         args = generator_args(run, driver, options)
         if not (work / "builder").exists():
-            build_runner(run, driver, args, work)
+            build_runner(run, driver, args, work, open_world)
             if without_hotspot:
                 copy_without_hotspot(home, target_home)
         print(f"Compiling {options[options.index('-o') + 1]} with the native runner", flush=True)
         run_generator(run, home, target_home, args)
 
+    if open_world:
+        classes = work / "dispatch-classes"
+        run(home / "bin/javac", "-d", classes, Path(__file__).resolve().with_name("OpenDispatch.java"))
+        generate(["-Ob", "-o", "open-dispatch", "-cp", classes, "OpenDispatch"])
+        run("./open-dispatch", timeout=30)
+        run("./open-dispatch", "decrement", timeout=30)
+
     if myna_loader:
         check_myna_loader(home, work, generate, myna_loader)
 
-    for modular, output in ((False, "hello"), (True, "hello-module")):
+    service_checks = () if open_world and not trust else ((False, "hello"), (True, "hello-module"))
+    for modular, output in service_checks:
         override = work / "override.jks" if trust and not modular else None
         with tempfile.TemporaryDirectory(prefix="inputs-", dir=work) as tmp:
             application = package_application(home, Path(tmp), modular, override)
@@ -460,6 +463,7 @@ if __name__ == "__main__":
     mode.add_argument("--hosted", action="store_true", help="Use the hosted driver with Espresso for parity")
     mode.add_argument("--without-hotspot", action="store_true",
                       help="Run the compiled generator with a JDK copy that omits bin/java, bin/javac and lib/server")
+    parser.add_argument("--open-world", action="store_true", help="Run the open-world dispatch probe instead of the default service checks")
     parser.add_argument("--trust", action="store_true", help="Also test JCE provider lookup, trust-store embedding and overrides")
     parser.add_argument("--libraries", action="store_true", help="Build static, shared and combined libraries and run C clients")
     parser.add_argument("--foreign", action="store_true", help="Exercise downcalls, upcalls, shared arenas and dispatch")
@@ -469,7 +473,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="terminus-builder-") as tmp:
         try:
             check(args.home.resolve(), Path(tmp), hosted=args.hosted, trust=args.trust, without_hotspot=args.without_hotspot,
-                  libraries=args.libraries, foreign=args.foreign, myna_loader=args.myna_loader)
+                  libraries=args.libraries, foreign=args.foreign, myna_loader=args.myna_loader, open_world=args.open_world)
         except subprocess.CalledProcessError as error:
             if error.stdout:
                 print(error.stdout)

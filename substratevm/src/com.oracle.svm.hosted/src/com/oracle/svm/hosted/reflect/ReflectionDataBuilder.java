@@ -107,7 +107,6 @@ import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
@@ -1206,13 +1205,6 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
         }
     }
 
-    private static final ResolvedJavaType AnnotationTypeMismatchExceptionProxy;
-
-    static {
-        Class<?> cls = ReflectionUtil.lookupClass("sun.reflect.annotation.AnnotationTypeMismatchExceptionProxy");
-        AnnotationTypeMismatchExceptionProxy = GuestAccess.get().lookupType(cls);
-    }
-
     private void visitTypesForMemberValue(Object memberValue, Consumer<ResolvedJavaType> typeConsumer) {
         switch (memberValue) {
             case AnnotationValue av -> {
@@ -1228,7 +1220,7 @@ public class ReflectionDataBuilder extends ConditionalConfigurationRegistry impl
                 }
             }
             case MissingType _ -> typeConsumer.accept(GuestAccess.get().lookupType(TypeNotPresentExceptionProxy.class));
-            case ElementTypeMismatch _ -> typeConsumer.accept(AnnotationTypeMismatchExceptionProxy);
+            case ElementTypeMismatch _ -> typeConsumer.accept(GuestAccess.get().lookupBootClassLoaderType("sun.reflect.annotation.AnnotationTypeMismatchExceptionProxy"));
             // Up to at least Eclipse 4.36, there is no preference for spaces after commas between switch type patterns
             // @formatter:off
             case AnnotationFormatError _, Number _, Boolean _, Character _ -> {

@@ -316,6 +316,7 @@ import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
+import jdk.graal.compiler.annotation.AnnotationValueType;
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
@@ -2390,7 +2391,8 @@ public class NativeImageGenerator {
 
         private static void resetBootstrapState(BeforeAnalysisAccess access) {
             // Both caches are populated while compiling the runner, after analysis closes.
-            // Lambda keys also refer to the bootstrap VM's types.
+            // Annotation and lambda caches are keyed by types from the bootstrap VM.
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(AnnotationValueType.class, "ANNOTATION_TYPES"), (_, _) -> new ConcurrentHashMap<>());
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(LambdaParser.class, "captureSitesByCapturingClass"), (receiver, original) -> new ConcurrentHashMap<>());
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(MatchRuleRegistry.class, "registry"), (receiver, original) -> EconomicMap.create(Equivalence.IDENTITY));
             // The compiler can load its own profile after analysis. Each application has its
@@ -2427,6 +2429,7 @@ public class NativeImageGenerator {
             // Leave the holder with a usable, empty reference.
             Class<?> holder = ReflectionUtil.lookupClass("jdk.vm.ci.hotspot.HotSpotJVMCIRuntime$WeakReferenceHolder");
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(holder, "ref"), (receiver, original) -> new WeakReference<>(null));
+            reset(access, ReflectionUtil.lookupClass("jdk.vm.ci.hotspot.HotSpotMethodHandleAccessProvider$Internals"), "instance");
             reset(access, JVMCI.class, "runtime");
             reset(access, JVMCI.getRuntime().getClass(), "instance");
             reset(access, ReflectionUtil.lookupClass("jdk.graal.compiler.hotspot.HotSpotGraalJVMCIServiceLocator$Shared"), "graalRuntime");

@@ -1371,9 +1371,12 @@ public class SVMHost extends HostVM {
         /*
          * Including this field makes ThreadLocalAllocation.getTlabDescriptorSize reachable through
          * ThreadLocalAllocation.regularTLAB which is accessed with
-         * FastThreadLocalBytes.getSizeSupplier
+         * FastThreadLocalBytes.getSizeSupplier. Isolated guests only receive VMThreadLocalTable
+         * entries, without the hosted VMThreadLocalInfo subclass or its size supplier.
          */
-        closedFields.add(lookupOriginalDeclaredField(VMThreadLocalInfo.class, "sizeSupplier"));
+        if (!GuestAccess.get().isFullyIsolated()) {
+            closedFields.add(lookupOriginalDeclaredField(VMThreadLocalInfo.class, "sizeSupplier"));
+        }
         /*
          * These fields need to fold to constants when compiling the base layer. Including them as
          * shared-layer root fields would mark them as accessed, which prevents constant folding.
