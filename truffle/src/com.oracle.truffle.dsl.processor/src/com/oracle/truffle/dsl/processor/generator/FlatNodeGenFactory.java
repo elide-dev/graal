@@ -1279,12 +1279,17 @@ public class FlatNodeGenFactory {
 
     private void generateAOT(CodeTypeElement clazz, boolean inlined) {
         TypeMirror aotProviderType = new GeneratedTypeMirror(ElementUtils.getPackageName(types.GenerateAOT_Provider), "GenerateAOT.Provider");
-        clazz.getImplements().add(aotProviderType);
+        boolean hasConstants = node.getChildExecutions().stream().anyMatch(NodeExecutionData::isConstantOperand);
+        if (!hasConstants) {
+            clazz.getImplements().add(aotProviderType);
+        }
 
         CodeExecutableElement prepare = clazz.add(CodeExecutableElement.cloneNoAnnotations(
                         ElementUtils.findMethod(types.GenerateAOT_Provider, "prepareForAOT", inlined ? 3 : 2)));
         prepare.getModifiers().remove(Modifier.DEFAULT);
-        GeneratorUtils.addOverride(prepare);
+        if (!hasConstants) {
+            GeneratorUtils.addOverride(prepare);
+        }
         prepare.getModifiers().remove(ABSTRACT);
         CodeTreeBuilder builder = prepare.createBuilder();
 
@@ -1306,6 +1311,14 @@ public class FlatNodeGenFactory {
             prepare.renameArguments("language", "root", frameState.getValue(node.getChildExecutions().get(0)).getName());
         } else {
             prepare.renameArguments("language", "root");
+            // A bytecode operation can bind its constant operands before any guest execution.
+            for (NodeExecutionData execution : node.getChildExecutions()) {
+                if (execution.isConstantOperand()) {
+                    LocalVariable value = frameState.createValue(execution, node.getGenericType(execution));
+                    prepare.addParameter(value.createParameter());
+                    frameState.setValue(execution, value);
+                }
+            }
         }
 
         Map<BitSet, List<SpecializationData>> stateGroup = new LinkedHashMap<>();

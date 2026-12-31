@@ -1027,7 +1027,8 @@ public final class InstructionModel implements PrettyPrintable {
      */
     public boolean canInlineState() {
         NodeData node = this.nodeData;
-        if (node == null) {
+        // Prepared caches belong to the unpublished operation node, never to shared bytecodes.
+        if (node == null || node.isGenerateAOT()) {
             return false;
         }
 
