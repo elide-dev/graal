@@ -749,7 +749,13 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
                         @Cached @Shared InlinedBranchProfile arityError) throws ArityException, UnsupportedTypeException {
             assert receiver != null;
             ObjectKlass klass = getSingleKlassArgument(arguments, node, typeError, arityError);
-            EspressoContext context = EspressoContext.get(node);
+            return readSingleImplementor(EspressoContext.get(node), klass);
+        }
+
+        // The hierarchy oracle assumes a constant receiver during partial evaluation. The
+        // class supplied by the external compiler is an argument to this interop message.
+        @TruffleBoundary
+        private static Object readSingleImplementor(EspressoContext context, ObjectKlass klass) {
             ObjectKlass result = context.getClassHierarchyOracle().readSingleImplementor(klass).get();
             if (result == null) {
                 return StaticObject.NULL;
