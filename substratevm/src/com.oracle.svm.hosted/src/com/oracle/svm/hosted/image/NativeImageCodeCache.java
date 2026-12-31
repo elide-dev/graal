@@ -104,12 +104,14 @@ import com.oracle.svm.hosted.code.SortByMethodNameCodeSectionLayouter;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives.DeoptSourceFrameInfo;
 import com.oracle.svm.hosted.image.NativeImage.NativeTextSectionImpl;
+import com.oracle.svm.hosted.heap.PodSupport;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.reflect.ReflectionHostedSupport;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -1082,6 +1084,17 @@ public abstract class NativeImageCodeCache {
     private static final class HostedFrameInfoCustomization extends FrameInfoEncoder.SourceFieldsFromMethod {
         int numDeoptEntryPoints;
         int numDuringCallEntryPoints;
+
+        @Override
+        protected JavaConstant virtualObjectHub(SharedType type, ConstantAccess access) {
+            HostedType hostedType = (HostedType) type;
+            return hostedType.getWrapped().getUniverse().lookup(hostedType.getHubConstant());
+        }
+
+        @Override
+        protected boolean isPodInstanceClass(SharedType type) {
+            return PodSupport.isPresent() && PodSupport.singleton().isPodClass(type);
+        }
 
         @Override
         protected int computeSourceMethodFlags(ResolvedJavaMethod method, boolean isHidden, boolean isLambdaFormCompiled) {
