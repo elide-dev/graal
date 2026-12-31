@@ -149,6 +149,15 @@ public class FrameInfoEncoder {
 
     public abstract static class Customization {
 
+        /** A runtime encoder can access hubs directly. An image builder can only have guest handles. */
+        protected JavaConstant virtualObjectHub(SharedType type, ConstantAccess access) {
+            return access.forObject(DynamicHubUtils.getHub(type), false);
+        }
+
+        protected boolean isPodInstanceClass(SharedType type) {
+            return DynamicHubUtils.getHub(type).isPodInstanceClass();
+        }
+
         /**
          * Hook for when a frame is registered for encoding.
          */
@@ -924,9 +933,9 @@ public class FrameInfoEncoder {
         ArrayList<ValueInfo> valueList = new ArrayList<>(virtualObject.getValues().length + 4);
         SharedType type = (SharedType) virtualObject.getType();
         /* The first element is the hub of the virtual object. */
-        valueList.add(makeValueInfo(data, JavaKind.Object, constantAccess.forObject(DynamicHubUtils.getHub(type), false), isDeoptEntry));
+        valueList.add(makeValueInfo(data, JavaKind.Object, customization.virtualObjectHub(type, constantAccess), isDeoptEntry));
 
-        if (DynamicHubUtils.getHub(type).isPodInstanceClass()) {
+        if (customization.isPodInstanceClass(type)) {
             makePodVirtualObject(data, virtualObject, type, valueList, isDeoptEntry);
             data.virtualObjects[id] = valueList.toArray(new ValueInfo[0]);
             ImageSingletons.lookup(Counters.class).virtualObjectsCount.inc();
@@ -934,7 +943,7 @@ public class FrameInfoEncoder {
         }
 
         ObjectLayout objectLayout = ObjectLayout.singleton();
-        assert type.isArray() == LayoutEncoding.isArray(DynamicHubUtils.getHub(type).getLayoutEncoding()) : "deoptimization code uses layout encoding to determine if type is an array";
+        assert type.isArray() == LayoutEncoding.isArray(type.getLayoutEncoding()) : "deoptimization code uses layout encoding to determine if type is an array";
         if (type.isArray()) {
             /* We do not know the final length yet, so add a placeholder. */
             valueList.add(null);
