@@ -45,7 +45,7 @@ import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
 
 /**
  * Method descriptors (such as {@code (Ljava/lang/String;I)V}) of the methods in the method tables
- * of image code. They are only stored when {@link CodeInfoEncoder#shouldEncodeMethodSignatureAndModifiers()
+ * of image code. They are only stored when {@link CodeInfoFormat#shouldEncodeMethodSignatureAndModifiers()
  * JFR is included}, which needs them for its stack traces.
  *
  * A descriptor is not stored as a {@link String}, but as a record of the ids of its parameter and
@@ -67,7 +67,7 @@ public final class MethodDescriptors {
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static int getDescriptorLength(int methodId) {
-        if (!CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() || methodId <= 0) {
+        if (!CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers() || methodId <= 0) {
             return -1;
         }
         CodeInfo info = CodeInfoDecoder.findMethodTableCodeInfo(methodId);
