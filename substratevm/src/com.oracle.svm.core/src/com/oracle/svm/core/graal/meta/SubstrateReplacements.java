@@ -60,6 +60,7 @@ import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.bytecode.BytecodeProvider;
+import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecodeProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.type.Stamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -194,9 +195,15 @@ public class SubstrateReplacements extends ReplacementsImpl {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static void registerSnippetMapTypes(BeforeAnalysisAccess access) {
-        // Immutable registration traverses the offset map even if no runtime lookup is reachable.
-        access.registerAsInHeap(SNIPPET_METHOD.getClass());
+    public static SubstrateReplacements forGuest(Providers providers, TargetDescription target) {
+        return new SubstrateReplacements(providers, target);
+    }
+
+    /** The application consumes encoded snippets. Only the builder needs the graph maker. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private SubstrateReplacements(Providers providers, TargetDescription target) {
+        super(new GraalDebugHandlersFactory(providers.getSnippetReflection()), providers, new ResolvedJavaMethodBytecodeProvider(), target);
+        builder = null;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

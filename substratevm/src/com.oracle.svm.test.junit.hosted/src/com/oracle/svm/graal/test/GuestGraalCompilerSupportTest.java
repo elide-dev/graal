@@ -28,10 +28,14 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import com.oracle.svm.graal.GraalCompilerSupport;
+import com.oracle.svm.graal.meta.GuestRuntimeSuites;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.lir.NullCheckOptimizer;
 import jdk.graal.compiler.lir.StandardOp.LabelOp;
 import jdk.graal.compiler.nodes.ReturnNode;
+import jdk.graal.compiler.nodes.spi.CoreProviders;
+import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 
 public class GuestGraalCompilerSupportTest {
@@ -57,5 +61,31 @@ public class GuestGraalCompilerSupportTest {
         second.registerGuestClass(NullCheckOptimizer.class);
         Assert.assertNotSame(first.getBasePhaseStatistics().get(CanonicalizerPhase.class), second.getBasePhaseStatistics().get(CanonicalizerPhase.class));
         Assert.assertNotSame(first.getLirPhaseStatistics().get(NullCheckOptimizer.class), second.getLirPhaseStatistics().get(NullCheckOptimizer.class));
+    }
+
+    @Test
+    public void guestPhaseOrderPreservesDistinctInstances() {
+        var defaults = new PhaseSuite<CoreProviders>();
+        var first = CanonicalizerPhase.create();
+        var second = CanonicalizerPhase.createSingleShot();
+        var extra = CanonicalizerPhase.create();
+        defaults.appendPhase(first);
+        defaults.appendPhase(second);
+        var plan = new Object[]{CanonicalizerPhase.class, extra, CanonicalizerPhase.class};
+        var ordered = GuestRuntimeSuites.order(defaults, plan, false).getPhases();
+        Assert.assertSame(first, ordered.get(0));
+        Assert.assertSame(extra, ordered.get(1));
+        Assert.assertSame(second, ordered.get(2));
+        Assert.assertEquals(2, defaults.getPhases().size());
+    }
+
+    @Test
+    public void onlyEconomyMidTierCanAddFinalCanonicalizer() {
+        var defaults = new PhaseSuite<CoreProviders>();
+        defaults.appendPhase(CanonicalizerPhase.create());
+        var plan = new Object[]{CanonicalizerPhase.class, CanonicalizerPhase.class};
+        var ordered = GuestRuntimeSuites.order(defaults, plan, true).getPhases();
+        Assert.assertNotSame(ordered.getFirst(), ordered.getLast());
+        Assert.assertThrows(VMError.HostedError.class, () -> GuestRuntimeSuites.order(defaults, plan, false));
     }
 }

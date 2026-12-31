@@ -253,6 +253,8 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 
     private GraalGraphObjectReplacer objectReplacer;
     private GuestCompilerMetadata guestMetadata;
+    private Suites runtimeSuites;
+    private Suites firstTierRuntimeSuites;
     private HostedProviders hostedProviders;
     private GraphEncoder graphEncoder;
 
@@ -526,6 +528,10 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         Suites firstTierSuites = NativeImageGenerator.createFirstTierSuites(featureHandler, runtimeConfig, false);
         LIRSuites firstTierLirSuites = NativeImageGenerator.createFirstTierLIRSuites(featureHandler, runtimeConfig.getProviders(), false);
 
+        if (GuestAccess.get().isFullyIsolated()) {
+            runtimeSuites = suites;
+            firstTierRuntimeSuites = firstTierSuites;
+        }
         RuntimeCompilationSupport.setRuntimeConfig(runtimeConfig, suites, lirSuites, firstTierSuites, firstTierLirSuites,
                         createRuntimeInvocationPlugins(hostedProviders.getGraphBuilderPlugins().getInvocationPlugins(), target.arch));
     }
@@ -602,6 +608,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
          */
         if (GuestAccess.get().isFullyIsolated()) {
             guestMetadata = new GuestCompilerMetadata(config.getUniverse());
+            guestMetadata.installRuntimeConfiguration(runtimeSuites, firstTierRuntimeSuites);
             replacements.getSnippetMethods().forEach(guestMetadata::method);
             if (SharedArenaSupport.isAvailable()) {
                 SharedArenaSupport.singleton().registerGuestSafeArenaAccessors(guestMetadata::method, guestMetadata::type);
@@ -711,6 +718,9 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         HostedMetaAccess hMetaAccess = config.getMetaAccess();
         HostedUniverse hUniverse = hMetaAccess.getUniverse();
         objectReplacer.updateSubstrateDataAfterCompilation(hUniverse, config.getProviders());
+        if (guestMetadata != null) {
+            guestMetadata.updateAfterCompilation(hUniverse);
+        }
     }
 
     @Override

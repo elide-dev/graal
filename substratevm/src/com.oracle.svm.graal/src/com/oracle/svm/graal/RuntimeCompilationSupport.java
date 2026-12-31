@@ -169,18 +169,29 @@ public class RuntimeCompilationSupport {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    public RuntimeCompilationSupport(RuntimeConfiguration runtimeConfig) {
+        this.runtimeConfig = runtimeConfig;
+        this.firstTierProviders = runtimeConfig.getBackendForNormalMethod().getProviders();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public static void setRuntimeConfig(RuntimeConfiguration runtimeConfig, Suites suites, LIRSuites lirSuites, Suites firstTierSuites, LIRSuites firstTierLirSuites,
                     InvocationPlugins invocationPlugins) {
         RuntimeCompilationSupport support = forImageBuild();
         support.runtimeConfig = runtimeConfig;
-        support.fullOptimizationSuites = suites;
-        support.suitesWithoutSpeculation = getWithoutSpeculative(suites);
-        support.suitesWithExplicitExceptions = getWithExplicitExceptions(suites);
-        support.lirSuites = lirSuites;
-        support.firstTierSuites = firstTierSuites;
-        support.firstTierLirSuites = firstTierLirSuites;
         support.firstTierProviders = runtimeConfig.getBackendForNormalMethod().getProviders();
+        support.installSuites(suites, lirSuites, firstTierSuites, firstTierLirSuites);
         support.invocationPlugins = invocationPlugins;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installSuites(Suites suites, LIRSuites lir, Suites firstTier, LIRSuites firstTierLir) {
+        fullOptimizationSuites = suites;
+        suitesWithoutSpeculation = getWithoutSpeculative(suites);
+        suitesWithExplicitExceptions = getWithExplicitExceptions(suites);
+        lirSuites = lir;
+        firstTierSuites = firstTier;
+        firstTierLirSuites = firstTierLir;
     }
 
     private static Suites getWithoutSpeculative(Suites s) {
