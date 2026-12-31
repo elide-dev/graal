@@ -571,6 +571,16 @@ public class FrameInfoDecoder {
         return valueInfoAllocator.newValueInfo();
     }
 
+    /** Shared by the hosted encoder and the interpreter when it constructs runtime frames. */
+    static long encodeBci(int bci, StackState stackState) {
+        long result = (((long) bci + ENCODED_BCI_ADDEND) << ENCODED_BCI_SHIFT) |
+                        (stackState.duringCall ? ENCODED_BCI_DURING_CALL_MASK : 0) |
+                        (stackState.rethrowException ? ENCODED_BCI_RETHROW_EXCEPTION_MASK : 0);
+        VMError.guarantee(result >= 0, "encoded bci is stored as an unsigned value");
+        VMError.guarantee(result != ENCODED_BCI_NO_CALLER, "Encoding must not return marker value");
+        return result;
+    }
+
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     protected static int decodeBci(long encodedBci) {
         assert encodedBci >= 0 && encodedBci != FrameInfoDecoder.ENCODED_BCI_NO_CALLER;
