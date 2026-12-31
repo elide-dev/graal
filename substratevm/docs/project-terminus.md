@@ -336,8 +336,7 @@ The processor computes the value used in the generated source by calling `probe.
 The check uses blocking compilation, sets the invocation threshold to 10, and requires a code installation record for that method.
 It then runs the compiled client to verify the result.
 
-The reference build provides the Ristretto control.
-The isolated Ristretto paths are experimental.
+The reference build verifies Ristretto code installation in the shared VM.
 The native generator and its application must agree on `GraalJITCompileAtRuntime`.
 The isolated checks disable inlining of AOT methods into runtime-compiled code because Crema builds interpreter metadata in the guest.
 They do not support requests to preserve AOT method bodies for Ristretto.
@@ -368,6 +367,24 @@ The compiler must discover the processor on the processor path.
 The processor resolves its JAR from the working directory and generates a source file required by the client.
 The processor checks that its `java.compiler` module is the one in the runtime boot layer and that the layer excludes Espresso's build-time VM access module.
 The full JDK runs the compiled client without the processor JAR.
+
+#### Ristretto in an Isolated Application VM
+
+The following commands reproduce the current failure during analysis of `RistrettoCompilationRequest.openDebugContext`.
+
+```shell
+python3 ci/elide/terminus_javac.py --hosted --ristretto "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --without-hotspot --builder-jit --ristretto "$JAVA_HOME"
+```
+
+The guest loads `RuntimeCompilationSupport`, but `RuntimeCompilationFeature` registers and configures the singleton only in the builder VM.
+The guest lookup fails before the compiler can open a debug context.
+The application needs its own runtime compiler configuration, including providers, backends, optimization suites, LIR suites, invocation plugins, and encoded snippets.
+
+In the shared VM, `GraalGraphObjectReplacer` replaces analysis providers and metadata with their run-time equivalents as the builder scans the heap.
+With an isolated guest, the builder cannot store its own analysis objects in the application heap.
+`GuestCompilerMetadata` creates snippet methods and types in the guest and keeps JVMCI handles to them in the builder.
+These handles let the builder refer to guest objects without sharing the builder's compiler configuration.
 
 ### Check Ristretto Code Installation on Elide
 
