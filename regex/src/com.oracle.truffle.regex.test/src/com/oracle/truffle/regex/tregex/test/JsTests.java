@@ -505,6 +505,36 @@ public class JsTests extends RegexTestBase {
     }
 
     @Test
+    public void requiredLiteralOnLongInput() {
+        String filler = "nothing here\n".repeat(32);
+        int n = filler.length();
+        String needle = "^Hardware\\s*:\\s*(.*)$";
+        test(needle, "im", filler, 0, false);
+        test(needle, "im", filler + "hArDwaRe: ARM", 0, true, n, n + 13, n + 10, n + 13);
+        test(needle, "im", filler + "XHardware: ARM", 0, false);
+        test(needle, "im", "Hardware: ARM\n" + filler, 1, false);
+        test("(?<=head)(word)", "i", "HEADword" + filler, 4, true, 4, 8, 4, 8);
+        test("(?<=head)(word)", "i", filler + "word", 0, false);
+        test("(?<=x)alpha|beta", "", filler + "beta", 0, true, n, n + 4);
+    }
+
+    @Test
+    public void unicodeTerminalLoops() {
+        String privateUse = "\ue000\udb80\udc00".repeat(64);
+        int n = privateUse.length();
+        test("^(\\p{Private_Use}+)$", "u", privateUse, 0, true, 0, n, 0, n);
+        test("^\\p{Private_Use}+$", "u", privateUse + "a", 0, false);
+        test("^\\p{Private_Use}+$", "u", privateUse, 1, false);
+        test("^\\P{Private_Use}+$", "u", "a".repeat(128) + "\ud800", 0, true, 0, 129);
+        test("^\\P{Private_Use}+$", "u", "a".repeat(128) + privateUse, 0, false);
+        test("^[^\\udb80]+$", "u", privateUse, 0, true, 0, n);
+        test("^[^\\udb80]+$", "u", privateUse + "\udb80", 0, false);
+        test("^(a)+$", "u", "a".repeat(128), 0, true, 0, 128, 127, 128);
+        test("^(a+|a+b)$", "u", "a".repeat(128) + "b", 0, true, 0, 129, 0, 129);
+        test("^(?:a+$|a)", "u", "a".repeat(128) + "b", 0, true, 0, 1);
+    }
+
+    @Test
     public void unicodeClassLoops() {
         String supplementary = "\ud800\udc00";
         String punctuation = "!?\u203d\ud800\udd00";

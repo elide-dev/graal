@@ -49,6 +49,7 @@ import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.strings.TruffleString;
 import com.oracle.truffle.regex.RegexRootNode;
 import com.oracle.truffle.regex.charset.CharMatchers;
+import com.oracle.truffle.regex.charset.CodePointSet;
 import com.oracle.truffle.regex.tregex.TRegexOptions;
 import com.oracle.truffle.regex.tregex.buffer.CompilationBuffer;
 import com.oracle.truffle.regex.tregex.buffer.IntArrayBuffer;
@@ -58,6 +59,10 @@ import com.oracle.truffle.regex.tregex.nfa.NFAStateTransition;
 import com.oracle.truffle.regex.tregex.nodes.TRegexExecutorLocals;
 import com.oracle.truffle.regex.tregex.nodes.TRegexExecutorNode;
 import com.oracle.truffle.regex.tregex.nodes.dfa.TRegexDFAExecutorNode;
+import com.oracle.truffle.regex.tregex.nodes.input.InputOps;
+import com.oracle.truffle.regex.tregex.parser.RegexProperties;
+import com.oracle.truffle.regex.tregex.parser.ast.InnerLiteral;
+import com.oracle.truffle.regex.tregex.string.Encoding;
 
 /**
  * This regex executor matches a given expression by calculating DFA-style state sets from a compact
@@ -144,7 +149,12 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
     private final int initialLoopBackTarget;
     private final boolean searching;
     private final boolean trackLastGroup;
+    private final InnerLiteral innerLiteral;
+    private final TerminalLoop terminalLoop;
     private boolean dfaGeneratorBailedOut;
+
+    private record TerminalLoop(int stateRecord, TruffleString.CodePointSet excluded) {
+    }
 
     private TRegexNFAExecutorNode(NFA nfa,
                     int[] compactNFA,
@@ -153,7 +163,8 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
                     int[] matchers,
                     int[] groupBoundaries,
                     int initialLoopBackTarget,
-                    int numberOfTransitions) {
+                    int numberOfTransitions,
+                    TerminalLoop terminalLoop) {
         super(nfa.getAst(), numberOfTransitions);
         this.nfa = compactNFA;
         this.entryLength = entryLength;
@@ -163,6 +174,12 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
         this.initialLoopBackTarget = initialLoopBackTarget;
         this.searching = !nfa.getAst().getFlags().isSticky() && !nfa.getAst().getRoot().startsWithCaret() && initialLoopBackTarget != NO_STATE;
         this.trackLastGroup = nfa.getAst().getOptions().getFlavor().usesLastGroupResultField();
+        this.terminalLoop = terminalLoop;
+        // A lookbehind (including multiline ^) keeps the NFA active at every candidate start.
+        // Bound the literal length so the miss check stays linear even for a repetitive needle.
+        RegexProperties properties = nfa.getAst().getProperties();
+        int literalLength = properties.hasInnerLiteral() ? properties.getInnerLiteralEnd() - properties.getInnerLiteralStart() : 0;
+        this.innerLiteral = searching && properties.hasLookBehindAssertions() && literalLength >= 2 && literalLength <= 32 ? nfa.getAst().extractInnerLiteral() : null;
     }
 
     private TRegexNFAExecutorNode(TRegexNFAExecutorNode copy) {
@@ -175,6 +192,8 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
         this.initialLoopBackTarget = copy.initialLoopBackTarget;
         this.searching = copy.searching;
         this.trackLastGroup = copy.trackLastGroup;
+        this.innerLiteral = copy.innerLiteral;
+        this.terminalLoop = copy.terminalLoop;
         this.dfaGeneratorBailedOut = copy.dfaGeneratorBailedOut;
     }
 
@@ -227,6 +246,12 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
         TRegexNFAExecutorLocals locals = (TRegexNFAExecutorLocals) abstractLocals;
         CompilerDirectives.ensureVirtualized(locals);
 
+        // Only reject a definite miss. A hit still goes through the NFA, with the original
+        // starting position and lookbehind history, to decide priority and capture boundaries.
+        if (CompilerDirectives.inInterpreter() && innerLiteral != null && locals.getMaxIndex() - locals.getIndex() >= 128 &&
+                        InputOps.indexOf(locals.getInput(), locals.getIndex(), locals.getMaxIndex(), innerLiteral, getEncoding(), TruffleString.ByteIndexOfStringNode.getUncached()) < 0) {
+            return null;
+        }
         final int offset = rewindUpTo(locals, locals.getRegionFrom(), entryLength - 1, codeRange);
         int anchoredInitialState = getAnchoredEntry(offset);
         int unAnchoredInitialState = getUnAnchoredEntry(offset);
@@ -245,6 +270,15 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
             }
             if (CompilerDirectives.inInterpreter()) {
                 RegexRootNode.checkThreadInterrupted();
+                // With only this state live, every remaining character must take the same
+                // capture-free self-loop. Leave a possibly split final surrogate pair to the NFA.
+                if (terminalLoop != null && locals.isOnlyState(terminalLoop.stateRecord()) && locals.getMaxIndex() - locals.getIndex() >= 64 &&
+                                locals.getMaxIndex() == InputOps.length(locals.getInput(), getEncoding())) {
+                    if (InputOps.indexOf(locals.getInput(), locals.getIndex(), locals.getMaxIndex(), terminalLoop.excluded(), getEncoding(), TruffleString.ByteIndexOfCodePointSetNode.getUncached()) >= 0) {
+                        return locals.getResult();
+                    }
+                    locals.setIndex(locals.getMaxIndex());
+                }
             }
             if (injectBranchProbability(CONTINUE_PROBABILITY, inputHasNext(locals))) {
                 findNextStates(locals, codeRange);
@@ -420,6 +454,7 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
                 stateRecordOffset += STATE_HEADER_SIZE + getPrunedTransitionCount(state) * TRANSITION_RECORD_SIZE;
             }
             int numberOfTransitions = 0;
+            TerminalLoop terminalLoop = null;
             for (int i = 0; i < nStates; i++) {
                 assert stateDirectory[i] == recordsOffset + nfaBuffer.length();
                 NFAState state = nfa.getStates()[i];
@@ -441,6 +476,14 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
                 }
                 NFAStateTransition[] successors = state.getSuccessors();
                 int transitionCount = getPrunedTransitionCount(state);
+                if (terminalLoop == null && transitionCount == 2 && firstIsTerminalLoop(state, successors) && nfa.getAst().getRoot().startsWithCaret() &&
+                                nfa.getAst().getEncoding() == Encoding.UTF_16) {
+                    CodePointSet excluded = successors[0].getCodePointSet().createInverse(Encoding.UTF_16);
+                    // A singleton surrogate search can mistake half of a valid pair for a match.
+                    if (!excluded.isEmpty() && !excluded.matchesSingleChar()) {
+                        terminalLoop = new TerminalLoop(stateDirectory[i], TruffleString.CodePointSet.fromRanges(excluded.getRanges(), TruffleString.Encoding.UTF_16));
+                    }
+                }
                 int firstTransitionToFinal = state.hasUnGuardedTransitionToFinalState(true) ? state.getFirstTransitionToFinalStateIndex(true) : NO_TRANSITION;
                 assert state.getId() >>> STATE_MARK_ID_SHIFT == 0;
                 nfaBuffer.add((state.getId() << STATE_MARK_ID_SHIFT) | flags);
@@ -460,7 +503,11 @@ public final class TRegexNFAExecutorNode extends TRegexExecutorNode {
             System.arraycopy(nfaBuffer.getBuffer(), 0, compactNFA, recordsOffset, nfaBuffer.length());
             int initialLoopBackTarget = nfa.getInitialLoopBackTransition() == null ? NO_STATE : stateDirectory[nfa.getInitialLoopBackTransition().getTarget().getId()];
             return new TRegexNFAExecutorNode(nfa, compactNFA, entryLength, nStates, matcherBuilder.toArray(),
-                            groupBoundariesBuilder.toArray(), initialLoopBackTarget, numberOfTransitions);
+                            groupBoundariesBuilder.toArray(), initialLoopBackTarget, numberOfTransitions, terminalLoop);
+        }
+
+        private static boolean firstIsTerminalLoop(NFAState state, NFAStateTransition[] successors) {
+            return successors[0].getTarget() == state && successors[0].getGroupBoundaries().isEmpty() && successors[1].getTarget().isAnchoredFinalState();
         }
 
         private static int getPrunedTransitionCount(NFAState state) {
