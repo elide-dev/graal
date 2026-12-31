@@ -326,6 +326,9 @@ The generator uses the same runtime plugin filter as Ristretto to keep bootstrap
 It creates a separate plugin registry for the application.
 When compiling code for the running VM, the backend uses the generator's static fields, offsets, and register layout.
 When compiling the application, it uses the target image's layout.
+The generator's JIT keeps the CPU features selected at bootstrap.
+Enabling additional host features would change the architecture that some compiler queries use when selecting application intrinsics.
+This restriction applies only to the native generator.
 The generated `javac` still interprets dynamically loaded processors with Crema.
 The generator rejects applications that request Ristretto.
 

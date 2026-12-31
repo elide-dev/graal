@@ -189,6 +189,12 @@ public class SubstrateGraalUtils {
             throw shouldNotReachHere("Architecture should be updated only at runtime.");
         }
 
+        // The native generator also uses the bootstrap architecture in folded compiler queries.
+        // Keep it immutable so a JIT request cannot enable host-only intrinsics in AOT graphs.
+        if (SubstrateUtil.NATIVE_BUILDER) {
+            return;
+        }
+
         if (!architectureInitialized) {
             architectureInitialized = true;
             CPUFeatureAccess cpuFeatureAccess = ImageSingletons.lookup(CPUFeatureAccess.class);
