@@ -65,6 +65,7 @@ import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.RootCallTarget;
 import com.oracle.truffle.api.TruffleOptions;
+import com.oracle.truffle.api.TruffleStackTrace;
 import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.interop.ArityException;
@@ -339,6 +340,35 @@ public class HostStackTraceTest extends AbstractPolyglotTest {
         FUNCTION,
         OBJECT,
         VARARGS
+    }
+
+    @Test
+    public void testDeferredGuestRethrowAfterHostReentry() {
+        Source source = Source.newBuilder(ProxyLanguage.ID, "    ", "deferred-stack").build();
+        Value inner = context.asValue(new HostStackTraceExecutable("inner", source.createSection(0, 1), source.createSection(1, 1)));
+        Value outer = context.asValue(new HostStackTraceExecutable("outer", source.createSection(2, 1), source.createSection(3, 1)));
+        var thrower = new PolyglotExceptionTest.CauseErrorTruffleObject();
+        thrower.thrownError = new PolyglotExceptionTest.TestGuestError();
+        var catcher = new PolyglotExceptionTest.VerifyErrorTruffleObject();
+        catcher.verifyError = TruffleStackTrace::fillIn;
+        assertTrue(outer.execute((ProxyExecutable) args -> captureFromHost(inner, catcher, thrower)).asBoolean());
+
+        // Rethrow only after both guest frames and the intermediate host call have returned.
+        PolyglotException exception = Assert.assertThrows(PolyglotException.class, () -> context.asValue(thrower).execute());
+        assertTrue(exception.isGuestException());
+        List<String> actual = new ArrayList<>();
+        for (StackFrame frame : exception.getPolyglotStackTrace()) {
+            if (frame.isGuestFrame()) {
+                actual.add(frame.getRootName());
+            } else if (frame.toHostFrame().getMethodName().equals("captureFromHost")) {
+                actual.add("host");
+            }
+        }
+        assertEquals(List.of("inner", "host", "outer"), actual);
+    }
+
+    private static boolean captureFromHost(Value inner, Object catcher, Object thrower) {
+        return inner.execute(catcher, thrower).asBoolean();
     }
 
     @Test

@@ -43,6 +43,8 @@ import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.VirtualFrame;
+import com.oracle.svm.core.jdk.BacktraceVisitor;
+import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.thread.JavaThreads;
@@ -62,6 +64,47 @@ import jdk.vm.ci.runtime.JVMCI;
 public class SubstrateStackIntrospection implements StackIntrospection {
 
     public static final SubstrateStackIntrospection SINGLETON = new SubstrateStackIntrospection();
+
+    /**
+     * The platform thread walk visits the same physical frames as Throwable.fillInStackTrace.
+     * Virtual threads and carriers may instead need different boundaries for their host trace.
+     * Keep their original paths, including continuation pinning, and avoid capturing in a VM
+     * operation where Throwable has special locking rules.
+     */
+    public static <T> Throwable tryCaptureGuestAndHostFrames(Pointer startSP, ResolvedJavaMethod[] methods, InspectedFrameVisitor<T> visitor) {
+        if (JavaThreads.isCurrentThreadVirtual() || VMOperation.isInProgress()) {
+            return null;
+        }
+        GuestAndHostVisitor<T> both = new GuestAndHostVisitor<>(methods, visitor);
+        JavaStackWalker.walkCurrentThread(startSP, both);
+        return both.host.getCapturedException();
+    }
+
+    /** Both visitors have independent limits and must observe original frame data. */
+    private static final class GuestAndHostVisitor<T> extends PhysicalStackFrameVisitor<T> {
+        private final BacktraceVisitor host = new BacktraceVisitor();
+        private boolean visitHost = true;
+        private boolean visitGuest = true;
+
+        GuestAndHostVisitor(ResolvedJavaMethod[] methods, InspectedFrameVisitor<T> visitor) {
+            super(methods, methods, 0, visitor);
+        }
+
+        @Override
+        public boolean visitRegularFrame(Pointer sp, CodePointer ip, CodeInfo codeInfo) {
+            // A guest visitor may materialize virtual objects and deoptimize this frame.
+            visitHost = visitHost && host.visitRegularFrame(sp, ip, codeInfo);
+            visitGuest = visitGuest && super.visitRegularFrame(sp, ip, codeInfo);
+            return visitHost || visitGuest;
+        }
+
+        @Override
+        protected boolean visitDeoptimizedFrame(Pointer originalSP, CodePointer deoptStubIP, DeoptimizedFrame deoptimizedFrame) {
+            visitHost = visitHost && host.visitDeoptimizedFrame(originalSP, deoptStubIP, deoptimizedFrame);
+            visitGuest = visitGuest && super.visitDeoptimizedFrame(originalSP, deoptStubIP, deoptimizedFrame);
+            return visitHost || visitGuest;
+        }
+    }
 
     @NeverInline("Stack walking starts at the physical caller frame of this method")
     @Override

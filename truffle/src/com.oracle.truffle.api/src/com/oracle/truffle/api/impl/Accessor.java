@@ -124,6 +124,7 @@ import com.oracle.truffle.api.TruffleStackTraceElement;
 import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameInstance;
+import com.oracle.truffle.api.frame.FrameInstanceVisitor;
 import com.oracle.truffle.api.frame.FrameExtensions;
 import com.oracle.truffle.api.frame.MaterializedFrame;
 import com.oracle.truffle.api.frame.VirtualFrame;
@@ -1241,6 +1242,17 @@ public abstract class Accessor {
         }
 
         public abstract TruffleProcessBuilder createProcessBuilder(Object polylgotLanguageContext, FileSystem fileSystem, List<String> command);
+    }
+
+    /**
+     * Optional runtime support for capturing a guest exception's host and guest frames together.
+     */
+    public interface StackTraceSupport {
+        /**
+         * Return null without invoking the visitor if separate walks are needed. Host capture
+         * must continue even if the guest visitor reaches its frame limit.
+         */
+        Throwable tryCaptureGuestAndHostFrames(FrameInstanceVisitor<?> visitor);
     }
 
     public abstract static class RuntimeSupport {

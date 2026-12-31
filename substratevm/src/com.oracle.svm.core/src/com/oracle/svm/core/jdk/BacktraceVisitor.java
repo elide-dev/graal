@@ -49,6 +49,7 @@ import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.stack.JavaStackFrameVisitor;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -63,7 +64,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  *           a {@link BacktraceHolder} that wraps both arrays. This second shape is mainly needed
  *           when interpreter support is enabled.
  */
-final class BacktraceVisitor extends JavaStackFrameVisitor {
+public final class BacktraceVisitor extends JavaStackFrameVisitor {
     public static final int NATIVE_FRAME_LIMIT_MARGIN = 10;
 
     /**
@@ -170,7 +171,7 @@ final class BacktraceVisitor extends JavaStackFrameVisitor {
     }
 
     @Override
-    protected boolean visitDeoptimizedFrame(Pointer originalSP, CodePointer deoptStubIP, DeoptimizedFrame deoptimizedFrame) {
+    public boolean visitDeoptimizedFrame(Pointer originalSP, CodePointer deoptStubIP, DeoptimizedFrame deoptimizedFrame) {
         /*
          * Deoptimization copies the source-frame values into the DeoptimizedFrame and makes
          * the original frame content invalid. Pass null so source-frame translation cannot
@@ -283,6 +284,26 @@ final class BacktraceVisitor extends JavaStackFrameVisitor {
     private int storeSide(Object value) {
         sideBacktrace[sideIndex] = value;
         return sideIndex++;
+    }
+
+    /**
+     * Give the collected backtrace to a fresh exception without starting another stack walk. The
+     * ordinary Throwable decoder will materialize its StackTraceElements only on first access.
+     */
+    public Throwable getCapturedException() {
+        CapturedException exception = new CapturedException();
+        SubstrateUtil.cast(exception, Target_java_lang_Throwable.class).backtrace = getBacktraceHolder();
+        return exception;
+    }
+
+    private static final class CapturedException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        @SuppressWarnings("sync-override")
+        @Override
+        public Throwable fillInStackTrace() {
+            return this;
+        }
     }
 
     /**

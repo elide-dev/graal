@@ -55,9 +55,13 @@ import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.stack.SubstrateStackIntrospection;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.shared.NeverInline;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
+import com.oracle.truffle.api.frame.FrameInstanceVisitor;
 import com.oracle.truffle.api.impl.AbstractFastThreadLocal;
+import com.oracle.truffle.api.impl.Accessor.StackTraceSupport;
 import com.oracle.truffle.api.impl.ThreadLocalHandshake;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.api.utilities.TriState;
@@ -105,7 +109,7 @@ class SubstrateTruffleOptions {
 
 }
 
-public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime {
+public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime implements StackTraceSupport {
 
     static {
         ModuleLayer layer = SubstrateTruffleRuntime.class.getModule().getLayer();
@@ -396,6 +400,15 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime {
         }
 
         /* We have no background compilation, so nothing to do. */
+    }
+
+    @Override
+    @NeverInline("Start in TruffleStackTrace so the runtime helper does not consume the host frame limit.")
+    public Throwable tryCaptureGuestAndHostFrames(FrameInstanceVisitor<?> visitor) {
+        if (SubstrateUtil.HOSTED) {
+            return null;
+        }
+        return SubstrateStackIntrospection.tryCaptureGuestAndHostFrames(KnownIntrinsics.readCallerStackPointer(), getKnownMethods().getAnyFrameMethods(), createStackTraceVisitor(visitor));
     }
 
     @Override

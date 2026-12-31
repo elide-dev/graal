@@ -795,6 +795,10 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         return getStackIntrospection().iterateFrames(anyFrameMethods, anyFrameMethods, 0, jvmciVisitor);
     }
 
+    protected final InspectedFrameVisitor<?> createStackTraceVisitor(FrameInstanceVisitor<?> visitor) {
+        return new FrameVisitor<>(visitor, getKnownMethods(), 0);
+    }
+
     protected abstract StackIntrospection getStackIntrospection();
 
     @SuppressWarnings("deprecation")
