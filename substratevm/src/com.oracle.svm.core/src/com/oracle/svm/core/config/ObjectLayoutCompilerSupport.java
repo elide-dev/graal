@@ -28,10 +28,13 @@ import com.oracle.svm.shared.config.ObjectLayout;
 
 import java.util.Objects;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.c.constant.CEnum;
 import org.graalvm.word.WordBase;
 
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.RuntimeAnnotated;
 
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.JavaKind;
@@ -122,9 +125,17 @@ public final class ObjectLayoutCompilerSupport {
         if (metaAccess != null && metaAccess.lookupJavaType(WordBase.class).isAssignableFrom(resolvedJavaType)) {
             return target.wordJavaKind;
         }
-        if (isEntryPoint && GuestAnnotationAccess.isAnnotationPresent(resolvedJavaType, CEnum.class)) {
+        if (isEntryPoint && isCEnum(resolvedJavaType)) {
             return JavaKind.Int;
         }
         return type.getJavaKind();
+    }
+
+    private static boolean isCEnum(ResolvedJavaType type) {
+        // The application has runtime JVMCI types but no builder annotation extractor.
+        if (ImageInfo.inImageRuntimeCode() && !SubstrateUtil.NATIVE_BUILDER) {
+            return RuntimeAnnotated.getRuntimeAnnotation(type, CEnum.class) != null;
+        }
+        return GuestAnnotationAccess.isAnnotationPresent(type, CEnum.class);
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -43,4 +43,14 @@ public interface RuntimeAnnotated extends Annotated {
      * @throws NullPointerException if the given annotation class is null
      */
     <T extends Annotation> T getAnnotation(Class<T> annotationClass);
+
+    /** Query a runtime JVMCI element without linking the hosted annotation extractor. */
+    static <T extends Annotation> T getRuntimeAnnotation(Annotated element, Class<T> annotationType) {
+        if (element instanceof RuntimeAnnotated ra) {
+            // Checkstyle: allow direct annotation access
+            return ra.getAnnotation(annotationType);
+            // Checkstyle: disallow direct annotation access
+        }
+        throw new IllegalArgumentException("Cannot cast " + element.getClass() + " to " + RuntimeAnnotated.class.getName() + ": " + element);
+    }
 }

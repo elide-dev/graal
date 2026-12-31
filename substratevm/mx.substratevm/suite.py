@@ -3600,7 +3600,7 @@ suite = {
                 "NATIVE_IMAGE_BASE" : {
                     "util" : [
                         "GlobUtils", "GlobUtils.GlobToken", "GlobUtils.GlobToken.Kind",
-                        "GuestAnnotationAccess", "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
+                        "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
                     ],
                 },
                 "SVM" : {
@@ -4510,7 +4510,10 @@ suite = {
                         "WindowsSignalHandlerSupport", "WindowsSubstrateSegfaultHandler",
                         "WindowsSystemPropertiesSupport", "WindowsVMThreads", "WindowsVirtualMemoryProvider",
                     ],
-                    "graal" : ["GraalCompilerSupport", "RuntimeCPUFeatureRegion"],
+                    "graal" : [
+                        "GraalCompilerSupport", "RuntimeCPUFeatureRegion", "RuntimeCompilationSupport",
+                        "RuntimeCompilationSupport.1", "RuntimeCompilationSupport.GraphChunk",
+                    ],
                     "graal.meta" : [
                         "EncodedLineNumberTable", "SubstrateField", "SubstrateInstalledCodeImpl", "SubstrateMetaAccess",
                         "SubstrateMethod", "SubstrateSignature", "SubstrateType",
@@ -4580,7 +4583,8 @@ suite = {
                     ],
                     # The heap frame layout and installState descriptor reference this type even without JIT.
                     "interpreter.metadata.profile" : [
-                        "MethodProfile", "MethodProfile.AdditionalTypeProfileData", "MethodProfile.BackedgeTargetBuilder",
+                        "InterpreterProfilingOptions", "InterpreterProfilingOptions_OptionDescriptors",
+                        "InterpreterProfilingOptions_OptionDescriptors.1", "MethodProfile", "MethodProfile.AdditionalTypeProfileData", "MethodProfile.BackedgeTargetBuilder",
                         "MethodProfile.BytecodeProfileInfo", "MethodProfile.Constants", "MethodProfile.ProfileSiteIndex",
                         "MethodProfile.ProfileSiteIndexBuilder",
                     ],

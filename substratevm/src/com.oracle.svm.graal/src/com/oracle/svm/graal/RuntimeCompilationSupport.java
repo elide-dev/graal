@@ -95,7 +95,11 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
 public class RuntimeCompilationSupport {
 
-    private static final ScanReason scanReason = new OtherReason("Manual rescan of Graal objects triggered from " + RuntimeCompilationSupport.class);
+    /** The application class initializer must not link the builder's heap scanner. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static final class HostedScan {
+        static final ScanReason REASON = new OtherReason("Manual rescan of Graal objects triggered from " + RuntimeCompilationSupport.class);
+    }
 
     private RuntimeConfiguration runtimeConfig;
 
@@ -340,7 +344,7 @@ public class RuntimeCompilationSupport {
      * and patches the shadow heap.
      */
     public static void rescan(AnalysisUniverse universe, Object object) {
-        universe.getHeapScanner().rescanObject(object, scanReason);
+        universe.getHeapScanner().rescanObject(object, HostedScan.REASON);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
