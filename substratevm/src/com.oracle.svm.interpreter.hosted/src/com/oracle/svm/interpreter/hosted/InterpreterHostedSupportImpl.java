@@ -117,11 +117,11 @@ final class InterpreterHostedSupportImpl implements InterpreterHostedSupport {
     }
 
     boolean hasType(AnalysisType type) {
-        return guestMetadata == null ? BuildTimeInterpreterUniverse.singleton().getType(type) != null : guestMetadata.hasType(type);
+        return !GuestAccess.get().isFullyIsolated() ? BuildTimeInterpreterUniverse.singleton().getType(type) != null : guestMetadata.hasType(type);
     }
 
     boolean hasMethod(AnalysisMethod method) {
-        return guestMetadata == null ? BuildTimeInterpreterUniverse.singleton().getMethod(method) != null : guestMetadata.hasMethod(method);
+        return !GuestAccess.get().isFullyIsolated() ? BuildTimeInterpreterUniverse.singleton().getMethod(method) != null : guestMetadata.hasMethod(method);
     }
 
     @Override
@@ -140,7 +140,7 @@ final class InterpreterHostedSupportImpl implements InterpreterHostedSupport {
             addSupportedFields(universe, analysisType.getWrapped().getInstanceFields(false), fields);
             addSupportedFields(universe, analysisType.getWrapped().getStaticFields(), fields);
         }
-        if (guestMetadata != null) {
+        if (GuestAccess.get().isFullyIsolated()) {
             return guestMetadata.create(analysisType, methods, fields);
         }
         var reflection = GuestAccess.get().getSnippetReflection();

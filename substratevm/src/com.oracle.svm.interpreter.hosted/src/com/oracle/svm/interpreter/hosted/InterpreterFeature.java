@@ -352,15 +352,17 @@ public class InterpreterFeature implements InternalFeature {
                             JavaConstant.forInt(interpreterJNIDowncallMethodSlot), guestFrameAccess, JavaConstant.forInt(GOTEntryAllocator.GOT_NO_ENTRY)));
         }
 
-        MethodRef methodNotCompiledFtnPtr = InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.Methods.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD));
-        ImageSingletons.add(InterpreterKnownCompiledEntryPoints.class,
-                        InterpreterKnownCompiledEntryPoints.create(methodNotCompiledFtnPtr,
-                                        (m, s) -> {
-                                            accessImpl.registerAsRoot(m, false, s);
-                                            return InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(m));
-                                        }));
         if (guest.isFullyIsolated()) {
-            GuestInterpreterStubs.installEntryPoints(guest, methodNotCompiledFtnPtr);
+            hostedSupport.guestMetadata().installEntryPoints(accessImpl);
+        } else {
+            MethodRef methodNotCompiledFtnPtr = InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(
+                            InvalidMethodPointerHandler.Methods.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD));
+            ImageSingletons.add(InterpreterKnownCompiledEntryPoints.class,
+                            InterpreterKnownCompiledEntryPoints.create(methodNotCompiledFtnPtr,
+                                            (m, s) -> {
+                                                accessImpl.registerAsRoot(m, false, s);
+                                                return InterpreterResolvedJavaMethod.createMethodRef(metaAccess.lookupJavaMethod(m));
+                                            }));
         }
         // Locals must be available at runtime to retrieve BCI, interpreted method and interpreter
         // frame.

@@ -24,11 +24,7 @@
  */
 package com.oracle.svm.interpreter.hosted;
 
-import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.function.Supplier;
+import java.util.Set;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -37,7 +33,6 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
 import com.oracle.svm.interpreter.InterpreterKnownCompiledEntryPoints;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -58,39 +53,24 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  */
 @Platforms(Platform.HOSTED_ONLY.class)
 public class CremaSubstitutions {
-    private final Map<MethodKey, Supplier<MethodRefHolder>> substitutions = new HashMap<>();
+    private final Set<MethodKey> constantFalse = Set.of(
+                    new MethodKey(ImageSingletons.class.descriptorString(), "contains", "(Ljava/lang/Class;)Z"),
+                    new MethodKey(ImageInfo.class.descriptorString(), "inImageRuntimeCode", "()Z"),
+                    new MethodKey(ImageInfo.class.descriptorString(), "inImageCode", "()Z"),
+                    new MethodKey(ImageInfo.class.descriptorString(), "inImageBuildtimeCode", "()Z"));
 
-    public CremaSubstitutions() {
-        Method contains = ReflectionUtil.lookupMethod(ImageSingletons.class, "contains", Class.class);
-        substitutions.put(of(contains), InterpreterKnownCompiledEntryPoints::getReturnsFalseStub);
-        Method inImageRuntimeCode = ReflectionUtil.lookupMethod(ImageInfo.class, "inImageRuntimeCode");
-        substitutions.put(of(inImageRuntimeCode), InterpreterKnownCompiledEntryPoints::getReturnsFalseStub);
-        Method inImageCode = ReflectionUtil.lookupMethod(ImageInfo.class, "inImageCode");
-        substitutions.put(of(inImageCode), InterpreterKnownCompiledEntryPoints::getReturnsFalseStub);
-        Method inImageBuildtimeCode = ReflectionUtil.lookupMethod(ImageInfo.class, "inImageBuildtimeCode");
-        substitutions.put(of(inImageBuildtimeCode), InterpreterKnownCompiledEntryPoints::getReturnsFalseStub);
+    boolean returnsFalse(ResolvedJavaMethod method) {
+        return constantFalse.contains(new MethodKey(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()), method.getName(), method.getSignature().toMethodDescriptor()));
     }
 
-    MethodRefHolder entryPointStub(ResolvedJavaMethod m) {
-        if (m.isAbstract()) {
+    MethodRefHolder entryPointStub(ResolvedJavaMethod method) {
+        if (method.isAbstract()) {
             return InterpreterKnownCompiledEntryPoints.getThrowAbstractMethodErrorStub();
         }
-        MethodKey key = new MethodKey(JVMCIReflectionUtil.getTypeDescriptor(m.getDeclaringClass()), m.getName(), m.getSignature().toMethodDescriptor());
-        Supplier<MethodRefHolder> supplier = substitutions.get(key);
-        if (supplier == null) {
-            return null;
-        }
-        return supplier.get();
+        return returnsFalse(method) ? InterpreterKnownCompiledEntryPoints.getReturnsFalseStub() : null;
     }
 
     /** Symbol identities belong to one VM. Match substitutions before creating guest symbols. */
     private record MethodKey(String clazz, String methodName, String signature) {
-    }
-
-    private static MethodKey of(Method m) {
-        String desc = "(" + Arrays.stream(m.getParameterTypes())
-                        .map(Class::descriptorString)
-                        .reduce(String::concat).orElse("") + ")" + m.getReturnType().descriptorString();
-        return new MethodKey(m.getDeclaringClass().descriptorString(), m.getName(), desc);
     }
 }

@@ -38,7 +38,6 @@ import com.oracle.svm.core.interpreter.InterpreterHostedSupport.InterpreterMetad
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
-import com.oracle.svm.guest.staging.meta.MethodRefHolder;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedInstanceClass;
@@ -82,6 +81,11 @@ final class GuestInterpreterMetadata {
     private final Map<AnalysisMethod, JavaConstant> methods = new ConcurrentHashMap<>();
     private final Map<AnalysisField, JavaConstant> fields = new ConcurrentHashMap<>();
     private final CremaSubstitutions substitutions;
+    private GuestInterpreterStubs.EntryPoints entryPoints;
+
+    void installEntryPoints(FeatureImpl.BeforeAnalysisAccessImpl access) {
+        entryPoints = GuestInterpreterStubs.installEntryPoints(guest, access);
+    }
 
     GuestInterpreterMetadata(CremaSubstitutions substitutions) {
         this.substitutions = substitutions;
@@ -207,8 +211,14 @@ final class GuestInterpreterMetadata {
         var modifiers = BuildTimeInterpreterUniverse.methodModifiers(method);
         String descriptor = method.getSignature().toMethodDescriptor().replace('.', '+');
         int flags = InterpreterResolvedJavaMethod.buildTimeFlags(method, modifiers.modifiers(), modifiers.substitutedNative(), descriptor);
-        MethodRefHolder stub = substitutions.entryPointStub(method);
-        JavaConstant entry = stub == null ? MethodRefSupport.createGuestMethodRef(method) : MethodRefSupport.asGuestReference(stub.getMethodRef());
+        JavaConstant entry;
+        if (method.isAbstract()) {
+            entry = entryPoints.abstractMethod();
+        } else if (substitutions.returnsFalse(method)) {
+            entry = entryPoints.returnsFalse();
+        } else {
+            entry = MethodRefSupport.createGuestMethodRef(method);
+        }
         JavaConstant code = JavaConstant.NULL_POINTER;
         JavaConstant lines = JavaConstant.NULL_POINTER;
         JavaConstant bcis = JavaConstant.NULL_POINTER;
