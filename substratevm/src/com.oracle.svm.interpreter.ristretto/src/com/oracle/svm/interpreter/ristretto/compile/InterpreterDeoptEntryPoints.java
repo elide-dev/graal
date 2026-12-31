@@ -47,9 +47,9 @@ import com.oracle.svm.interpreter.metadata.Bytecodes;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.vm.ci.meta.ExceptionHandler;
 import jdk.vm.ci.meta.JavaKind;
 
@@ -76,7 +76,7 @@ import jdk.vm.ci.meta.JavaKind;
 @InternalVMMethod
 public class InterpreterDeoptEntryPoints {
 
-    @Fold
+    @GuestFold
     public static Log logger() {
         return Log.log();
     }
