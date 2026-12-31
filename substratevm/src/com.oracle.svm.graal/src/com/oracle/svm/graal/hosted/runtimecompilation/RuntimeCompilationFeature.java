@@ -252,6 +252,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
     }
 
     private GraalGraphObjectReplacer objectReplacer;
+    private GuestCompilerMetadata guestMetadata;
     private HostedProviders hostedProviders;
     private GraphEncoder graphEncoder;
 
@@ -600,15 +601,17 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
          * Ensure that all snippet methods have their SubstrateMethod object created by the object
          * replacer, to avoid corner cases later when writing the native image.
          */
-        for (ResolvedJavaMethod method : replacements.getSnippetMethods()) {
-            objectReplacer.apply(method);
-        }
-
-        /*
-         * Register the same allow list as for hosted compiles also for runtime compiles.
-         */
-        if (SharedArenaSupport.isAvailable()) {
-            SharedArenaSupport.singleton().registerSafeArenaAccessorsForRuntimeCompilation(objectReplacer::createMethod, objectReplacer::createType);
+        if (GuestAccess.get().isFullyIsolated()) {
+            guestMetadata = new GuestCompilerMetadata(config.getUniverse());
+            replacements.getSnippetMethods().forEach(guestMetadata::method);
+            if (SharedArenaSupport.isAvailable()) {
+                SharedArenaSupport.singleton().registerGuestSafeArenaAccessors(guestMetadata::method, guestMetadata::type);
+            }
+        } else {
+            replacements.getSnippetMethods().forEach(objectReplacer::apply);
+            if (SharedArenaSupport.isAvailable()) {
+                SharedArenaSupport.singleton().registerSafeArenaAccessorsForRuntimeCompilation(objectReplacer::createMethod, objectReplacer::createType);
+            }
         }
     }
 

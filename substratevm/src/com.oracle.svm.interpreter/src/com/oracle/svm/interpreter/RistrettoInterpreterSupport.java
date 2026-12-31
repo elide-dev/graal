@@ -40,8 +40,7 @@ import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.profile.MethodProfile;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.shared.meta.GuestFold;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -77,7 +76,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  */
 public interface RistrettoInterpreterSupport {
 
-    @Fold
+    @GuestFold
     static RistrettoInterpreterSupport singleton() {
         return ImageSingletons.lookup(RistrettoInterpreterSupport.class);
     }

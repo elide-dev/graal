@@ -107,6 +107,7 @@ public final class DeoptimizationFeature implements InternalFeature {
         }
         /* Counters for deoptimization. */
         ImageSingletons.add(DeoptimizationCounters.class, new DeoptimizationCounters());
+        GuestImageSingletonSupport.installRuntimeInstance(DeoptimizationCounters.class, DeoptimizationCounters.class);
     }
 
     @Override

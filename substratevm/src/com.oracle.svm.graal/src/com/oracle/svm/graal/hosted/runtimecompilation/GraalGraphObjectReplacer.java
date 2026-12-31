@@ -81,6 +81,7 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
@@ -167,11 +168,23 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
     }
 
     void register(DuringSetupAccessImpl access) {
-        // The compiler owns the analysis graph. Do not materialize unrelated guest constants
-        // (including class mirrors and hubs) just to test their Java types in apply.
-        access.registerTypedObjectReplacer(this, MetaAccessProvider.class, JVMCIRuntime.class, GraalHotSpotVMConfig.class, HotSpotBackendFactory.class, GraalRuntime.class,
-                        AnalysisConstantReflectionProvider.class, AnalysisConstantFieldProvider.class, ForeignCallsProvider.class, SnippetReflectionProvider.class,
-                        MetricKey.class, ResolvedJavaMethod.class, ResolvedJavaField.class, ResolvedJavaType.class, Signature.class, JavaConstant.class, FieldLocationIdentity.class);
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            access.registerObjectReplacer(this);
+            return;
+        }
+        // Providers and analysis metadata belong to the builder. GuestCompilerMetadata creates
+        // the runtime objects directly in the guest. Never pass them through the legacy adapter.
+        var metric = guest.lookupType(MetricKey.class);
+        var getName = guest.lookupMethod(metric, "getName");
+        var metricTypes = new ConcurrentHashMap<ResolvedJavaType, Boolean>();
+        access.registerJVMCIObjectReplacer(source -> {
+            ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(source);
+            if (metricTypes.computeIfAbsent(type, metric::isAssignableFrom)) {
+                guest.invoke(getName, source);
+            }
+            return source;
+        });
     }
 
     @SuppressWarnings("unchecked")

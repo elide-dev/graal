@@ -61,13 +61,13 @@ import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod.InvokeLayout;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.nodes.FrameState.StackState;
 import jdk.vm.ci.code.BytecodePosition;
@@ -161,7 +161,7 @@ public class RistrettoDeoptimizationSupport {
     public RistrettoDeoptimizationSupport() {
     }
 
-    @Fold
+    @GuestFold
     static RistrettoDeoptimizationSupport get() {
         return ImageSingletons.lookup(RistrettoDeoptimizationSupport.class);
     }

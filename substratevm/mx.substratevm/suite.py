@@ -3764,11 +3764,12 @@ suite = {
                         "RuntimeCPUFeatureCheck", "RuntimeCPUFeatureCheckImpl", "RuntimeCPUFeatureCheckInitializer",
                     ],
                     "core.deopt" : [
-                        "BaselineCompiledVirtualFrame", "DeoptReturnStack", "DeoptimizationRuntime", "DeoptimizationSlotPacking",
+                        "BaselineCompiledVirtualFrame", "DeoptReturnStack", "DeoptimizationCounters", "DeoptimizationCounters.Options", "DeoptimizationRuntime", "DeoptimizationSlotPacking",
                         "DeoptimizationSlotPacking.1", "DeoptimizationSupport", "DeoptimizedBaselineCompiledFrame",
                         "DeoptimizedFrame", "DeoptimizedFrame.DeoptTargetTier", "Deoptimizer", "Deoptimizer.1",
                         "Deoptimizer.InvalidatedFramesCollector", "SubstrateInstalledCode",
-                        "SubstrateInstalledCode.Factory", "VirtualFrame",
+                        "SubstrateInstalledCode.Factory", "SubstrateSpeculationLog", "SubstrateSpeculationLog.LogEntry",
+                        "SubstrateSpeculationLog.SubstrateSpeculation", "VirtualFrame",
                     ],
                     "core.g1.graal" : ["SubstrateG1WriteBarrierSnippets"],
                     "core.gc.shared" : [
@@ -4496,7 +4497,10 @@ suite = {
                         "WindowsSystemPropertiesSupport", "WindowsVMThreads", "WindowsVirtualMemoryProvider",
                     ],
                     "graal" : ["RuntimeCPUFeatureRegion"],
-                    "graal.meta" : ["SubstrateType"],
+                    "graal.meta" : [
+                        "EncodedLineNumberTable", "SubstrateField", "SubstrateInstalledCodeImpl",
+                        "SubstrateMethod", "SubstrateSignature", "SubstrateType",
+                    ],
                     "graal.meta.aarch64" : ["AArch64RuntimeCodeInstallerPlatformHelper"],
                     "graal.meta.amd64" : ["AMD64RuntimeCodeInstallerPlatformHelper"],
                     "graal.stubs" : ["SVMIntrinsicStubsGen"],
@@ -4563,14 +4567,28 @@ suite = {
                     # The heap frame layout and installState descriptor reference this type even without JIT.
                     "interpreter.metadata.profile" : ["MethodProfile"],
                     "interpreter.ristretto" : [
-                        "RistrettoCallSiteTargetAssumptionStartupHook", "RistrettoDirectives",
-                        "RistrettoInterpreterSupportImpl", "RistrettoOptionsStartupHook",
+                        "RistrettoCallSiteTargetAssumptionStartupHook", "RistrettoConstants", "RistrettoDirectives",
+                        "RistrettoInterpreterSupportImpl", "RistrettoOSRSupport", "RistrettoOptions",
+                        "RistrettoOptions.ConcealedOptions", "RistrettoOptionsStartupHook", "RistrettoUtils",
+                        "RistrettoUtils.1", "RistrettoUtils.PublicationResult",
                     ],
                     "interpreter.ristretto.compile" : [
                         "InterpreterDeoptEntryPoints", "InterpreterDeoptEntryPoints.1",
                         "RistrettoDeoptimizationSupport", "RistrettoDeoptimizationSupport.1",
                         "RistrettoDeoptimizationSupport.CallSiteLayout", "RistrettoDeoptimizedInterpreterFrame",
-                        "RistrettoDeoptimizedInterpreterFrame.1", "RistrettoVirtualInterpreterFrame",
+                        "RistrettoDeoptimizedInterpreterFrame.1", "RistrettoInstalledCode", "RistrettoSpeculationLog",
+                        "RistrettoSpeculationLog.CompilationSpeculationLog", "RistrettoVirtualInterpreterFrame",
+                    ],
+                    "interpreter.ristretto.meta" : [
+                        "RistrettoConstantPool", "RistrettoField", "RistrettoMethod", "RistrettoMethod.InvokeLayout",
+                        "RistrettoMethod.InvokeLayoutTable", "RistrettoOSRBackedgeState", "RistrettoOSRBackedgeTable",
+                        "RistrettoType", "RistrettoUnresolvedSignature",
+                    ],
+                    "interpreter.ristretto.profile" : [
+                        "RistrettoCompilationManager", "RistrettoCompilationManager.1",
+                        "RistrettoCompilationManager.QueueCompilerThread", "RistrettoCompilationManager.RistrettoCompilerThread",
+                        "RistrettoCompilationManager.StatisticsSnapshot", "RistrettoCompilationRequest",
+                        "RistrettoCompileStateMachine", "RistrettoDiagnostics", "RistrettoProfileSupport", "RistrettoProfilingInfo",
                     ],
                 },
                 "SVM_CONFIGURE" : {

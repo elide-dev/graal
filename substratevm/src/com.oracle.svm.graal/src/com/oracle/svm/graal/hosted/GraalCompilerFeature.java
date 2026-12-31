@@ -31,7 +31,6 @@ import java.util.function.BooleanSupplier;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.svm.core.c.GlobalLongSupplier;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -40,14 +39,15 @@ import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.graal.GraalCompilerSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
-import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.serviceprovider.GlobalAtomicLong;
 import jdk.vm.ci.meta.JavaKind;
 
@@ -133,20 +133,17 @@ public class GraalCompilerFeature implements InternalFeature {
             return;
         }
 
-        DebugContext debug = DebugContext.forCurrentThread();
-
         new GlobalAtomicLongTransformer().register(c);
-        // box lowering accesses the caches for those classes and thus needs reflective access
+        // Box lowering reflects on the application's wrapper caches. The native generator's
+        // own reflection metadata need not include these fields or preserve declaration order.
         for (JavaKind kind : new JavaKind[]{JavaKind.Boolean, JavaKind.Byte, JavaKind.Char,
                         JavaKind.Double, JavaKind.Float, JavaKind.Int, JavaKind.Long, JavaKind.Short}) {
-            RuntimeReflection.register(kind.toBoxedJavaClass());
-            Class<?>[] innerClasses = kind.toBoxedJavaClass().getDeclaredClasses();
-            if (innerClasses != null && innerClasses.length > 0) {
-                RuntimeReflection.register(innerClasses[0]);
-                try {
-                    RuntimeReflection.register(innerClasses[0].getDeclaredField("cache"));
-                } catch (Throwable t) {
-                    throw debug.handle(t);
+            var boxed = GuestAccess.get().lookupType(kind.toBoxedJavaClass());
+            JVMCIRuntimeReflection.register(boxed);
+            for (var nested : GuestClassQueries.classes(boxed, true)) {
+                if (nested.toClassName().endsWith("Cache")) {
+                    JVMCIRuntimeReflection.register(nested);
+                    JVMCIRuntimeReflection.register(GuestClassQueries.declaredField(nested, "cache"));
                 }
             }
         }
