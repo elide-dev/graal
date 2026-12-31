@@ -275,6 +275,7 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
         private final Mode mode;
         private final EnumSet<?> hostedCPUFeatures;
 
+        @Platforms(Platform.HOSTED_ONLY.class)
         XMMSaverRestorer(AMD64MacroAssembler asm, CompilationResultBuilder crb, int frameSize, Mode mode) {
             this.asm = asm;
             this.crb = crb;
