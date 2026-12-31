@@ -304,6 +304,7 @@ public final class Target_java_io_TruffleFileSystem {
 
     @Substitution
     @SuppressWarnings("unused")
+    @TruffleBoundary
     static @JavaType(String[].class) StaticObject list0(@JavaType(File.class) StaticObject path,
                     @Inject TruffleIO io, @Inject EspressoContext ctx) {
         String strPath = getPathFromFile(path, io, ctx);

@@ -68,6 +68,7 @@ public final class Target_java_util_zip_Inflater {
     }
 
     @Substitution(languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static void setDictionary(long addr, @JavaType(byte[].class) StaticObject b, int off,
                     int len, @Inject LibZipState libZipState, @Inject EspressoLanguage language) {
         byte[] byteArrayB = b.unwrap(language);
@@ -110,6 +111,7 @@ public final class Target_java_util_zip_Inflater {
     }
 
     @Substitution(hasReceiver = true, languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static long inflateBytesBuffer(@JavaType(Inflater.class) StaticObject guestInflater, long addr,
                     @JavaType(byte[].class) StaticObject inputArray, int inputOff, int inputLen,
                     long outputAddress, int outputLen,
@@ -137,6 +139,7 @@ public final class Target_java_util_zip_Inflater {
     }
 
     @Substitution(hasReceiver = true, languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static long inflateBufferBytes(@JavaType(Inflater.class) StaticObject guestInflater, long addr,
                     long inputAddress, int inputLen,
                     @JavaType(byte[].class) StaticObject outputArray, int outputOff, int outputLen,
@@ -165,6 +168,7 @@ public final class Target_java_util_zip_Inflater {
 
     @Substitution(hasReceiver = true, languageFilter = PureJavaLibZipFilter.class)
     @SuppressWarnings("unused")
+    @TruffleBoundary
     public static long inflateBufferBuffer(@JavaType(Inflater.class) StaticObject guestInflater, long addr,
                     long inputAddress, int inputLen,
                     long outputAddress, int outputLen,
@@ -198,11 +202,13 @@ public final class Target_java_util_zip_Inflater {
     }
 
     @Substitution(languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static int getAdler(long addr, @Inject LibZipState libZipState) {
         return libZipState.getInflater(addr).getAdler();
     }
 
     @Substitution(languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static void reset(long addr, @Inject LibZipState libZipState) {
         libZipState.getInflater(addr).reset();
     }

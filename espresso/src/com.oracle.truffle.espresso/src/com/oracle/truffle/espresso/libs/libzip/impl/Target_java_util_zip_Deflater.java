@@ -54,6 +54,7 @@ public final class Target_java_util_zip_Deflater {
     }
 
     @Substitution(languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static void setDictionary(long addr, @JavaType(byte[].class) StaticObject b, int off,
                     int len, @Inject LibZipState libZipState, @Inject EspressoLanguage language) {
         byte[] byteArrayB = b.unwrap(language);
@@ -93,6 +94,7 @@ public final class Target_java_util_zip_Deflater {
     }
 
     @Substitution(hasReceiver = true, languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static long deflateBytesBuffer(@SuppressWarnings("unused") @JavaType(Deflater.class) StaticObject guestDeflater, long addr,
                     @JavaType(byte[].class) StaticObject inputArray, int inputOff, int inputLen,
                     long outputAddress, int outputLen,
@@ -143,6 +145,7 @@ public final class Target_java_util_zip_Deflater {
     }
 
     @Substitution(hasReceiver = true, languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static long deflateBufferBuffer(@SuppressWarnings("unused") @JavaType(Deflater.class) StaticObject guestDeflater, long addr,
                     long inputAddress, int inputLen,
                     long outputAddress, int outputLen,
@@ -201,11 +204,13 @@ public final class Target_java_util_zip_Deflater {
     }
 
     @Substitution(languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static int getAdler(long addr, @Inject LibZipState libZipState) {
         return libZipState.getDeflater(addr).getAdler();
     }
 
     @Substitution(languageFilter = PureJavaLibZipFilter.class)
+    @TruffleBoundary
     public static void reset(long addr, @Inject LibZipState libZipState) {
         libZipState.getDeflater(addr).reset();
     }

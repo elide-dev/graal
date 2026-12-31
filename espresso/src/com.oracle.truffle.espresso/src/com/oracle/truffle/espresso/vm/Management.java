@@ -347,6 +347,7 @@ public final class Management extends NativeEnv {
     }
 
     @ManagementImpl
+    @TruffleBoundary
     public int GetOptionalSupport(@Pointer TruffleObject /* jmmOptionalSupport **/ supportPtr) {
         if (getUncached().isNull(supportPtr)) {
             return -1;

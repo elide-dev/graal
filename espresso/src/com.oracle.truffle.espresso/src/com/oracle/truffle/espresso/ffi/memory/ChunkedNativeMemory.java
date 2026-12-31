@@ -75,6 +75,7 @@ public abstract class ChunkedNativeMemory<T> implements NativeMemory {
         return index;
     }
 
+    @TruffleBoundary(allowInlining = true)
     protected T getChunk(long address) throws IllegalMemoryAccessException {
         int chunkIndex = getAndCheckChunkIndex(address);
         return chunks.get(chunkIndex);
@@ -165,6 +166,7 @@ public abstract class ChunkedNativeMemory<T> implements NativeMemory {
     }
 
     @Override
+    @TruffleBoundary
     public synchronized void freeMemory(long address) throws IllegalMemoryAccessException {
         if (address == 0) {
             return;
