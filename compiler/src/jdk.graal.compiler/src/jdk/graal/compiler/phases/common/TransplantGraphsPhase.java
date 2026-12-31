@@ -281,6 +281,10 @@ public class TransplantGraphsPhase extends BasePhase<LowTierContext> {
         this.suitesForLateCallee = suitesForLateSnippets;
     }
 
+    public Suites getSuitesForLateCallee() {
+        return suitesForLateCallee;
+    }
+
     /**
      * Log the transplant of graph, cfg and schedule result to TTY.
      */

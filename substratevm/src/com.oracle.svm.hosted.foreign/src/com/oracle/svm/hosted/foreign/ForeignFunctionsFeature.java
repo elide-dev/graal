@@ -170,7 +170,6 @@ import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
-import jdk.graal.compiler.phases.common.IterativeConditionalEliminationPhase;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.MethodHandleWithExceptionPlugin;
@@ -488,24 +487,24 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         public BasePhase<MidTierContext> createOptimizeSharedArenaAccessPhase(boolean hosted) {
             VMError.guarantee(SubstrateOptions.isSharedArenaSupportEnabled(HostedOptionValues.singleton().get()), "Support for shared arenas must be enabled");
 
-            PhaseSuite<MidTierContext> sharedArenaPhases = new PhaseSuite<>();
-            if (hosted) {
-                sharedArenaPhases.appendPhase(new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), method -> {
-                    if (getNeverAccessesSharedArena().contains(((HostedType) method.getDeclaringClass()).getWrapped())) {
-                        return true;
-                    }
-                    return getNeverAccessesSharedArenaMethods().contains(((HostedMethod) method).getWrapped());
-                }));
-            } else {
-                sharedArenaPhases.appendPhase(SubstrateOptimizeSharedArenaAccessPhase.forRuntimeCompilation(foreignFunctionsRuntime));
+            if (!hosted) {
+                return SubstrateOptimizeSharedArenaAccessPhase.runtimeSuite(foreignFunctionsRuntime);
             }
-            /*
-             * After we injected all necessary scope wide session checks we need to cleanup any new,
-             * potentially repetitive, control flow logic.
-             */
-            sharedArenaPhases.appendPhase(new IterativeConditionalEliminationPhase(CanonicalizerPhase.create(), false));
-            sharedArenaPhases.appendPhase(CanonicalizerPhase.create());
-            return sharedArenaPhases;
+            return SubstrateOptimizeSharedArenaAccessPhase.suite(new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), method -> {
+                if (getNeverAccessesSharedArena().contains(((HostedType) method.getDeclaringClass()).getWrapped())) {
+                    return true;
+                }
+                return getNeverAccessesSharedArenaMethods().contains(((HostedMethod) method).getWrapped());
+            }));
+        }
+
+        @Override
+        public JavaConstant createGuestSharedArenaPhase(PhaseSuite<?> suite) {
+            VMError.guarantee(suite.getPhases().getFirst() instanceof SubstrateOptimizeSharedArenaAccessPhase, "Unexpected nested compiler suite %s", suite);
+            GuestAccess guest = GuestAccess.get();
+            var phase = guest.lookupType(SubstrateOptimizeSharedArenaAccessPhase.class);
+            var create = guest.lookupMethod(phase, "runtimeSuite", ForeignFunctionsRuntime.class);
+            return guest.invokeStatic(create, GuestImageSingletonSupport.lookup(ForeignFunctionsRuntime.class));
         }
 
         @Override
