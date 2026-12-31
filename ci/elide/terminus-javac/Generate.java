@@ -28,6 +28,13 @@ public final class Generate extends AbstractProcessor {
         if (generated || round.processingOver()) {
             return false;
         }
+        ModuleLayer boot = ModuleLayer.boot();
+        if (boot.findModule("java.compiler").orElseThrow() != AbstractProcessor.class.getModule()) {
+            throw new AssertionError("The processor and boot layer disagree on java.compiler");
+        }
+        if (boot.findModule("jdk.graal.compiler.espresso.vmaccess.guest").isPresent()) {
+            throw new AssertionError("The image retained the build-time Espresso VMAccess module");
+        }
         for (var element : round.getElementsAnnotatedWith(Deprecated.class)) {
             // Exercise interface dispatch from interpreted bytecode into javac's AOT implementation.
             var name = processingEnv.getElementUtils().getPackageOf(element).getQualifiedName();
