@@ -91,6 +91,10 @@ final class InterpreterHostedSupportImpl implements InterpreterHostedSupport {
         return (InterpreterHostedSupportImpl) InterpreterHostedSupport.singleton();
     }
 
+    GuestInterpreterMetadata guestMetadata() {
+        return guestMetadata;
+    }
+
     boolean hasType(AnalysisType type) {
         return guestMetadata == null ? BuildTimeInterpreterUniverse.singleton().getType(type) != null : guestMetadata.hasType(type);
     }

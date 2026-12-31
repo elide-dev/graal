@@ -28,24 +28,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport.InterpreterMetadata;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
+import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.meta.HostedMethod;
+import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.LineNumberTable;
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -100,6 +109,42 @@ final class GuestInterpreterMetadata {
         guest.invoke(setMethods, holder, array);
         guest.invoke(setFields, holder, guest.asArrayConstant(fieldType, fieldObjects));
         return new InterpreterMetadata(holder, array);
+    }
+
+    void prepareDispatch(FeatureImpl.BeforeCompilationAccessImpl access, ResolvedJavaField vtableHolderField, ScanReason reason) {
+        var setIndex = guest.lookupMethod(methodType, "setVTableIndex", int.class);
+        for (HostedMethod method : access.getUniverse().getMethods()) {
+            JavaConstant target = methods.get(method.getWrapped());
+            if (target != null) {
+                int index = CremaFeature.interpreterVTableIndex(method);
+                if (index != InterpreterResolvedJavaMethod.VTBL_UNINITIALIZED) {
+                    guest.invoke(setIndex, target, JavaConstant.forInt(index));
+                }
+            }
+        }
+
+        var setVtable = guest.lookupMethod(objectType, "setVtable", InterpreterResolvedJavaMethod[].class, int.class);
+        for (HostedType type : access.getUniverse().getTypes()) {
+            JavaConstant holder = types.get(type.getWrapped());
+            if (holder == null || type.isPrimitive()) {
+                continue;
+            }
+            HostedMethod[] table = type.getInterpreterDispatchTable();
+            VMError.guarantee(table != null, "Missing dispatch table for %s", type);
+            JavaConstant[] entries = new JavaConstant[table.length];
+            for (int i = 0; i < entries.length; i++) {
+                entries[i] = methods.getOrDefault(table[i].getWrapped(), JavaConstant.NULL_POINTER);
+            }
+            guest.invoke(setVtable, holder, guest.asArrayConstant(methodType, entries), JavaConstant.forInt(type.getInterpreterClassVTableLength()));
+            access.getHeapScanner().rescanFieldConstant(holder, vtableHolderField, reason);
+        }
+
+        var prepare = guest.lookupMethod(guest.lookupType(InterpreterSupport.class), "prepareSignature", ResolvedJavaMethod.class);
+        var setSignature = guest.lookupMethod(methodType, "setPreparedSignature", PreparedSignature.class);
+        JavaConstant support = GuestImageSingletonSupport.lookup(InterpreterSupport.class);
+        for (JavaConstant method : methods.values()) {
+            guest.invoke(setSignature, method, guest.invoke(prepare, support, method));
+        }
     }
 
     private JavaConstant createField(AnalysisField field) {
