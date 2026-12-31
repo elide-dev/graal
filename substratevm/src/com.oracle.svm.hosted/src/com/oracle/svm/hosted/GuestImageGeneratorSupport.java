@@ -46,6 +46,7 @@ import org.graalvm.nativeimage.impl.SizeOfSupport;
 import org.graalvm.nativeimage.impl.UnsafeMemorySupport;
 import org.graalvm.word.PointerBase;
 
+import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.CGlobalDataPointerSingleton;
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.GuestImageSingletonSupport;
@@ -252,6 +253,13 @@ final class GuestImageGeneratorSupport {
             ResolvedJavaType type = access.lookupType(ClassLoadingConfiguration.class);
             ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, access.elements.primitiveBoolean, access.elements.primitiveBoolean);
             GuestImageSingletonSupport.add(type, access.invoke(ctor, null, JavaConstant.forBoolean(respectClassLoader), JavaConstant.forBoolean(runtimeClassLoading)));
+
+            // The builder and guest must start with the same directives but own independent runtime maps.
+            ResolvedJavaType assertions = access.lookupType(AssertionsSupport.class);
+            ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(assertions, access.elements.java_lang_String.getArrayClass(), access.elements.primitiveBoolean);
+            String[] directives = AssertionsSupport.Options.RuntimeAssertions.getValue().values().toArray(String[]::new);
+            GuestImageSingletonSupport.add(assertions, access.invoke(constructor, null, access.asGuestStringArray(directives),
+                            JavaConstant.forBoolean(AssertionsSupport.Options.RuntimeSystemAssertions.getValue())));
         }
     }
 
