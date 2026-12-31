@@ -365,6 +365,8 @@ import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
 import jdk.graal.compiler.replacements.NodeIntrinsificationProvider;
+import jdk.graal.compiler.replacements.SnippetCounter;
+import jdk.graal.compiler.replacements.SnippetIntegerHistogram;
 import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins;
 import jdk.graal.compiler.replacements.TargetGraphBuilderPlugins;
 import jdk.graal.compiler.word.WordOperationPlugin;
@@ -2281,7 +2283,8 @@ public class NativeImageGenerator {
         @Override
         public void beforeAnalysis(BeforeAnalysisAccess access) {
             UserError.guarantee(enabled(), "BuilderFeature requires the Native Image generator module and entry point");
-            ImageClassLoader loader = ((BeforeAnalysisAccessImpl) access).getImageClassLoader();
+            var config = (BeforeAnalysisAccessImpl) access;
+            ImageClassLoader loader = config.getImageClassLoader();
             AutomaticallyRegisteredImageSingletonHandler.prepareNativeBuilder(loader, access);
             FeatureHandler.prepareNativeBuilder(loader, access);
             // The application scan cannot rediscover compiler plugins in the executable.
@@ -2314,6 +2317,17 @@ public class NativeImageGenerator {
                         }
                     }
                 }
+            }
+            // HostedConstantReflectionProvider folds the final fields of builder-owned snippet
+            // counters and holders by name. These objects have no counterpart in the guest heap.
+            for (Class<?> base : List.of(SnippetCounter.class, SnippetIntegerHistogram.class, SnippetCounter.Holder.class)) {
+                config.registerSubtypeReachabilityHandler((_, type) -> {
+                    for (var field : OriginalClassProvider.getOriginalType(type).getInstanceFields(false)) {
+                        if (field.isFinal() && !field.isInternal()) {
+                            JVMCIRuntimeReflection.register(field);
+                        }
+                    }
+                }, guest.lookupType(base));
             }
             // Graal's BoxingSnippets and WriteBarrierSnippets use reflection to identify
             // these fields before resolving their location identities through meta access.
