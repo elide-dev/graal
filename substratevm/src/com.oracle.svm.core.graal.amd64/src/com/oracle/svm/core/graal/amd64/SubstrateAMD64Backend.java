@@ -270,7 +270,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
      */
     @SuppressWarnings("unlikely-arg-type")
     public static boolean runtimeToAOTIsAvxSseTransition(TargetDescription target) {
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateBackend.isAOTCompilation()) {
             // hosted does not need to care about this
             return false;
         }
@@ -519,7 +519,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
     }
 
     public static Object addressDisplacementAnnotation(JavaConstant constant) {
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateBackend.isAOTCompilation()) {
             /*
              * AOT compilation during image generation happens before the image heap objects are
              * laid out. So the offset of the constant is not known yet during compilation time, and
@@ -533,7 +533,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
     }
 
     public static int addressDisplacement(JavaConstant constant, ConstantReflectionProvider constantReflection) {
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateBackend.isAOTCompilation()) {
             return 0;
         } else {
             /*
@@ -773,7 +773,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
              * AOT methods indirectly via their image code address (see shouldEmitOnlyIndirectCalls),
              * and reaches PLT stubs only through vtable entries, so it must not consult the GOT.
              */
-            this.pltGOTConfiguration = SubstrateUtil.HOSTED && PLTGOTConfiguration.isEnabled() ? PLTGOTConfiguration.singleton() : null;
+            this.pltGOTConfiguration = SubstrateBackend.isAOTCompilation() && PLTGOTConfiguration.isEnabled() ? PLTGOTConfiguration.singleton() : null;
         }
 
         private static BarrierSetLIRGeneratorTool createBarrierSetLIRGenerator(Providers providers) {
@@ -886,12 +886,12 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             if (shouldEmitPLTGOTCall(targetMethod)) {
                 return getGOTEntryAddress(targetMethod);
             }
-            if (!SubstrateUtil.HOSTED && targetMethod.getImageGOTEntry() >= 0) {
+            if (!SubstrateBackend.isAOTCompilation() && targetMethod.getImageGOTEntry() >= 0) {
                 /* See SharedMethod.getImageGOTEntry: call through the GOT, as image code does. */
                 return getGOTEntryAddress(targetMethod.getImageGOTEntry());
             }
 
-            if (SubstrateUtil.HOSTED && targetMethod.forceIndirectCall()) {
+            if (SubstrateBackend.isAOTCompilation() && targetMethod.forceIndirectCall()) {
                 DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();
                 if (dynamicImageLayerInfo.isMethodCompilationDelayed(targetMethod)) {
                     AllocatableValue methodAddress = newVariable(getLIRKindTool().getWordKind());
@@ -945,7 +945,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         }
 
         private Variable getGOTEntryAddress(SharedMethod callee) {
-            if (!SubstrateUtil.HOSTED) {
+            if (!SubstrateBackend.isAOTCompilation()) {
                 throw VMError.shouldNotReachHere("PLT/GOT allocation is only supported during image generation.");
             }
             assert pltGOTConfiguration != null : "Foreign call through the GOT table is only possible if the PLT/GOT is enabled.";
@@ -995,7 +995,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         @Override
         public void emitDeoptimize(Value actionAndReason, Value failedSpeculation, LIRFrameState state) {
-            if (!SubstrateUtil.HOSTED && DeoptimizationSupport.enabled()) {
+            if (!SubstrateBackend.isAOTCompilation() && DeoptimizationSupport.enabled()) {
                 ForeignCallLinkage linkage = getForeignCalls().lookupForeignCall(DeoptimizationRuntime.DEOPTIMIZE);
                 emitForeignCall(linkage, state, actionAndReason, failedSpeculation);
                 append(new DeadEndOp());
@@ -1016,7 +1016,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         @Override
         public void emitExitMethodAddressResolution(Value ip) {
-            if (!SubstrateUtil.HOSTED) {
+            if (!SubstrateBackend.isAOTCompilation()) {
                 throw VMError.shouldNotReachHere("Method address resolution exits are only supported during image generation.");
             }
             PLTGOTConfiguration configuration = PLTGOTConfiguration.singleton();
@@ -1626,7 +1626,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             if (deoptSlotDispatch == null) {
                 return;
             }
-            if (!SubstrateUtil.HOSTED && !DeoptimizationSupport.enabled()) {
+            if (!SubstrateBackend.isAOTCompilation() && !DeoptimizationSupport.enabled()) {
                 throw VMError.shouldNotReachHere("Deoptimization slot without deoptimization support");
             }
             AMD64MacroAssembler asm = (AMD64MacroAssembler) crb.asm;
@@ -1654,7 +1654,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
          * jumps through the stub address in its data section, which needs no register.
          */
         private static void emitJumpToDeoptStub(CompilationResultBuilder crb, AMD64MacroAssembler asm, AMD64Assembler.ConditionFlag condition, DeoptStubTarget target) {
-            if (SubstrateUtil.HOSTED) {
+            if (SubstrateBackend.isAOTCompilation()) {
                 ResolvedJavaMethod stub = switch (target) {
                     case EAGER -> DeoptimizationSupport.getEagerDeoptStubMethod();
                     case LAZY_OBJECT_RETURN -> DeoptimizationSupport.getLazyDeoptStubObjectReturnMethod();
@@ -1720,7 +1720,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             }
             /* Indirect calls must target the marker after the randomized padding. */
             asm.maybeEmitIndirectTargetMarker();
-            if (SubstrateUtil.HOSTED && SubstrateOptions.useShenandoahGC() && method.isForeignCallTarget()) {
+            if (SubstrateBackend.isAOTCompilation() && SubstrateOptions.useShenandoahGC() && method.isForeignCallTarget()) {
                 AMD64SubstrateShenandoahLoadRefBarrierOp.emitStrongFilter(crb, asm, method, callingConvention);
             }
             reserveStackFrame(crb, asm);
@@ -1898,7 +1898,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             asm.leaq(temp, new AMD64Address(AMD64.rsp, -(frameSize + deoptFrameSize)));
             asm.cmpq(temp, new AMD64Address(ReservedRegisters.singleton().getThreadRegister(), VMThreadLocalOffsetProvider.getOffset(StackOverflowCheckImpl.stackBoundaryTL)));
             AMD64Assembler.ConditionFlag condition = AMD64Assembler.ConditionFlag.BelowEqual;
-            if (SubstrateUtil.HOSTED) {
+            if (SubstrateBackend.isAOTCompilation()) {
                 SharedMethod callTarget = (SharedMethod) SubstrateFrameContextSupport.getStackOverflowCallTarget(crb, method);
                 if (shouldCallViaPLTGOT(method, callTarget)) {
                     conditionalTailCallViaGOT(crb, asm, condition, callTarget, temp);
@@ -1934,7 +1934,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
                 VMError.guarantee(CalleeSavedRegisters.supportedByPlatform(), "Non-object return value is preserved via callee saved registers");
                 SAFEPOINT_CHECK_OP.emitCode(crb, asm);
                 AMD64Assembler.ConditionFlag condition = SAFEPOINT_CHECK_OP.getConditionFlag();
-                if (SubstrateUtil.HOSTED) {
+                if (SubstrateBackend.isAOTCompilation()) {
                     SharedMethod callTarget = (SharedMethod) SubstrateFrameContextSupport.getSlowPathSafepointCallTarget(crb, method);
                     if (shouldCallViaPLTGOT(method, callTarget)) {
                         /*
@@ -1966,7 +1966,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         }
 
         private void emitTrampolineCall(CompilationResultBuilder crb, AMD64MacroAssembler asm, ResolvedJavaMethod callTarget) {
-            assert !SubstrateUtil.HOSTED;
+            assert !SubstrateBackend.isAOTCompilation();
             /*
              * Runtime-installed code can be outside the range of a direct jump to AOT code. Load
              * the target address into a register and jump through that register.
@@ -2115,8 +2115,8 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             Register fpReturnReg = registerConfig.getReturnRegister(JavaKind.Double);
             Register firstArgument = ((SubstrateAMD64RegisterConfig) registerConfig).getJavaGeneralParameterRegs().get(0);
             /* The exit stub is AOT code: it is never compiled at run time. */
-            VMError.guarantee(SubstrateUtil.HOSTED, "The deoptimization exit stub is only compiled at image build time.");
-            ResolvedJavaMethod trampolineTarget = SubstrateUtil.HOSTED ? DeoptimizationSupport.getDeoptReturnTrampolineTargetMethod() : null;
+            VMError.guarantee(SubstrateBackend.isAOTCompilation(), "The deoptimization exit stub is only compiled at image build time.");
+            ResolvedJavaMethod trampolineTarget = SubstrateBackend.isAOTCompilation() ? DeoptimizationSupport.getDeoptReturnTrampolineTargetMethod() : null;
             int start = asm.position();
             VMError.guarantee(start == 0, "The deoptimization exit stub must start with the return trampoline.");
 
@@ -2138,7 +2138,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             asm.movq(new AMD64Address(rsp, 0), fpReturnReg);
             asm.leaq(firstArgument, new AMD64Address(rsp, DeoptReturnStack.TRAMPOLINE_FRAME_SIZE));
             AMD64Call.directCall(crb, asm, trampolineTarget, null, false, null);
-            if (SubstrateUtil.HOSTED) {
+            if (SubstrateBackend.isAOTCompilation()) {
                 VMError.guarantee(asm.position() - start == DeoptReturnStack.TRAMPOLINE_CALL_RETURN_OFFSET, "Unexpected offset %s of the return address in the deoptimization return trampoline.",
                                 asm.position() - start);
             }
@@ -2472,7 +2472,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
      */
     private static boolean shouldReserveStackFrame(SharedMethod method, FrameMap frameMap, LIR lir) {
         SubstrateAMD64FrameMap substrateFrameMap = (SubstrateAMD64FrameMap) frameMap;
-        if (!SubstrateUtil.HOSTED || !InterpreterSupport.isEnabled() || !InterpreterHostedSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
+        if (!SubstrateBackend.isAOTCompilation() || !InterpreterSupport.isEnabled() || !InterpreterHostedSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
             return true;
         }
         if (substrateFrameMap.preserveFramePointer() || substrateFrameMap.needsFramePointer() || method.hasCalleeSavedRegisters()) {
@@ -2670,7 +2670,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
          * Ristretto currently makes this path reachable during analysis. Avoid accessing the
          * hosted-only CallVariant in that case until GR-74744 is fixed.
          */
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateBackend.isAOTCompilation()) {
             InterpreterJNIUpcallStubGuestValue jniAnnotation = InterpreterJNIUpcallStubGuestValue.get(method);
             if (jniAnnotation != null && jniAnnotation.callVariant() == CallVariant.VARARGS) {
                 assert InterpreterSupport.isEnabled();
@@ -2821,11 +2821,11 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         LIR lir = lirGenResult.getLIR();
         OptionValues options = lir.getOptions();
         AMD64MacroAssembler masm = createAssembler(options);
-        if (!SubstrateUtil.HOSTED && ConstantBlindingInstance.shouldForce4ByteDisplacements(options)) {
+        if (!SubstrateBackend.isAOTCompilation() && ConstantBlindingInstance.shouldForce4ByteDisplacements(options)) {
             masm.setForce4ByteNonZeroDisplacements(true);
         }
         PatchConsumerFactory patchConsumerFactory;
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateBackend.isAOTCompilation()) {
             patchConsumerFactory = PatchConsumerFactory.HostedPatchConsumerFactory.factory();
         } else {
             patchConsumerFactory = PatchConsumerFactory.NativePatchConsumerFactory.factory();
@@ -2851,7 +2851,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         }
         var substrateAMD64FrameMap = (SubstrateAMD64FrameMap) frameMap;
         sharedCompilationResult.setFrameSize(reserveStackFrame ? substrateAMD64FrameMap.frameSize() : 0);
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateBackend.isAOTCompilation()) {
             sharedCompilationResult.setCodeAlignment(SubstrateOptions.buildTimeCodeAlignment(options));
         }
         if (substrateAMD64FrameMap.needsFramePointer()) {
@@ -2885,7 +2885,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
                  * Ristretto currently makes this frame context reachable during analysis. As it uses a hosted type explicitly
                  * avoid it in that case until GR-74744 is fixed.
                  */
-                if (SubstrateUtil.HOSTED) {
+                if (SubstrateBackend.isAOTCompilation()) {
                     assert InterpreterSupport.isEnabled();
                     yield new AMD64InterpreterStubs.InterpreterJNIUpcallStubContext(method, callingConvention);
                 } else {
@@ -2893,7 +2893,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
                 }
             }
             case InterpreterFFMUpcallStub -> {
-                if (SubstrateUtil.HOSTED) {
+                if (SubstrateBackend.isAOTCompilation()) {
                     assert InterpreterSupport.isEnabled();
                     yield new AMD64InterpreterStubs.InterpreterFFMUpcallStubContext(method, callingConvention);
                 } else {

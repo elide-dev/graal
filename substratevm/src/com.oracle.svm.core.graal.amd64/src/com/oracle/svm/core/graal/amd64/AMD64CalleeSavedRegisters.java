@@ -48,6 +48,7 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.amd64.AMD64CPUFeatureAccess;
 import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheckImpl;
 import com.oracle.svm.core.graal.RuntimeCompilation;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.meta.SharedConstantReflectionProvider;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
@@ -56,7 +57,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -199,7 +199,7 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
      * {@link AMD64CPUFeatureAccess#enableFeatures}.
      */
     public void emitSave(AMD64MacroAssembler asm, int frameSize, CompilationResultBuilder crb) {
-        if (!SubstrateUtil.HOSTED) {
+        if (!SubstrateBackend.isAOTCompilation()) {
             GraalError.shouldNotReachHere("hosted mode expected"); // ExcludeFromJacocoGeneratedReport
             return;
         }
@@ -222,7 +222,7 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
     }
 
     public void emitRestore(AMD64MacroAssembler asm, int frameSize, Register excludedRegister, CompilationResultBuilder crb) {
-        if (!SubstrateUtil.HOSTED) {
+        if (!SubstrateBackend.isAOTCompilation()) {
             GraalError.shouldNotReachHere("hosted mode expected"); // ExcludeFromJacocoGeneratedReport
             return;
         }
@@ -485,7 +485,7 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
 
         @Platforms(Platform.HOSTED_ONLY.class)
         private Object displacementAnnotation(JavaConstant constant) {
-            if (SubstrateUtil.HOSTED) {
+            if (SubstrateBackend.isAOTCompilation()) {
                 /*
                  * AOT compilation during image generation happens before the image heap objects are
                  * laid out. So the offset of the constant is not known yet during compilation time,
@@ -500,7 +500,7 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
 
         @Platforms(Platform.HOSTED_ONLY.class)
         private int displacement(JavaConstant constant, ConstantReflectionProvider constantReflection) {
-            if (SubstrateUtil.HOSTED) {
+            if (SubstrateBackend.isAOTCompilation()) {
                 return 0;
             } else {
                 /*

@@ -87,37 +87,43 @@ public class DeoptimizationSupport {
         return ImageSingletons.lookup(DeoptimizationSupport.class);
     }
 
+    /** The target's stubs can differ from those of the executable running the compiler. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static DeoptimizationSupport forHostedCompilation() {
+        return ImageSingletons.lookup(DeoptimizationSupport.class);
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setEagerDeoptStubPointer(CFunctionPointer ptr) {
-        assert get().eagerDeoptStubPointer == null : "multiple eagerDeoptStub methods registered";
-        get().eagerDeoptStubPointer = ptr;
+        assert forHostedCompilation().eagerDeoptStubPointer == null : "multiple eagerDeoptStub methods registered";
+        forHostedCompilation().eagerDeoptStubPointer = ptr;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setLazyDeoptStubPrimitiveReturnPointer(CFunctionPointer ptr) {
-        assert get().lazyDeoptStubPrimitiveReturnPointer == null : "multiple lazyDeoptStubPrimitiveReturn methods registered";
+        assert forHostedCompilation().lazyDeoptStubPrimitiveReturnPointer == null : "multiple lazyDeoptStubPrimitiveReturn methods registered";
         assert Deoptimizer.Options.LazyDeoptimization.getValue() : "lazy deoptimization not enabled";
-        get().lazyDeoptStubPrimitiveReturnPointer = ptr;
+        forHostedCompilation().lazyDeoptStubPrimitiveReturnPointer = ptr;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setLazyDeoptStubObjectReturnPointer(CFunctionPointer ptr) {
-        assert get().lazyDeoptStubObjectReturnPointer == null : "multiple lazyDeoptStubObjectReturn methods registered";
+        assert forHostedCompilation().lazyDeoptStubObjectReturnPointer == null : "multiple lazyDeoptStubObjectReturn methods registered";
         assert Deoptimizer.Options.LazyDeoptimization.getValue() : "lazy deoptimization not enabled";
-        get().lazyDeoptStubObjectReturnPointer = ptr;
+        forHostedCompilation().lazyDeoptStubObjectReturnPointer = ptr;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setDeoptReturnTrampolinePointers(CFunctionPointer rewriteStackStub, CFunctionPointer trampolineTarget) {
         assert !Deoptimizer.patchesReturnAddresses() : "only without return address patching";
-        get().rewriteStackStubPointer = rewriteStackStub;
-        get().deoptReturnTrampolineTargetPointer = trampolineTarget;
+        forHostedCompilation().rewriteStackStubPointer = rewriteStackStub;
+        forHostedCompilation().deoptReturnTrampolineTargetPointer = trampolineTarget;
     }
 
     /** The method that the deoptimization return trampoline calls, see {@link DeoptReturnStack}. */
     @Platforms(Platform.HOSTED_ONLY.class)
     public static ResolvedJavaMethod getDeoptReturnTrampolineTargetMethod() {
-        return MethodRefSupport.getMethod((MethodRef) get().deoptReturnTrampolineTargetPointer);
+        return MethodRefSupport.getMethod((MethodRef) forHostedCompilation().deoptReturnTrampolineTargetPointer);
     }
 
     /**
@@ -137,17 +143,17 @@ public class DeoptimizationSupport {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     public static ResolvedJavaMethod getEagerDeoptStubMethod() {
-        return MethodRefSupport.getMethod((MethodRef) get().eagerDeoptStubPointer);
+        return MethodRefSupport.getMethod((MethodRef) forHostedCompilation().eagerDeoptStubPointer);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static ResolvedJavaMethod getLazyDeoptStubPrimitiveReturnMethod() {
-        return MethodRefSupport.getMethod((MethodRef) get().lazyDeoptStubPrimitiveReturnPointer);
+        return MethodRefSupport.getMethod((MethodRef) forHostedCompilation().lazyDeoptStubPrimitiveReturnPointer);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static ResolvedJavaMethod getLazyDeoptStubObjectReturnMethod() {
-        return MethodRefSupport.getMethod((MethodRef) get().lazyDeoptStubObjectReturnPointer);
+        return MethodRefSupport.getMethod((MethodRef) forHostedCompilation().lazyDeoptStubObjectReturnPointer);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
