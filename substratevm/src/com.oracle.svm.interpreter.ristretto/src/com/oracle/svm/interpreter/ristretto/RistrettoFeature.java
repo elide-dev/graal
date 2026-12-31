@@ -32,8 +32,10 @@ import java.util.function.BooleanSupplier;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.word.Pointer;
 
+import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.GuestImageSingletonSupport;
@@ -59,6 +61,7 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.image.PreserveOptionsSupport;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.interpreter.InterpreterFrame;
 import com.oracle.svm.interpreter.InterpreterOptions;
@@ -169,6 +172,11 @@ public final class RistrettoFeature implements InternalFeature {
         }
     }
 
+    /** Keep analysis types out of the runtime compiler's method signatures. */
+    static void forcePreserveType(FeatureImpl.BeforeAnalysisAccessImpl access, Class<?> type) {
+        PreserveOptionsSupport.registerType(access.getBigBang(), ImageSingletons.lookup(RuntimeReflectionSupport.class), type);
+    }
+
     /**
      * Preserves Ristretto directive types required at runtime.
      */
@@ -183,7 +191,7 @@ public final class RistrettoFeature implements InternalFeature {
         } else {
             preserveBytecodeSupport.beforeAnalysis(access);
         }
-        RistrettoUtils.forcePreserveType(access.getBigBang(), RistrettoDirectives.class);
+        forcePreserveType(access, RistrettoDirectives.class);
         /*
          * Ristretto code calls this foreign call target (see RistrettoMethodHandleLinkagePhase),
          * which no image code calls, so it is compiled only as a root.
@@ -207,6 +215,10 @@ public final class RistrettoFeature implements InternalFeature {
         registerFastPathField(access, metaAccess.lookupJavaType(InterpreterResolvedJavaMethod.class), PATCHED_SLOT_COUNT_FIELD);
 
         if (RistrettoOptions.useDeoptimization()) {
+            if (GuestAccess.get().isFullyIsolated()) {
+                // The guest publishes its entry pointers after analysis, when the universe is sealed.
+                access.rescanConstant(GuestImageSingletonSupport.lookup(RistrettoDeoptimizationSupport.class), new OtherReason("Ristretto deoptimization entry points"));
+            }
             // OSR lowering reads these arrays through their hosted field offsets.
             AnalysisType storageType = metaAccess.lookupJavaType(InterpreterFrame.OSR_STORAGE_TYPE);
             registerFastPathField(access, storageType, "primitives");
