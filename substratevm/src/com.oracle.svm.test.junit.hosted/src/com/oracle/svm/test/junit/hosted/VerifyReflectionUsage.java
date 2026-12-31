@@ -219,7 +219,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.hosted.imagelayer.ImageSingletonSlotData"),
                     clazz("com.oracle.svm.hosted.InstrumentFeature"),
                     clazz("com.oracle.svm.hosted.InternalResourceAccess"),
-                    clazz("com.oracle.svm.hosted.jdk.AtomicFieldUpdaterFeature"),
                     clazz("com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement"),
                     clazz("com.oracle.svm.hosted.jdk.JDKRegistrations"),
                     clazz("com.oracle.svm.hosted.jdk.localization.LocalizationFeature"),

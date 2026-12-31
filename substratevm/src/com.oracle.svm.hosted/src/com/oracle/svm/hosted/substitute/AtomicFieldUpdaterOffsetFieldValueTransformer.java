@@ -52,16 +52,18 @@ public record AtomicFieldUpdaterOffsetFieldValueTransformer(ResolvedJavaField or
     public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
         assert !Modifier.isStatic(original.getModifiers());
 
-        /*
-         * AtomicXxxFieldUpdater implementation objects cache the offset of some specified field. We
-         * have to search the declaring class for a field that has the same "unsafe" offset as the
-         * cached offset in this atomic updater object.
-         */
-        ResolvedJavaField tclassField = findField(original.getDeclaringClass(), "tclass");
-        ConstantReflectionProvider constantReflection = GuestAccess.get().getProviders().getConstantReflection();
-        ResolvedJavaType tclass = constantReflection.asJavaType(constantReflection.readFieldValue(tclassField, receiver));
+        return TranslateFieldOffsetFieldValueTransformer.translateFieldOffset(original, receiver, targetClass(original.getDeclaringClass(), receiver));
+    }
 
-        return TranslateFieldOffsetFieldValueTransformer.translateFieldOffset(original, receiver, tclass);
+    /** Resolve the updater against guest offsets before analysis assigns image field locations. */
+    public static ResolvedJavaField targetField(JavaConstant updater) {
+        ResolvedJavaType type = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(updater);
+        return TranslateFieldOffsetFieldValueTransformer.findTargetField(findField(type, "offset"), updater, targetClass(type, updater));
+    }
+
+    private static ResolvedJavaType targetClass(ResolvedJavaType type, JavaConstant updater) {
+        ConstantReflectionProvider reflection = GuestAccess.get().getProviders().getConstantReflection();
+        return reflection.asJavaType(reflection.readFieldValue(findField(type, "tclass"), updater));
     }
 
     private static ResolvedJavaField findField(ResolvedJavaType declaringClass, String name) {
