@@ -35,6 +35,7 @@ import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.phases.BasePhase;
+import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -57,6 +58,8 @@ public interface SharedArenaSupport {
     }
 
     BasePhase<MidTierContext> createOptimizeSharedArenaAccessPhase(boolean hosted);
+
+    JavaConstant createGuestSharedArenaPhase(PhaseSuite<?> suite);
 
     void registerSafeArenaAccessorClass(AnalysisMetaAccess metaAccess, Class<?> klass);
 

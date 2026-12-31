@@ -86,8 +86,10 @@ import jdk.graal.compiler.nodes.memory.MemoryPhiNode;
 import jdk.graal.compiler.nodes.memory.SingleMemoryKill;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import jdk.graal.compiler.phases.BasePhase;
+import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.RecursivePhase;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
+import jdk.graal.compiler.phases.common.IterativeConditionalEliminationPhase;
 import jdk.graal.compiler.phases.graph.ReentrantBlockIterator;
 import jdk.graal.compiler.phases.graph.ReentrantBlockIterator.BlockIteratorClosure;
 import jdk.graal.compiler.phases.schedule.SchedulePhase;
@@ -367,6 +369,19 @@ public class SubstrateOptimizeSharedArenaAccessPhase extends BasePhase<MidTierCo
     /** The runtime compiler retains this predicate, so its nest host must be available at run time. */
     public static SubstrateOptimizeSharedArenaAccessPhase forRuntimeCompilation(ForeignFunctionsRuntime runtime) {
         return new SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase.create(), runtime::isSafeCallee);
+    }
+
+    public static PhaseSuite<MidTierContext> runtimeSuite(ForeignFunctionsRuntime runtime) {
+        return suite(forRuntimeCompilation(runtime));
+    }
+
+    public static PhaseSuite<MidTierContext> suite(SubstrateOptimizeSharedArenaAccessPhase phase) {
+        PhaseSuite<MidTierContext> phases = new PhaseSuite<>();
+        phases.appendPhase(phase);
+        // Remove redundant control flow introduced by scope-wide session checks.
+        phases.appendPhase(new IterativeConditionalEliminationPhase(CanonicalizerPhase.create(), false));
+        phases.appendPhase(CanonicalizerPhase.create());
+        return phases;
     }
 
     public SubstrateOptimizeSharedArenaAccessPhase(CanonicalizerPhase canonicalizer, OptimizeSharedArenaConfig config) {
