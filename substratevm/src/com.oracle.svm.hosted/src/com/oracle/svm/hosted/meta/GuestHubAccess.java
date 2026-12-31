@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo.TypeReached;
@@ -103,7 +104,8 @@ final class GuestHubAccess {
         private final ResolvedJavaType methodRef = guest.lookupType(MethodRef.class);
         private final JavaConstant emptyVTable = guest.asArrayConstant(methodRef);
         private final boolean useOffsets;
-        private final Map<HostedMethod, JavaConstant> slots = new HashMap<>();
+        // LayeredDispatchTableFeature identifies each dispatch slot by its MethodRef identity.
+        private final Map<HostedMethod, JavaConstant> slots = ImageLayerBuildingSupport.buildingImageLayer() ? null : new HashMap<>();
         private final Map<LongBuffer, JavaConstant> interfaceHashTables = new HashMap<>();
 
         Layout(boolean useOffsets) {
@@ -137,7 +139,7 @@ final class GuestHubAccess {
             }
             JavaConstant[] entries = new JavaConstant[methods.length];
             for (int i = 0; i < methods.length; i++) {
-                entries[i] = slots.computeIfAbsent(methods[i], this::createSlot);
+                entries[i] = slots == null ? createSlot(methods[i]) : slots.computeIfAbsent(methods[i], this::createSlot);
             }
             return guest.asArrayConstant(methodRef, entries);
         }
