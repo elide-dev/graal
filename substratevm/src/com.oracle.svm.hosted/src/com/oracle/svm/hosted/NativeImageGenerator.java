@@ -235,6 +235,7 @@ import com.oracle.svm.hosted.code.HostedRuntimeConfigurationBuilder;
 import com.oracle.svm.hosted.code.NativeMethodSubstitutionProcessor;
 import com.oracle.svm.hosted.code.RestrictHeapAccessCalleesImpl;
 import com.oracle.svm.hosted.code.SnippetCompilationPolicy;
+import com.oracle.svm.hosted.compress.BlobCompressor;
 import com.oracle.svm.hosted.diagnostic.HostedHeapDumpHandler;
 import com.oracle.svm.hosted.heap.ObservableImageHeapMapProviderImpl;
 import com.oracle.svm.hosted.heap.SVMImageHeapScanner;
@@ -2390,6 +2391,11 @@ public class NativeImageGenerator {
             // Lambda keys also refer to the bootstrap VM's types.
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(LambdaParser.class, "captureSitesByCapturingClass"), (receiver, original) -> new ConcurrentHashMap<>());
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(MatchRuleRegistry.class, "registry"), (receiver, original) -> EconomicMap.create(Equivalence.IDENTITY));
+            // The compiler can load its own profile after analysis. Each application has its
+            // own profile and compression statistics, even if compression was off at bootstrap.
+            reset(access, BlobCompressor.class, "profile");
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(BlobCompressor.class, "STATS"), (_, _) -> new ConcurrentHashMap<>());
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(BlobCompressor.class, "unavailabilityReported"), (_, _) -> false);
             // These public API adapters retain the active build's registration services.
             for (Class<?> provider : List.of(ForeignAccessImpl.class, ResourceAccessImpl.class, InternalResourceAccess.class,
                             InternalReflectiveAccess.class, ReflectiveAccessImpl.class, JNIAccessImpl.class)) {
