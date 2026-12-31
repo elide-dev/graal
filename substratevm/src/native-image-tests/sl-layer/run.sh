@@ -5,8 +5,8 @@ set -euo pipefail
 mode=${1:-interpreter}
 case "$mode" in
     interpreter) deps=(TRUFFLE_SL) ;;
-    jit|flat) deps=(TRUFFLE_SL TRUFFLE_RUNTIME) ;;
-    *) echo "Usage: $0 [interpreter|jit|flat]" >&2; exit 2 ;;
+    jit|flat|static) deps=(TRUFFLE_SL TRUFFLE_RUNTIME) ;;
+    *) echo "Usage: $0 [interpreter|jit|flat|static]" >&2; exit 2 ;;
 esac
 src=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$src/../../../.." && pwd)
@@ -57,6 +57,8 @@ overlay com.oracle.svm.core svm/builder/svm.jar \
     com/oracle/svm/core/deopt/DeoptimizedBaselineCompiledFrame \
     com/oracle/svm/core/graal/meta/SubstrateReplacements \
     com/oracle/svm/core/graal/snippets/SubstrateAllocationSnippets \
+    com/oracle/svm/core/imagelayer/LayeredImageOptions \
+    com/oracle/svm/core/imagelayer/LayeredImageOptions_OptionDescriptors \
     com/oracle/svm/core/imagelayer/ImageLayerBuildingSupport \
     com/oracle/svm/core/meta/ObjectConstantEquality \
     com/oracle/svm/core/meta/SubstrateObjectConstantEqualityFeature \
@@ -78,6 +80,10 @@ overlay com.oracle.svm.guest.staging svm/builder/svm-guest-staging.jar \
 cp "$JAVA_HOME/lib/svm/builder/svm-guest-staging.jar" "$JAVA_HOME/lib/svm/svm-guest-staging.jar"
 overlay com.oracle.svm.hosted svm/builder/svm.jar \
     com/oracle/svm/hosted/BytecodeHandlerFeature \
+    com/oracle/svm/hosted/image/NativeImageDebugInfoStripFeature \
+    com/oracle/svm/hosted/imagelayer/WriteLayerArchiveSupport \
+    com/oracle/svm/hosted/NativeImageGeneratorRunner \
+    com/oracle/svm/hosted/image/NativeImageViaCC \
     com/oracle/svm/hosted/ClassLoaderFeature \
     com/oracle/svm/hosted/jdk/HostedClassLoaderPackageManagement \
     com/oracle/svm/hosted/SVMHost \
@@ -115,7 +121,7 @@ check_jit() {
         grep -Eq " $(( (input + 2) * 2 ))$" trace.log
     done
 }
-if [[ $mode == jit || $mode == flat ]]; then
+if [[ $mode != interpreter ]]; then
     # Use the checkout's Truffle compiler. The SDK's Enterprise feature rejects layers.
     sed -i 's/:.*truffle-enterprise-svm.jar$//;s/ --add-modules=com.oracle.truffle.enterprise.svm.*$//' \
         "$JAVA_HOME/lib/svm/macros/truffle-svm/native-image.properties"
@@ -127,8 +133,20 @@ if [[ $mode == jit || $mode == flat ]]; then
     fi
     base_features=("--features=com.oracle.svm.core.graal.RuntimeCompilationCanaryFeature,com.oracle.svm.graal.hosted.DeoptimizationFeature,com.oracle.svm.graal.hosted.GraalCompilerFeature")
 fi
-"${ni[@]}" "${base_features[@]}" -o libdep -H:LayerCreate=libdep.nil,module=java.base,package=example -cp dep.jar
-sha256sum libdep.nil libdep.so > base.sha256
+outputs=(libdep.nil libdep.so)
+create=()
+if [[ $mode == static ]]; then
+    outputs+=(libdep.a)
+    create+=(--static-lib)
+fi
+"${ni[@]}" "${base_features[@]}" "${create[@]}" -o libdep -H:LayerCreate=libdep.nil,module=java.base,package=example -cp dep.jar
+sha256sum "${outputs[@]}" > base.sha256
+if [[ $mode == static ]]; then
+    unzip -p libdep.nil libdep.a | cmp - libdep.a
+    unzip -p libdep.nil libdep.so | cmp - libdep.so
+else
+    test ! -e libdep.a
+fi
 
 # This SDK's shared library references SHA256 from the system libcrypto.
 use=(-H:LayerUse="$tmp/libdep.nil" '-H:NativeLinkerOption=-Wl,--no-as-needed' -H:NativeLinkerOption=-lcrypto)
@@ -141,7 +159,30 @@ sha256sum -c base.sha256
 for app in control sl; do
     readelf -d "$app" | grep -F 'libdep.so'
 done
-if [[ $mode == jit ]]; then
+if [[ $mode == static ]]; then
+    # The prebuilt SDK's native driver has a frozen option list. Use its Java driver
+    # to read LayerStaticLink from the updated builder's option descriptors.
+    driver=(java -XX:+UnlockExperimentalVMOptions -XX:-UseJVMCICompiler
+        --add-exports=java.base/jdk.internal.module=org.graalvm.nativeimage.shared
+        --add-exports=jdk.jfr/jdk.jfr.internal=org.graalvm.nativeimage.driver
+        --add-exports=java.base/jdk.internal.jimage=org.graalvm.nativeimage.driver
+        --module-path "$JAVA_HOME/lib/graalvm/svm-driver.jar:$JAVA_HOME/lib/svm/builder:$JAVA_HOME/lib/svm"
+        -m org.graalvm.nativeimage.driver/com.oracle.svm.driver.NativeImage)
+    check_jit
+    mkdir standalone
+    "${driver[@]}" "${ni[@]:1}" -o standalone/sl "${use[@]}" -H:+LayerStaticLink -cp "dep.jar:guest:$cp_sl" LayerSL
+    sha256sum -c base.sha256
+    (
+        cd standalone
+        unset LD_LIBRARY_PATH
+        readelf -d sl > dynamic.txt
+        if grep -F libdep.so dynamic.txt; then
+            echo "Unexpected dynamic dependency on libdep.so" >&2
+            exit 1
+        fi
+        check_jit
+    )
+elif [[ $mode == jit ]]; then
     check_jit
 else
     ./sl 19

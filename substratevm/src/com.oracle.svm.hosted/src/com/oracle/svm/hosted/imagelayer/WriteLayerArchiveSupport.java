@@ -148,6 +148,10 @@ public class WriteLayerArchiveSupport extends LayerArchiveSupport {
             // copy the shared object file to the jar
             Path sharedLibFile = BuildArtifacts.singleton().get(BuildArtifacts.ArtifactType.IMAGE_LAYER).getFirst();
             archiveSupport.addFileToJar(NativeImageGenerator.getOutputDirectory(), sharedLibFile, layerFile, jarOutStream);
+            if (SubstrateOptions.StaticLibrary.getValue()) {
+                Path archive = BuildArtifacts.singleton().get(ArtifactType.STATIC_LIBRARY).getFirst();
+                archiveSupport.addFileToJar(NativeImageGenerator.getOutputDirectory(), archive, layerFile, jarOutStream);
+            }
             if (current instanceof Platform.WINDOWS) {
                 Path importLibrary = sharedLibFile.resolveSibling(layerProperties.layerName() + ".lib");
                 archiveSupport.addFileToJar(NativeImageGenerator.getOutputDirectory(), importLibrary, layerFile, jarOutStream);
@@ -159,6 +163,10 @@ public class WriteLayerArchiveSupport extends LayerArchiveSupport {
                 String suffix = sharedLibFile.getFileName().toString().substring(layerProperties.layerName().length());
                 for (String name : names) {
                     archiveSupport.addFileToJar(parent.layerDir, parent.layerDir.resolve(name + suffix), layerFile, jarOutStream);
+                    Path archive = parent.layerDir.resolve(name + ".a");
+                    if (Files.isRegularFile(archive)) {
+                        archiveSupport.addFileToJar(parent.layerDir, archive, layerFile, jarOutStream);
+                    }
                     if (current instanceof Platform.WINDOWS) {
                         Path importLibrary = parent.layerDir.resolve(name + ".lib");
                         if (!Files.exists(importLibrary)) {

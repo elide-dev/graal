@@ -230,6 +230,37 @@ Both outputs must support the same configuration.
 For example, if a JNI dependency needs a shim library, use static JNI linkage or build only the shared library.
 The build artifacts manifest lists both outputs under `shared_libraries` and `static_libraries`.
 
+## Build a Reusable Layer With Both Libraries
+
+On Linux, add `--static-lib` to an experimental layer build to create a static archive alongside the shared library.
+The builder compiles the layer once and includes both libraries in the _.nil_ file.
+Omit `--static-lib` to keep the default shared-only output.
+
+For example, use the following commands with a dependency in _dep.jar_ and an application in _app.jar_.
+Replace `example` with the dependency package and `Main` with your main class.
+
+```shell
+native-image -H:+UnlockExperimentalVMOptions --static-lib -o libdep \
+    -H:LayerCreate=libdep.nil,module=java.base,package=example -cp dep.jar
+native-image -H:+UnlockExperimentalVMOptions -H:LayerUse=libdep.nil \
+    -H:+LayerStaticLink -o app -cp dep.jar:app.jar Main
+```
+
+The second command links the archive from _libdep.nil_ into the executable.
+You can distribute the executable without _libdep.so_.
+System libraries and other native dependencies can still use dynamic linking.
+Omit `-H:+LayerStaticLink` to use the shared library from the same build.
+If you use multiple dependency layers, build every layer with `--static-lib` before requesting static linking in the final image.
+
+### Use Truffle in the Application Layer
+
+Keep the Truffle Language Implementation Framework, guest languages, and their generated classes in the final application layer.
+For just-in-time (JIT) compilation, enable runtime compilation support when you build the dependency layer.
+Use the same garbage collector and compiler settings for both builds.
+The experimental SimpleLanguage example uses Serial GC, `-H:-SupportCompileInIsolates`, and `-H:-BytecodeInterpreterTailCallThreading`.
+See _substratevm/src/native-image-tests/sl-layer/run.sh_ in the source tree for the complete build commands and the required features.
+Run the script with `static` to test both link modes against the same dependency layer.
+
 ## Related Documentation
 
 * [Embedding Truffle Languages](https://nirvdrum.com/2022/05/09/truffle-language-embedding.html)-- a blog post by Kevin Menard where he compares both mechanisms for exposing Java methods.

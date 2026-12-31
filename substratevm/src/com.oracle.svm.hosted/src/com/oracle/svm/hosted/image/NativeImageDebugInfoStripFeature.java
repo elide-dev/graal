@@ -42,6 +42,7 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.AfterImageWriteAccessImpl;
 import com.oracle.svm.hosted.ProgressReporter;
 import com.oracle.svm.hosted.c.util.FileUtils;
+import com.oracle.svm.hosted.image.AbstractImage.NativeImageKind;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.LogUtils;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
@@ -57,12 +58,12 @@ public class NativeImageDebugInfoStripFeature implements InternalFeature {
 
     @Override
     public void afterImageWrite(AfterImageWriteAccess access) {
-        if (SubstrateOptions.StaticLibrary.getValue() && !SubstrateOptions.SharedLibrary.getValue()) {
+        AfterImageWriteAccessImpl accessImpl = (AfterImageWriteAccessImpl) access;
+        if (accessImpl.getImageKind() == NativeImageKind.STATIC_LIBRARY) {
             // Keep debug sections in the relocatable objects until the consumer links them.
             ProgressReporter.singleton().setStrippedDebugInfoSuccessfully(false);
             return;
         }
-        AfterImageWriteAccessImpl accessImpl = (AfterImageWriteAccessImpl) access;
         try (Indent _ = accessImpl.getDebugContext().logAndIndent("Stripping debuginfo")) {
             boolean strippedSuccessfully;
             switch (ObjectFile.getNativeFormat()) {

@@ -117,7 +117,7 @@ public abstract class NativeImageViaCC extends NativeImage {
                 inv = fn.apply(inv);
             }
 
-            if (imageKind == NativeImageKind.SHARED_LIBRARY && SubstrateOptions.StaticLibrary.getValue()) {
+            if ((imageKind == NativeImageKind.SHARED_LIBRARY || imageKind == NativeImageKind.IMAGE_LAYER) && SubstrateOptions.StaticLibrary.getValue()) {
                 /*
                  * Feature transformers can add objects and are not necessarily repeatable. Archive
                  * their final inputs before the shared link, without forwarding linker flags.
