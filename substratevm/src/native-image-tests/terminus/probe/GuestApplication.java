@@ -49,6 +49,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
+import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.IntUnaryOperator;
 
 import org.graalvm.nativeimage.MissingReflectionRegistrationError;
@@ -84,10 +87,16 @@ public final class GuestApplication {
     private static final Field FIELD;
     private static final VarHandle COUNTER;
     private static final MethodHandle ADD;
+    private static final AtomicIntegerFieldUpdater<GuestApplication> COUNT = AtomicIntegerFieldUpdater.newUpdater(GuestApplication.class, "count");
+    private static final AtomicLongFieldUpdater<GuestApplication> TOTAL = AtomicLongFieldUpdater.newUpdater(GuestApplication.class, "total");
+    private static final AtomicReferenceFieldUpdater<GuestApplication, Object> VALUE = AtomicReferenceFieldUpdater.newUpdater(GuestApplication.class, Object.class, "value");
     private static boolean registered;
 
     @InitialValue(41)
     private volatile long counter;
+    private volatile int count;
+    private volatile long total;
+    private volatile Object value;
 
     static {
         try {
@@ -341,6 +350,14 @@ public final class GuestApplication {
         instance.counter = FIELD.getAnnotation(InitialValue.class).value();
         if ((long) COUNTER.getAndAdd(instance, 1L) != 41L || instance.counter != 42L) {
             throw new AssertionError("Incorrect guest annotation or field offset");
+        }
+        // Updaters created in the guest store its field offsets. Exercise their translated
+        // offsets against direct field reads and check the adjacent counter for aliasing.
+        COUNT.incrementAndGet(instance);
+        TOTAL.set(instance, 12345678901L);
+        VALUE.compareAndSet(instance, null, MARKER);
+        if (instance.count != 1 || instance.total != 12345678901L || instance.value != MARKER || instance.counter != 42L) {
+            throw new AssertionError("Incorrect atomic field updater offsets");
         }
         if (Runtime.getRuntime().maxMemory() <= 0) {
             throw new AssertionError("Invalid maximum heap size");
