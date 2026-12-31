@@ -31,19 +31,20 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
-
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
+import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
-import com.oracle.svm.core.hub.registry.ClassRegistries;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
 
 import jdk.internal.loader.NativeLibrary;
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * When class lookup is class-loader aware, keep the JDK implementation and only refresh the hosted
@@ -55,7 +56,7 @@ public final class Target_jdk_internal_loader_NativeLibraries_RespectsClassLoade
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.NewInstance, declClass = ConcurrentHashMap.class, isFinal = true) //
     Map<String, NativeLibrary> libraries;
 
-    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = NewLoadedLibraryNamesComputer.class, isFinal = true) //
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClassName = "com.oracle.svm.core.jdk.NewLoadedLibraryNamesComputer", isFinal = true) //
     static Set<String> loadedLibraryNames;
 
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.NewInstance, declClass = ConcurrentHashMap.class, isFinal = true) //
@@ -110,9 +111,10 @@ final class Target_jdk_internal_loader_NativeLibraries_NativeLibraryContext {
     static Map<Thread, Deque<NativeLibrary>> nativeLibraryThreadContext;
 }
 
-final class NewLoadedLibraryNamesComputer implements FieldValueTransformer {
+final class NewLoadedLibraryNamesComputer implements JVMCIFieldValueTransformer {
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        return ConcurrentHashMap.<String> newKeySet();
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        GuestAccess guest = GuestAccess.get();
+        return guest.invokeStatic(guest.lookupMethod(guest.lookupType(ConcurrentHashMap.class), "newKeySet"));
     }
 }

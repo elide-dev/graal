@@ -28,6 +28,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -55,5 +56,6 @@ public final class DebuggerEventsFeature implements InternalFeature {
             impl = new DummyDebuggerEventsImpl();
         }
         ImageSingletons.add(DebuggerEvents.class, impl);
+        GuestImageSingletonSupport.installRuntimeInstance(impl.getClass(), DebuggerEvents.class);
     }
 }

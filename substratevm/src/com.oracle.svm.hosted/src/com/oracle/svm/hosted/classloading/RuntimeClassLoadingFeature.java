@@ -29,6 +29,7 @@ import java.util.List;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.RuntimeInstanceReferenceMapSupport;
@@ -49,5 +50,6 @@ public class RuntimeClassLoadingFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(RuntimeInstanceReferenceMapSupport.class, new RuntimeInstanceReferenceMapSupport());
+        GuestImageSingletonSupport.installRuntimeInstance(RuntimeInstanceReferenceMapSupport.class, RuntimeInstanceReferenceMapSupport.class);
     }
 }

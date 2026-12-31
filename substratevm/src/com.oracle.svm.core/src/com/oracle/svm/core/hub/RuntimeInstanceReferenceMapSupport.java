@@ -44,12 +44,12 @@ import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.util.ByteArrayReader;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
 
@@ -66,7 +66,7 @@ public class RuntimeInstanceReferenceMapSupport {
     public RuntimeInstanceReferenceMapSupport() {
     }
 
-    @Fold
+    @GuestFold
     public static RuntimeInstanceReferenceMapSupport singleton() {
         return ImageSingletons.lookup(RuntimeInstanceReferenceMapSupport.class);
     }
