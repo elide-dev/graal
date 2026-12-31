@@ -47,7 +47,7 @@ def check_processor(home, compiler, work, target_home, *, ristretto=False):
     jit_options = ()
     if ristretto:
         jit_options = ("-XX:+JITXBatch", "-XX:JITCompilerInvocationThreshold=10",
-                       "-XX:JITCompileOnly=probe.Generate.next", "-XX:+JITTraceCodeInstallations")
+                       "-XX:JITCompileOnly=probe.Generate.next", "-XX:+JITTraceCodeInstallations", "-XX:+JITPrintExceptions")
     command = (compiler, f"-Djava.home={target_home}", *jit_options, "-proc:full", "--processor-path", "processor.jar",
                "-s", "generated", "-d", "output", SOURCES / "Client.java")
     env = {**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home), "PATH": "/usr/bin:/bin"}
