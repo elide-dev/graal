@@ -73,7 +73,7 @@ def zstd_metadata():
 OPEN_WORLD_OPTIONS = ("-H:-ClosedTypeWorld", "-H:+ClassForNameRespectsClassLoader")
 
 
-def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loading=False):
+def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loading=False, truffle_jit=False):
     module_path = args[args.index("--module-path") + 1]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
@@ -116,9 +116,21 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
         runner_options = ("-H:-RuntimeClassLoading", *OPEN_WORLD_OPTIONS, "-H:ForeignUpcallSlots=128")
     else:
         runner_options = ("-H:-RuntimeClassLoading",)
-    print("Building the CE runner with JIT disabled", flush=True)
-    run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
-        "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
+    modules = ["jdk.internal.vm.ci.espresso", "jdk.graal.compiler.espresso", "jdk.graal.compiler.espresso.vmaccess"]
+    if truffle_jit:
+        # The generator compiles Espresso guest code with Truffle. Keep the generator's own
+        # FFM handles out of Truffle's runtime compilation roots and use normal downcall stubs.
+        modules.append("org.graalvm.truffle.runtime")
+        engine_options = (
+            "-H:ServiceLoaderFeatureExcludeServiceProviders=jdk.graal.compiler.truffle.hotspot.HotSpotTruffleHostEnvironmentLookup",
+            "-H:-SupportCompileInIsolates", "-H:-BytecodeInterpreterTailCallThreading", "-H:-SpecializeForeignDowncalls",
+            "-H:+VMContinuationsWithRuntimeCompilation", "-H:+LazyDeoptimization",
+        )
+    else:
+        engine_options = ("-J-Dtruffle.UseFallbackRuntime=true",)
+    print("Building the CE runner with " + ("Truffle JIT" if truffle_jit else "JIT disabled"), flush=True)
+    # GraalJITCompileAtRuntime controls Ristretto independently of Truffle compilation.
+    run(driver, "-Ob", "-H:+UnlockExperimentalVMOptions", *engine_options, "-H:-GraalJITCompileAtRuntime",
         "-H:+RelativeCodePointers", "-H:+SharedArenaSupport",
         *runner_options,
         "--enable-url-protocols=jar", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
@@ -129,13 +141,13 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
         "-H:-UnlockExperimentalVMOptions", "--features=com.oracle.svm.hosted.NativeImageGenerator$BuilderFeature",
         "--initialize-at-run-time=" + loader + "$NativeImageForkJoinWorkerThread",
         "--initialize-at-run-time=com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder$ModuleAccess",
-        "--module-path", module_path, "--add-modules=jdk.internal.vm.ci.espresso,jdk.graal.compiler.espresso,jdk.graal.compiler.espresso.vmaccess",
+        "--module-path", module_path, "--add-modules=" + ",".join(modules),
         "--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=org.graalvm.truffle.runtime.svm",
         *espresso_exports(), "-o", "builder",
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
 
 
-def run_generator(run, home, target_home, args):
+def run_generator(run, home, target_home, args, *, engine_options=()):
     # The driver expands absolute JDK paths for both the guest and the image class path.
     if home != target_home:
         args = [arg.replace(str(home), str(target_home)) for arg in args]
@@ -151,6 +163,6 @@ def run_generator(run, home, target_home, args):
     properties.extend(f"-Dsvm.modulesupport.builderExports.{index}={value}" for index, value in enumerate(exports))
     # Start with the image paths, skipping the bootstrap process's obsolete keepalive argument.
     # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
-    run("./builder", f"-Djava.home={target_home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
+    run("./builder", f"-Djava.home={target_home}", *engine_options, "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
         "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:],
         env={**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home)})
