@@ -35,7 +35,9 @@ import com.oracle.svm.core.graal.aarch64.SubstrateAArch64RegisterConfig;
 import com.oracle.svm.core.graal.amd64.SubstrateAMD64RegisterConfig;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig.ConfigKind;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.core.InvalidMethodPointerHandler;
 import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.interpreter.InterpreterKnownCompiledEntryPoints;
 import com.oracle.svm.interpreter.InterpreterStubSection;
 import com.oracle.svm.shared.util.VMError;
@@ -91,16 +93,30 @@ final class GuestInterpreterStubs {
         GuestImageSingletonSupport.add(section, guest.invoke(ctor, null, JavaConstant.forInt(stubSize), guestTarget, registers));
     }
 
-    static void installEntryPoints(GuestAccess guest, MethodRef methodNotCompiled) {
+    record EntryPoints(JavaConstant abstractMethod, JavaConstant returnsFalse) {
+    }
+
+    static EntryPoints installEntryPoints(GuestAccess guest, FeatureImpl.BeforeAnalysisAccessImpl access) {
         var type = guest.lookupType(InterpreterKnownCompiledEntryPoints.class);
         var ref = guest.lookupType(MethodRef.class);
         var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, ref, ref, ref, ref, ref, ref);
-        GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, MethodRefSupport.asGuestReference(methodNotCompiled),
-                        MethodRefSupport.asGuestReference(InterpreterKnownCompiledEntryPoints.getThrowIllegalAccessErrorStub().getMethodRef()),
-                        MethodRefSupport.asGuestReference(InterpreterKnownCompiledEntryPoints.getThrowIncompatibleClassChangeErrorStub().getMethodRef()),
-                        MethodRefSupport.asGuestReference(InterpreterKnownCompiledEntryPoints.getThrowAbstractMethodErrorStub().getMethodRef()),
-                        MethodRefSupport.asGuestReference(InterpreterKnownCompiledEntryPoints.getReturnsTrueStub().getMethodRef()),
-                        MethodRefSupport.asGuestReference(InterpreterKnownCompiledEntryPoints.getReturnsFalseStub().getMethodRef())));
+        // A symbolic word cannot be boxed by the compiled generator. Resolve the target in
+        // the analysis universe and construct each relocation directly in the guest.
+        var notCompiled = guest.lookupMethod(guest.lookupType(InvalidMethodPointerHandler.class), "methodPointerNotCompiledHandler");
+        JavaConstant missing = MethodRefSupport.createGuestMethodRef(access.getUniverse().lookup(notCompiled));
+        JavaConstant illegalAccess = registerStub(guest, access, "throwIllegalAccessErrorStub");
+        JavaConstant incompatible = registerStub(guest, access, "throwIncompatibleClassChangeErrorStub");
+        JavaConstant abstractMethod = registerStub(guest, access, "throwAbstractMethodErrorStub");
+        JavaConstant returnsTrue = registerStub(guest, access, "returnsTrueStub");
+        JavaConstant returnsFalse = registerStub(guest, access, "returnsFalseStub");
+        GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, missing, illegalAccess, incompatible, abstractMethod, returnsTrue, returnsFalse));
+        return new EntryPoints(abstractMethod, returnsFalse);
+    }
+
+    private static JavaConstant registerStub(GuestAccess guest, FeatureImpl.BeforeAnalysisAccessImpl access, String name) {
+        var method = access.getUniverse().lookup(guest.lookupMethod(guest.lookupType(InterpreterKnownCompiledEntryPoints.class), name));
+        access.registerAsRoot(method, false, "Interpreter entry point " + name);
+        return MethodRefSupport.createGuestMethodRef(method);
     }
 
     private static JavaConstant features(GuestAccess guest, Class<?> featureClass, Set<?> features) {
