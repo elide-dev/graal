@@ -3766,7 +3766,8 @@ suite = {
                         "BaselineCompiledVirtualFrame", "DeoptReturnStack", "DeoptimizationCounters", "DeoptimizationCounters.Options", "DeoptimizationRuntime", "DeoptimizationSlotPacking",
                         "DeoptimizationSlotPacking.1", "DeoptimizationSupport", "DeoptimizedBaselineCompiledFrame",
                         "DeoptimizedFrame", "DeoptimizedFrame.DeoptTargetTier", "Deoptimizer", "Deoptimizer.1",
-                        "Deoptimizer.InvalidatedFramesCollector", "SubstrateInstalledCode",
+                        "Deoptimizer.InvalidatedFramesCollector", "Deoptimizer.Options", "Deoptimizer_Options_OptionDescriptors",
+                        "Deoptimizer_Options_OptionDescriptors.1", "SubstrateInstalledCode",
                         "SubstrateInstalledCode.Factory", "SubstrateSpeculationLog", "SubstrateSpeculationLog.LogEntry",
                         "SubstrateSpeculationLog.SubstrateSpeculation", "VirtualFrame",
                     ],
@@ -4568,7 +4569,8 @@ suite = {
                     "interpreter.ristretto" : [
                         "RistrettoCallSiteTargetAssumptionStartupHook", "RistrettoConstants", "RistrettoDirectives",
                         "RistrettoInterpreterSupportImpl", "RistrettoOSRSupport", "RistrettoOptions",
-                        "RistrettoOptions.ConcealedOptions", "RistrettoOptionsStartupHook", "RistrettoUtils",
+                        "RistrettoOptions.ConcealedOptions", "RistrettoOptions_OptionDescriptors", "RistrettoOptions_OptionDescriptors.1",
+                        "RistrettoOptionsStartupHook", "RistrettoUtils",
                         "RistrettoUtils.1", "RistrettoUtils.PublicationResult",
                     ],
                     "interpreter.ristretto.compile" : [
