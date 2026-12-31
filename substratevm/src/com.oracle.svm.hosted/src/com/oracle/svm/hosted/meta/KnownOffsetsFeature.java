@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.guest.staging.core.stack.JavaFrameAnchor;
@@ -48,6 +49,8 @@ import com.oracle.svm.hosted.thread.VMThreadFeature;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.vm.ci.meta.JavaConstant;
+
 @AutomaticallyRegisteredFeature
 @Platforms(InternalPlatform.NATIVE_ONLY.class)
 public final class KnownOffsetsFeature implements InternalFeature {
@@ -60,6 +63,7 @@ public final class KnownOffsetsFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(KnownOffsets.class, new KnownOffsets());
+        GuestImageSingletonSupport.installRuntimeInstance(KnownOffsets.class, KnownOffsets.class);
     }
 
     @Override
@@ -80,6 +84,15 @@ public final class KnownOffsetsFeature implements InternalFeature {
 
         KnownOffsets.forCompilation().setLazyState(vtableBaseOffset, vtableEntrySize, typeIDSlotsOffset,
                         javaFrameAnchorLastSPOffset, javaFrameAnchorLastIPOffset, vmThreadStatusOffset, imageCodeInfoCodeStartOffset);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            /* The compiler owns the target layout. Only the resulting offsets cross into the guest. */
+            var type = guest.lookupType(KnownOffsets.class);
+            var initialize = guest.lookupMethod(type, "initializeOffsets", int.class, int.class, int.class, int.class, int.class, int.class, int.class);
+            guest.invoke(initialize, GuestImageSingletonSupport.lookup(type), JavaConstant.forInt(vtableBaseOffset), JavaConstant.forInt(vtableEntrySize), JavaConstant.forInt(typeIDSlotsOffset),
+                            JavaConstant.forInt(javaFrameAnchorLastSPOffset), JavaConstant.forInt(javaFrameAnchorLastIPOffset), JavaConstant.forInt(vmThreadStatusOffset),
+                            JavaConstant.forInt(imageCodeInfoCodeStartOffset));
+        }
     }
 
     private static int findFieldOffset(BeforeCompilationAccessImpl access, Class<?> clazz, String fieldName) {

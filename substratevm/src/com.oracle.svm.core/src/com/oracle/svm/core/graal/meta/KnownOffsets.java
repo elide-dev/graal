@@ -39,6 +39,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.ImageSingletonLoader;
 import com.oracle.svm.shared.singletons.ImageSingletonWriter;
 import com.oracle.svm.shared.singletons.LayeredPersistFlags;
@@ -53,8 +54,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
 public final class KnownOffsets {
@@ -73,7 +72,7 @@ public final class KnownOffsets {
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) //
     private int imageCodeInfoCodeStartOffset;
 
-    @Fold
+    @GuestFold
     public static KnownOffsets singleton() {
         return ImageSingletons.lookup(KnownOffsets.class);
     }
@@ -89,7 +88,7 @@ public final class KnownOffsets {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void setLazyState(int vtableBaseOffset, int vtableEntrySize, int typeIDSlotsOffset,
+    private void initializeOffsets(int vtableBaseOffset, int vtableEntrySize, int typeIDSlotsOffset,
                     int javaFrameAnchorLastSPOffset, int javaFrameAnchorLastIPOffset,
                     int vmThreadStatusOffset, int imageCodeInfoCodeStartOffset) {
         assert !isFullyInitialized();
@@ -104,6 +103,13 @@ public final class KnownOffsets {
         this.imageCodeInfoCodeStartOffset = imageCodeInfoCodeStartOffset;
 
         assert isFullyInitialized();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setLazyState(int vtableBaseOffset, int vtableEntrySize, int typeIDSlotsOffset,
+                    int javaFrameAnchorLastSPOffset, int javaFrameAnchorLastIPOffset,
+                    int vmThreadStatusOffset, int imageCodeInfoCodeStartOffset) {
+        initializeOffsets(vtableBaseOffset, vtableEntrySize, typeIDSlotsOffset, javaFrameAnchorLastSPOffset, javaFrameAnchorLastIPOffset, vmThreadStatusOffset, imageCodeInfoCodeStartOffset);
 
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
             int[] currentValues = {
