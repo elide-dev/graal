@@ -58,7 +58,6 @@ import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MemoryAccessProvider;
-import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.MethodHandleAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -229,13 +228,11 @@ public class AnalysisConstantReflectionProvider extends SharedConstantReflection
 
         if (array instanceof ImageHeapPrimitiveArray heapArray) {
             /* Unaligned accesses are only allowed for primitive arrays. */
-            MetaAccessProvider originalMetaAccess = GuestAccess.get().getProviders().getMetaAccess();
+            /* VMAccess reads a byte offset into the primitive payload, independent of the VM's array header. */
             JavaKind arrayKind = heapArray.getType().getComponentType().getJavaKind();
-            long hostedIndexScale = originalMetaAccess.getArrayIndexScale(arrayKind);
-            assert hostedIndexScale == runtimeIndexScale : "element size must match for primitive arrays";
-
-            /* Bounds check. */
-            long arrayDataSize = heapArray.getLength() * hostedIndexScale;
+            int elementBytes = arrayKind.getByteCount();
+            VMError.guarantee(elementBytes == runtimeIndexScale, "Unexpected primitive array scale for %s", arrayKind);
+            long arrayDataSize = (long) heapArray.getLength() * elementBytes;
             if (accessedDataOffset < 0 || accessedDataOffset + accessBytes > arrayDataSize) {
                 throw new IllegalArgumentException("Reading outside array bounds.");
             }
