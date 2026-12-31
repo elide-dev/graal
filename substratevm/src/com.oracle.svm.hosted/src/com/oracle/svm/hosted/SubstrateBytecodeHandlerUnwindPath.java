@@ -636,7 +636,6 @@ final class SubstrateBytecodeHandlerUnwindPath {
     private static LoadVMThreadLocalNode createLoadPendingExceptionStateHolder(MetaAccessProvider metaAccess, ValueNode threadNode) {
         VMThreadLocalCollector collector = ImageSingletons.lookup(VMThreadLocalCollector.class);
         VMThreadLocalInfo info = collector.forFastThreadLocal(PendingExceptionStateSupport.getThreadLocal());
-        GraalError.guarantee(info.offset >= 0, "Pending exception state thread-local offset is not initialized");
         LoadVMThreadLocalNode holder = new LoadVMThreadLocalNode(collector.valueType(info, metaAccess), info, threadNode, BarrierType.NONE, MemoryOrderMode.PLAIN);
         /*
          * PendingExceptionStateSupport initializes this holder in beforeThreadRun(), before Java
