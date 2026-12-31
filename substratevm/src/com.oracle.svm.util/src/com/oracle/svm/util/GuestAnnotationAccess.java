@@ -231,15 +231,10 @@ public final class GuestAnnotationAccess {
      * or a specialized guest annotation DTO instead.
      */
     public static <T extends Annotation> T getAnnotation(Annotated element, Class<T> annotationType) {
-        // Checkstyle: allow direct annotation access
         if (ImageInfo.inImageRuntimeCode() && !SubstrateUtil.NATIVE_BUILDER) {
-            if (element instanceof RuntimeAnnotated ra) {
-                return ra.getAnnotation(annotationType);
-            }
-            throw new IllegalArgumentException("Cannot cast " + element.getClass() + " to " + RuntimeAnnotated.class.getName() + ": " + element);
+            return RuntimeAnnotated.getRuntimeAnnotation(element, annotationType);
         }
         return getHostedAnnotation(element, annotationType);
-        // Checkstyle: disallow direct annotation access
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
