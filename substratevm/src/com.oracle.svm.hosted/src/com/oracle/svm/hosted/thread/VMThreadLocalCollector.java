@@ -165,7 +165,7 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
         return forFastThreadLocal(threadLocal);
     }
 
-    ResolvedJavaType valueType(VMThreadLocalInfo info, MetaAccessProvider metaAccess) {
+    public ResolvedJavaType valueType(VMThreadLocalInfo info, MetaAccessProvider metaAccess) {
         if (!info.isObject) {
             return null;
         }

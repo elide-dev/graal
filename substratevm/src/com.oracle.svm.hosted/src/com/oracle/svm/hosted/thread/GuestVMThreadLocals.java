@@ -38,6 +38,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.gc.shared.graal.NativeGCAllocationSupport;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahHeap;
 import com.oracle.svm.core.genscavenge.ThreadLocalAllocation;
+import com.oracle.svm.core.graal.code.PendingExceptionStateSupport;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.thread.SafepointCheckCounter;
 import com.oracle.svm.core.thread.VMThreads;
@@ -91,6 +92,8 @@ final class GuestVMThreadLocals {
             bind(NativeGCAllocationSupport.podReferenceMapTL, NativeGCAllocationSupport.class, "podReferenceMapTL");
             bind(VMThreads.nextTL, VMThreads.class, "nextTL");
         }
+        /* The outlined unwind path loads the holder installed by the guest thread listener. */
+        bind(PendingExceptionStateSupport.getThreadLocal(), PendingExceptionStateSupport.class, "pendingExceptionState");
         bind(SafepointCheckCounter.getThreadLocal(), SafepointCheckCounter.class, "valueTL");
         bind(VMThreads.StatusSupport.statusTL, VMThreads.StatusSupport.class, "statusTL");
         bind(VMThreads.IsolateTL, VMThreads.class, "IsolateTL");

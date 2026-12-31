@@ -36,22 +36,19 @@ import com.oracle.svm.guest.staging.core.thread.ThreadListener;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
-import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
-import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
 /**
  * Image singleton that owns the thread-local pending exception state for threaded bytecode
  * handler stubs. During image building it records the largest stub ABI arity that can publish
- * pending state. At run time it installs one holder per Java thread and exposes the VM thread-local
- * offset folded into generated unwind-path snippets.
+ * pending state. At run time it installs one holder per Java thread. The hosted thread-local collector
+ * supplies the matching offset to the generated unwind path.
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class PendingExceptionStateSupport implements ThreadListener {
@@ -63,13 +60,11 @@ public final class PendingExceptionStateSupport implements ThreadListener {
 
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) private int maxSlots;
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) private boolean useSlotSentinel;
-    private final VMThreadLocalInfo threadLocalInfo;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public PendingExceptionStateSupport() {
         maxSlots = 0;
         useSlotSentinel = false;
-        threadLocalInfo = new VMThreadLocalInfo(pendingExceptionState);
     }
 
     /**
@@ -100,22 +95,9 @@ public final class PendingExceptionStateSupport implements ThreadListener {
         this.useSlotSentinel = useSlotSentinel;
     }
 
-    /**
-     * Resolves the VM thread-local offset after thread locals have been laid out and before
-     * bytecode-handler stubs are compiled.
-     */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void initializeThreadLocalOffset() {
-        threadLocalInfo.offset = VMThreadLocalOffsetProvider.getOffset(pendingExceptionState);
-        VMError.guarantee(threadLocalInfo.offset >= 0, "Pending exception state thread-local offset is not initialized");
-    }
-
-    /**
-     * Returns metadata used by generated code to load the per-thread holder.
-     */
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public VMThreadLocalInfo getThreadLocalInfo() {
-        return threadLocalInfo;
+    public static FastThreadLocalObject<?> getThreadLocal() {
+        return pendingExceptionState;
     }
 
     @Override
