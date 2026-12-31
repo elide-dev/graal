@@ -43,10 +43,8 @@ import java.util.function.Predicate;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.graal.pointsto.BigBang;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -69,7 +67,6 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionParser;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
-import com.oracle.svm.hosted.image.PreserveOptionsSupport;
 import com.oracle.svm.interpreter.InterpreterKnownCompiledEntryPoints;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
@@ -156,24 +153,6 @@ public class RistrettoUtils {
      * jdk.vm.ci.runtime package into the interpreter module.
      */
     public static final int INVOCATION_ENTRY_BCI = -1;
-
-    /**
-     * Forces the given type to be preserved in the native image and registered for runtime
-     * reflection.
-     * <p>
-     * Registers the class with the native-image
-     * {@link org.graalvm.nativeimage.impl.RuntimeReflectionSupport} so that its type metadata is
-     * retained at runtime. This prevents the image builder from pruning the type and makes it
-     * available to the Ristretto interpreter/JIT infrastructure at run time. This means classes
-     * loaded at runtime can use the preserved types.
-     *
-     * @see org.graalvm.nativeimage.impl.RuntimeReflectionSupport
-     * @see com.oracle.svm.hosted.image.PreserveOptionsSupport
-     */
-    public static void forcePreserveType(BigBang bb, Class<?> c) {
-        final RuntimeReflectionSupport reflection = ImageSingletons.lookup(RuntimeReflectionSupport.class);
-        PreserveOptionsSupport.registerType(bb, reflection, c);
-    }
 
     /**
      * Determines if the given method has bytecode available to use at runtime. This means we have,

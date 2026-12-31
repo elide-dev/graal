@@ -112,7 +112,7 @@ final class PreservedBytecodeDependencies {
         access.registerAsInHeap(UnresolvedJavaField.class, "Pool metadata hydrated by RistrettoFeature.afterCompilation");
         access.registerAsInHeap(UnresolvedJavaMethod.class, "Pool metadata hydrated by RistrettoFeature.afterCompilation");
         registerRuntimeMetadataFields(access);
-        RistrettoUtils.forcePreserveType(access.getBigBang(), GraalDirectives.class);
+        RistrettoFeature.forcePreserveType(access, GraalDirectives.class);
     }
 
     /**
