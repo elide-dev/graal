@@ -548,7 +548,7 @@ public final class Target_sun_misc_Unsafe {
             boundsCheck(o, offset, accessSize, meta.getLanguage());
         } catch (IllegalArrayAccessException e) {
             errorBranch.enter(node);
-            throw meta.throwArrayIndexOutOfBounds(e.getMessage());
+            throw meta.throwArrayIndexOutOfBounds(Meta.getMessageBoundary(e));
         }
     }
 
@@ -4447,7 +4447,7 @@ public final class Target_sun_misc_Unsafe {
                 }
             } catch (IllegalArrayAccessException e) {
                 errorBranch.enter(this);
-                throw getMeta().throwArrayIndexOutOfBounds(e.getMessage());
+                throw getMeta().throwArrayIndexOutOfBounds(Meta.getMessageBoundary(e));
             }
         }
 

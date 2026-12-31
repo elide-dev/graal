@@ -131,6 +131,7 @@ public final class JVMCIUtils {
         void set(T o, int i, Method method);
     }
 
+    @TruffleBoundary
     public static <T> T getAllMethods(ObjectKlass klass, IntFunction<T> alloc, MethodArraySetter<T> setter) {
         Method.MethodVersion[] declaredMethodVersions = klass.getDeclaredMethodVersions();
         Method.MethodVersion[] mirandaMethods = klass.getMirandaMethods();

@@ -26,6 +26,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
+import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.espresso.io.Checks;
 import com.oracle.truffle.espresso.io.FDAccess;
 import com.oracle.truffle.espresso.io.TruffleIO;
@@ -78,6 +79,7 @@ public final class Target_sun_nio_ch_IOUtil {
 
     @Substitution
     @Throws(IOException.class)
+    @TruffleBoundary
     static int write1(int fd, byte b, @Inject TruffleIO io) {
         return io.writeBytes(fd, ByteBuffer.wrap(new byte[]{b}));
     }
