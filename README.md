@@ -28,7 +28,7 @@ mise exec -- bazel test @graal//truffle:sl.test.Fibonacci
 ```
 
 You can also run `bazelisk` directly with the same arguments.
-Both commands select native [Banda 9.4.0 with TruffleStar Preview 9](https://github.com/elide-dev/banda/releases/tag/v9.4.0-trufflestar.9).
+Both commands select native [Banda 9.4.0 with TruffleStar Preview 11](https://github.com/elide-dev/banda/releases/tag/v9.4.0-trufflestar.11).
 The launcher downloads a pinned [rules_mx](https://github.com/elide-dev/rules_mx) workspace and generates Bazel targets from your working tree, including local edits.
 Set `BAZEL_OUTPUT_USER_ROOT` to choose a cache directory with room for the toolchains and generated files.
 Use `mx` for the full distribution and suite-specific gates.
