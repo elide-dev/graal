@@ -78,6 +78,48 @@ public class DuplicationSimulationCodeSizeTest extends GraalCompilerTest {
         Assert.assertEquals(2, g.getNodes(IfNode.TYPE).count());
     }
 
+    public static int sharedRegionSnippet(int selector, int x, int y) {
+        int value;
+        int bias;
+        switch (selector) {
+            case 0:
+                value = x;
+                bias = 0;
+                break;
+            case 1:
+                value = y;
+                bias = 1;
+                break;
+            case 2:
+                value = x + y;
+                bias = 0;
+                break;
+            default:
+                value = x - y;
+                bias = 1;
+                break;
+        }
+        // The incoming edges share a region, but have different facts about the two splits.
+        int sum = value + bias;
+        if (bias != 0) {
+            sum ^= y;
+        }
+        if (value < 0) {
+            sum -= x;
+        }
+        return sum + value;
+    }
+
+    @Test
+    public void testSharedRegionCosts() {
+        for (int selector = 0; selector < 4; selector++) {
+            for (int x : new int[]{Integer.MIN_VALUE, -1, 0, Integer.MAX_VALUE}) {
+                test("sharedRegionSnippet", selector, x, 1);
+                test("sharedRegionSnippet", selector, x, -1);
+            }
+        }
+    }
+
     private void duplicate(StructuredGraph graph) {
         DebugContext debug = graph.getDebug();
         try (DebugContext.Scope _ = debug.scope("SimualteDCE", graph)) {

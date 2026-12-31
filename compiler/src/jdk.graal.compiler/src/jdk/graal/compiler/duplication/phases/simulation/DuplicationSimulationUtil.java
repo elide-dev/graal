@@ -27,6 +27,7 @@ package jdk.graal.compiler.duplication.phases.simulation;
 import java.util.ArrayDeque;
 import java.util.EnumSet;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
@@ -271,13 +272,13 @@ public class DuplicationSimulationUtil {
         return outSideUsages;
     }
 
-    private static int usageCountForNode(MergeNode merge, Node duplicated, EconomicSet<Node> inRegionNodes) {
+    private static int usageCountForNode(MergeNode merge, Node duplicated, Predicate<Node> inRegionNodes) {
         int outsideUsages = 0;
         EnumSet<InputType> allowedUsageTypes = duplicated.getNodeClass().getAllowedUsageTypes();
         if (allowedUsageTypes.size() > 1) {
             for (Node usage : duplicated.usages()) {
                 // Existing phis at the original merge do not require a new phi.
-                if (!inRegionNodes.contains(usage) && !merge.isPhiAtMerge(usage)) {
+                if (!inRegionNodes.test(usage) && !merge.isPhiAtMerge(usage)) {
                     for (Position pos : usage.inputPositions()) {
                         if (pos.get(usage) == duplicated) {
                             InputType inputType = pos.getInputType();
@@ -309,7 +310,7 @@ public class DuplicationSimulationUtil {
             }
         } else {
             for (Node usage : duplicated.usages()) {
-                if (!inRegionNodes.contains(usage) && !merge.isPhiAtMerge(usage)) {
+                if (!inRegionNodes.test(usage) && !merge.isPhiAtMerge(usage)) {
                     /*
                      * we found one usage outside, we will create one phi for it
                      */
@@ -321,15 +322,19 @@ public class DuplicationSimulationUtil {
         return outsideUsages;
     }
 
-    @SuppressWarnings("try")
     public static int fastEstimateUsageCount(MergeNode merge, EconomicSet<Node> inRegionNodes) {
+        return fastEstimateUsageCount(merge, inRegionNodes, inRegionNodes::contains);
+    }
+
+    @SuppressWarnings("try")
+    static int fastEstimateUsageCount(MergeNode merge, Iterable<Node> inRegionNodes, Predicate<Node> contains) {
         int outsideUsages = 0;
         try (DebugCloseable c = DuplicationDebugUtil.phiUsagesCostTimer.start(merge.getDebug())) {
             for (Node duplicated : inRegionNodes) {
-                outsideUsages += usageCountForNode(merge, duplicated, inRegionNodes);
+                outsideUsages += usageCountForNode(merge, duplicated, contains);
             }
             for (Node duplicated : merge.phis()) {
-                outsideUsages += usageCountForNode(merge, duplicated, inRegionNodes);
+                outsideUsages += usageCountForNode(merge, duplicated, contains);
             }
         }
         return outsideUsages;

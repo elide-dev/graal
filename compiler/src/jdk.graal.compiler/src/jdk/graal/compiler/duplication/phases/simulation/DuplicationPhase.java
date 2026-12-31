@@ -413,7 +413,7 @@ public class DuplicationPhase extends BasePhase<CoreProviders> {
         final boolean ignoreBadDuplications = !dupALot && IgnoreBadDuplications.getValue(options);
         final boolean considerLockOpportunities = graph.getNodes(MonitorEnterNode.TYPE).count() > 0;
         final boolean considerEscapeAnalysisOpportunities = graph.isBeforeStage(StageFlag.FINAL_PARTIAL_ESCAPE) || graph.getGraphState().isDuringStage(StageFlag.FINAL_PARTIAL_ESCAPE);
-        final DuplicationCostFunction dupFunction = new NodeCostModelBasedDuplicationCostFunction(budget, ignoreBadDuplications, dupALot, MinimalRegions.getValue(options),
+        final var dupFunction = new NodeCostModelBasedDuplicationCostFunction(budget, ignoreBadDuplications, dupALot, MinimalRegions.getValue(options),
                         considerLockOpportunities, considerEscapeAnalysisOpportunities);
         final BudgetCostModel costModel = dupFunction.costModel();
         try (DebugCloseable sizeClosable = DuplicationGraphSizeMeterClosable.create(graph, dupFunction)) {
@@ -438,6 +438,8 @@ public class DuplicationPhase extends BasePhase<CoreProviders> {
                             duplicationContext = new DuplicationContext(graph, context, dupFunction, nodeCostMaxGraphSize);
                         } else {
                             duplicationContext.reset();
+                            // The previous round may have ended with rejected candidates before cleanup.
+                            dupFunction.clearRegionCache();
                         }
                         duplicationContext.simulate(context);
                         double newBenefit = 0;

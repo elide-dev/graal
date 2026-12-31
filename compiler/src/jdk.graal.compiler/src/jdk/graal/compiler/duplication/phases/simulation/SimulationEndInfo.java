@@ -24,6 +24,8 @@
  */
 package jdk.graal.compiler.duplication.phases.simulation;
 
+import java.util.function.Predicate;
+
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 
@@ -166,6 +168,10 @@ public final class SimulationEndInfo implements Comparable<SimulationEndInfo> {
     }
 
     public static boolean excludeNodeFromSize(Node n, EconomicSet<Node> regionNodes) {
+        return excludeNodeFromSize(n, regionNodes::contains);
+    }
+
+    static boolean excludeNodeFromSize(Node n, Predicate<Node> regionNodes) {
         /*
          * Exclude memory access nodes that will float after floating reads and thus do not need to
          * be duplicated. A node only has to be duplicated if its inputs are part of the region.
@@ -176,13 +182,13 @@ public final class SimulationEndInfo implements Comparable<SimulationEndInfo> {
                 if (lf.isStatic()) {
                     return true;
                 } else {
-                    if (!regionNodes.contains(lf.object())) {
+                    if (!regionNodes.test(lf.object())) {
                         return true;
                     }
                 }
             } else if (n instanceof LoadIndexedNode) {
                 LoadIndexedNode li = (LoadIndexedNode) n;
-                if (!regionNodes.contains(li.array()) && !regionNodes.contains(li.index())) {
+                if (!regionNodes.test(li.array()) && !regionNodes.test(li.index())) {
                     return true;
                 }
             }
