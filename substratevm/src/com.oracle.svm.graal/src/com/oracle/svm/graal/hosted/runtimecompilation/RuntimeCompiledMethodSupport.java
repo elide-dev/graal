@@ -39,6 +39,8 @@ import java.util.stream.Stream;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
@@ -81,7 +83,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecodeProvider;
 import jdk.graal.compiler.core.common.NumUtil;
@@ -162,7 +163,11 @@ public class RuntimeCompiledMethodSupport {
                     Set<AnalysisMethod> registeredRuntimeCompilations) {
     }
 
-    @Fold
+    // Share node IDs across all encoders for one image. The native generator's own
+    // runtime map is sealed in its read-only heap and cannot accept application nodes.
+    private final NodeClassMap runtimeNodeClasses = new NodeClassMap();
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public static RuntimeCompiledMethodSupport singleton() {
         return ImageSingletons.lookup(RuntimeCompiledMethodSupport.class);
     }
@@ -505,9 +510,7 @@ public class RuntimeCompiledMethodSupport {
         protected final ImageHeapScanner heapScanner;
 
         public RuntimeCompilationGraphEncoder(Architecture architecture, ImageHeapScanner heapScanner) {
-            // Snippets, analysis and final encoding have separate dictionaries. Analysis discovers
-            // classes in parallel and can include nodes absent from the optimized graphs.
-            super(architecture, null, new NodeClassMap(), SubstrateOptions.IncludeNodeSourcePositions.getValue());
+            super(architecture, null, RuntimeCompiledMethodSupport.singleton().runtimeNodeClasses, SubstrateOptions.IncludeNodeSourcePositions.getValue());
             this.heapScanner = heapScanner;
         }
 
