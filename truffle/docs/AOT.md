@@ -44,10 +44,23 @@ To opt in to experimental host compilation before the first guest call, annotate
 Use boxed values and leave yielding, tag instrumentation, and tail call handlers disabled.
 You can enable the uncached interpreter for ordinary execution.
 
-Link your program before requesting preparation.
-Select each fresh call target once, including each member of a recursive group, and use the existing Truffle AOT lifecycle before executing any of them.
-Preparing a caller does not recursively prepare its callees.
-If you link after creating the call targets, avoid automatic preparation on creation.
+Finish linking before you request compilation.
+If you link after creating the call targets, leave automatic compilation on creation disabled.
+This fork exposes the experimental `TruffleRuntime.compileAOT` method for this purpose.
+For example, if `entry` calls `sum`, pass both linked `RootCallTarget` instances before either executes.
+
+```java
+boolean installed = Truffle.getRuntime().compileAOT(entry, sum);
+```
+
+Include all members of recursive groups in the same request.
+The runtime visits each target once by identity in the order you supply.
+It prepares every target before submitting any compilation, then waits even when background compilation is enabled.
+The request does not execute guest code to discover callees.
+Keep exclusive ownership of the targets until the request returns.
+You can retry after fixing an unresolved link.
+A return value of `false` means the runtime could not install code for every target.
+Ordinary calls remain available.
 
 The generated root prepares a cached interpreter with a generic signature.
 Branches with no observations keep both outcomes reachable.

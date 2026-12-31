@@ -64,12 +64,60 @@ import jdk.graal.compiler.nodes.StructuredGraph;
 public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
 
     private static final AtomicInteger INTERPRETED = new AtomicInteger();
+    private static final AtomicInteger COMPILED_ENTRIES = new AtomicInteger();
+    private static final AtomicInteger COMPILED_CONDITIONS = new AtomicInteger();
 
     @Before
     public void enterTestContext() {
         setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.BackgroundCompilation", "false"));
         getContext().initialize(BytecodeDSLTestLanguage.ID);
         preventProfileCalls = true;
+    }
+
+    @Test
+    public void testPublicLinkedCompilation() {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.BackgroundCompilation", "true"));
+        getContext().initialize(BytecodeDSLTestLanguage.ID);
+        for (int first : new int[]{0, 5}) {
+            INTERPRETED.set(0);
+            COMPILED_ENTRIES.set(0);
+            COMPILED_CONDITIONS.set(0);
+            Link link = new Link();
+            RootCallTarget caller = entryRoot(link).getCallTarget();
+            RootCallTarget callee = sum(0).getCallTarget();
+            link.install(callee);
+            assertTrue(Truffle.getRuntime().compileAOT(caller, callee, callee));
+            assertTrue(Truffle.getRuntime().compileAOT(callee, caller));
+            Assert.assertEquals(0, INTERPRETED.get());
+            Assert.assertEquals(0, COMPILED_ENTRIES.get());
+            Assert.assertEquals(0, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(first == 0 ? 42 : 10, caller.call(first));
+            Assert.assertEquals(1, COMPILED_ENTRIES.get());
+            Assert.assertEquals(first == 0 ? 0 : 6, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(first == 0 ? 10 : 42, caller.call(5 - first));
+            Assert.assertEquals(2, COMPILED_ENTRIES.get());
+            Assert.assertEquals(6, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(0, INTERPRETED.get());
+            link.install(sum(1).getCallTarget());
+            Assert.assertEquals(11, caller.call(5));
+        }
+    }
+
+    @Test
+    public void testUnsupportedTargetAndRetry() {
+        Link link = new Link();
+        RootCallTarget callee = sum(0).getCallTarget();
+        RootCallTarget caller = entryRoot(link).getCallTarget();
+        Assert.assertThrows(IllegalStateException.class, () -> Truffle.getRuntime().compileAOT(callee, caller));
+        assertFalse(((OptimizedCallTarget) callee).isValid());
+        link.install(callee);
+        assertTrue(Truffle.getRuntime().compileAOT(callee, caller));
+        Assert.assertEquals(10, caller.call(5));
+
+        RootCallTarget unsupported = RootNode.createConstantNode(42).getCallTarget();
+        assertFalse(Truffle.getRuntime().compileAOT(unsupported));
+        Assert.assertEquals(42, unsupported.call());
+        Assert.assertThrows(IllegalStateException.class, () -> Truffle.getRuntime().compileAOT(unsupported));
     }
 
     @Test
@@ -188,8 +236,7 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
         OptimizedCallTarget right = entry(b);
         a.install(right);
         b.install(left);
-        assertTrue(left.prepareForAOT());
-        assertTrue(right.prepareForAOT());
+        assertTrue(Truffle.getRuntime().compileAOT(left, right, left));
         assertFalse(left.wasExecuted());
         assertFalse(right.wasExecuted());
         Assert.assertEquals(42, left.call(0));
@@ -257,7 +304,11 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
     }
 
     private static OptimizedCallTarget entry(Link link) {
-        return (OptimizedCallTarget) PreparedEntryGen.create(BytecodeDSLTestLanguage.REF.get(null), BytecodeConfig.DEFAULT, b -> {
+        return (OptimizedCallTarget) entryRoot(link).getCallTarget();
+    }
+
+    private static PreparedEntry entryRoot(Link link) {
+        return PreparedEntryGen.create(BytecodeDSLTestLanguage.REF.get(null), BytecodeConfig.DEFAULT, b -> {
             b.beginRoot();
             b.beginIfThen();
             b.beginZero();
@@ -275,7 +326,7 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             b.endInvoke();
             b.endReturn();
             b.endRoot();
-        }).getNode(0).getCallTarget();
+        }).getNode(0);
     }
 
     @GenerateAOT
@@ -304,6 +355,8 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             static boolean zero(int value) {
                 if (CompilerDirectives.inInterpreter()) {
                     INTERPRETED.incrementAndGet();
+                } else {
+                    COMPILED_ENTRIES.incrementAndGet();
                 }
                 if (value < 0) {
                     throw new IllegalArgumentException();
@@ -338,6 +391,8 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             static boolean less(int a, int b) {
                 if (CompilerDirectives.inInterpreter()) {
                     INTERPRETED.incrementAndGet();
+                } else {
+                    COMPILED_CONDITIONS.incrementAndGet();
                 }
                 return a < b;
             }
