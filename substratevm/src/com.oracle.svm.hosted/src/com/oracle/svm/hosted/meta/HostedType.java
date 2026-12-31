@@ -321,6 +321,7 @@ public abstract class HostedType extends HostedElement implements SharedType, Dy
         this.openTypeWorldTypeCheckSlots = openTypeWorldTypeCheckSlots;
     }
 
+    @Override
     public int getTypeIDDepth() {
         assert !SubstrateOptions.useClosedTypeWorldHubLayout();
         return typeIDDepth;

@@ -60,6 +60,9 @@ public interface SharedType extends ResolvedJavaType {
 
     int getTypeID();
 
+    /** Depth or interface sentinel for open-world subtype checks. */
+    int getTypeIDDepth();
+
     /**
      * Unique ID given to interfaces, which can be orthogonal to the typeID.
      * {@code DynamicHub.NO_INTERFACE_ID} for non-interface types. Must not be 0.

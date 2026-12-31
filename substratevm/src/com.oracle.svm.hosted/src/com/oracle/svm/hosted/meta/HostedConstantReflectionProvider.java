@@ -167,7 +167,7 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
         }
         var resolved = super.asJavaType(receiver);
         var type = resolved == null ? null : hUniverse.optionalLookup(resolved);
-        return type != null && (type.getJavaClass() == Cloneable.class || type.getJavaClass() == Serializable.class);
+        return type != null && (type.equals(hMetaAccess.lookupJavaType(Cloneable.class)) || type.equals(hMetaAccess.lookupJavaType(Serializable.class)));
     }
 
     private static boolean isTypeCheckField(String name) {

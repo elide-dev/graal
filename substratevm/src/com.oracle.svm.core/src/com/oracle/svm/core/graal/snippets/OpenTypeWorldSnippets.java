@@ -383,7 +383,6 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
             InstanceOfNode node = (InstanceOfNode) replacer.instanceOf;
             TypeReference typeReference = node.type();
             SharedType type = (SharedType) typeReference.getType();
-            DynamicHub hub = DynamicHubUtils.getHub(type);
 
             SnippetTemplate.Arguments args;
             if (typeReference.isExact()) {
@@ -392,16 +391,16 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
                 args.add("trueValue", replacer.trueValue);
                 args.add("falseValue", replacer.falseValue);
                 args.add("allowsNull", node.allowsNull());
-                args.add("exactType", hub);
+                args.add("exactType", ConstantNode.forConstant(tool.getConstantReflection().asJavaClass(type), tool.getMetaAccess(), node.graph()));
             } else {
-                args = makeArgumentsForInexactType(replacer, tool, node, hub);
+                args = makeArgumentsForInexactType(replacer, tool, node, type);
             }
             return args;
         }
 
         /// Builds a general type check. A sole runtime implementor does not imply an exact type when
         /// hierarchy assumptions are unavailable.
-        protected SnippetTemplate.Arguments makeArgumentsForInexactType(InstanceOfUsageReplacer replacer, LoweringTool tool, InstanceOfNode node, DynamicHub hub) {
+        protected SnippetTemplate.Arguments makeArgumentsForInexactType(InstanceOfUsageReplacer replacer, LoweringTool tool, InstanceOfNode node, SharedType type) {
             SnippetTemplate.Arguments args = new SnippetTemplate.Arguments(instanceOf, node.graph(), tool.getLoweringStage());
             TypeSnippets.Hints hints = createHints(node, tool);
             args.addVarargs("hints", DynamicHub.class, StampFactory.forKind(JavaKind.Object), hints.hubs());
@@ -410,11 +409,17 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
             args.add("trueValue", replacer.trueValue);
             args.add("falseValue", replacer.falseValue);
             args.add("allowsNull", node.allowsNull());
-            args.add("typeID", hub.getTypeID());
-            args.add("typeIDDepth", hub.getTypeIDDepth());
+            args.add("typeID", type.getTypeID());
+            args.add("typeIDDepth", type.getTypeIDDepth());
             args.add("useInterfaceHashing", SubstrateOptions.useInterfaceHashing());
-            int arrayDimensions = hub.getTypeIDDepth() == DynamicHub.INTERFACE_ARRAY_TYPE_ID_DEPTH ? hub.getArrayDimensions() : 0;
-            DynamicHub interfaceType = arrayDimensions == 0 ? hub : hub.getArrayElementalHub();
+            int arrayDimensions = 0;
+            SharedType interfaceType = type;
+            if (type.getTypeIDDepth() == DynamicHub.INTERFACE_ARRAY_TYPE_ID_DEPTH) {
+                while (interfaceType.isArray()) {
+                    interfaceType = (SharedType) interfaceType.getComponentType();
+                    arrayDimensions++;
+                }
+            }
             args.add("interfaceID", interfaceType.getInterfaceID());
             args.add("interfaceArrayDimensions", arrayDimensions);
             return args;

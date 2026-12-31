@@ -25,12 +25,15 @@
 package com.oracle.svm.shared.util;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
 /**
  * Forwards user errors raised in the guest context to the image builder.
  */
 public interface UserErrorSupport {
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     static UserErrorSupport singleton() {
         return ImageSingletons.lookup(UserErrorSupport.class);
     }

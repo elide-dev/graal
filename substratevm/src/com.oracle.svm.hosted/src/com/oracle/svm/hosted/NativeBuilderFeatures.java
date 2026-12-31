@@ -87,7 +87,6 @@ final class NativeBuilderFeatures {
                     JCmdFeature.class,
                     JfrFeature.class,
                     NmtFeature.class,
-                    OpenTypeWorldFeature.class,
                     RuntimeClassLoadingFeature.class,
                     CodeCompressionFeature.class,
                     ShenandoahFeature.class,
@@ -139,6 +138,9 @@ final class NativeBuilderFeatures {
     }
 
     static boolean supports(Class<?> candidate) {
+        if (candidate == OpenTypeWorldFeature.class) {
+            return !SubstrateOptions.useClosedTypeWorldHubLayout();
+        }
         return !EXCLUDED.contains(candidate) && !EXCLUDED_SERVICES.contains(candidate.getName());
     }
 
@@ -146,7 +148,8 @@ final class NativeBuilderFeatures {
         // Only Serial GC is supported. Retaining another collector's fold plugins would also
         // install its thread locals into the runner and violate the layout of the active heap.
         String name = factory.getName();
-        return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.");
+        // Interpreter folds depend on Crema singletons absent from the compiled CE builder.
+        return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.") && !name.startsWith("com.oracle.svm.interpreter.");
     }
 
     static void validate(Platform platform, NativeImageKind kind, boolean layered, OptionValues options) {
@@ -160,8 +163,9 @@ final class NativeBuilderFeatures {
                         "The native CE builder requires the LIR backend without code compression");
         UserError.guarantee(SubstrateOptions.ConcealedOptions.RelativeCodePointers.getValue(options) == SubstrateOptions.useRelativeCodePointers(),
                         "The application and native CE builder must use the same RelativeCodePointers setting");
-        UserError.guarantee(SubstrateOptions.ClosedTypeWorld.getValue(options) && SubstrateOptions.ClosedTypeWorldHubLayout.getValue(options),
-                        "The native CE builder requires a closed type world and closed hub layout");
+        UserError.guarantee(SubstrateOptions.ClosedTypeWorld.getValue(options) == SubstrateOptions.useClosedTypeWorld() &&
+                        SubstrateOptions.ClosedTypeWorldHubLayout.getValue(options) == SubstrateOptions.useClosedTypeWorldHubLayout(),
+                        "The application must use the native builder's type world and hub layout");
         UserError.guarantee(!RuntimeClassLoading.Options.RuntimeClassLoading.getValue(options) && !SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options),
                         "The native CE builder does not support runtime class loading or Ristretto in applications");
         UserError.guarantee(GuestImageCodeInfo.matchesEncoding(options) &&

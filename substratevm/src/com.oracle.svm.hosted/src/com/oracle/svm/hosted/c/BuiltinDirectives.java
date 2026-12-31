@@ -29,8 +29,12 @@ import java.util.List;
 import com.oracle.svm.core.c.function.GraalIsolateHeader;
 
 public class BuiltinDirectives implements DirectivesExtension {
+    // The preamble belongs to the builder module. Capture it once while that module is
+    // available, before the compiled generator switches to application class loaders.
+    private static final List<String> PREAMBLE = List.copyOf(GraalIsolateHeader.getGraalIsolatePreamble());
+
     @Override
     public List<String> getHeaderSnippet() {
-        return GraalIsolateHeader.getGraalIsolatePreamble();
+        return PREAMBLE;
     }
 }

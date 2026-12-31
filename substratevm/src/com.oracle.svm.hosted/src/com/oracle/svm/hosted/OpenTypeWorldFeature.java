@@ -31,7 +31,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
@@ -48,6 +48,7 @@ import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.debug.Assertions;
 
@@ -78,10 +79,15 @@ public class OpenTypeWorldFeature implements InternalFeature {
     public void beforeCompilation(BeforeCompilationAccess access) {
         OpenTypeWorldSupport.singleton().cleanupBeforeCompilation();
         var impl = (FeatureImpl.BeforeCompilationAccessImpl) access;
+        // Register the actual arrays installed on the guest hubs, including shared hash tables.
+        GuestAccess guest = GuestAccess.get();
+        var hubType = DynamicHubUtils.guestType();
+        var slots = guest.lookupMethod(hubType, "getOpenTypeWorldTypeCheckSlots");
+        var hashTable = guest.lookupMethod(hubType, "getOpenTypeWorldInterfaceHashTable");
         for (HostedType type : impl.getUniverse().getTypes()) {
-            DynamicHub hub = type.getHub();
-            impl.registerAsImmutable(hub.getOpenTypeWorldTypeCheckSlots());
-            impl.registerAsImmutable(hub.getOpenTypeWorldInterfaceHashTable());
+            var hub = type.getHubConstant();
+            impl.registerAsImmutable(guest.invoke(slots, hub));
+            impl.registerAsImmutable(guest.invoke(hashTable, hub));
         }
     }
 
