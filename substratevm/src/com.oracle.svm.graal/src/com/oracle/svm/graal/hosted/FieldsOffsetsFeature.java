@@ -151,10 +151,10 @@ public class FieldsOffsetsFeature implements Feature {
         }
 
         if (Node.class.isAssignableFrom(newlyReachableClass) && newlyReachableClass != Node.class) {
-            FieldsOffsetsFeature.<NodeClass<?>> registerClass(newlyReachableClass, GraalCompilerSupport.get().nodeClasses, NodeClass::get, false, access);
+            FieldsOffsetsFeature.<NodeClass<?>> registerClass(newlyReachableClass, GraalCompilerSupport.forImageBuild().nodeClasses, NodeClass::get, false, access);
 
         } else if (LIRInstruction.class.isAssignableFrom(newlyReachableClass) && newlyReachableClass != LIRInstruction.class) {
-            FieldsOffsetsFeature.<LIRInstructionClass<?>> registerClass(newlyReachableClass, GraalCompilerSupport.get().instructionClasses, LIRInstructionClass::get, true, access);
+            FieldsOffsetsFeature.<LIRInstructionClass<?>> registerClass(newlyReachableClass, GraalCompilerSupport.forImageBuild().instructionClasses, LIRInstructionClass::get, true, access);
 
         }
     }
@@ -229,7 +229,7 @@ public class FieldsOffsetsFeature implements Feature {
         // Each map updates the cached ID on its NodeClass, even with runtime compilation disabled.
         boolean nativeBuilder = NativeImageGenerator.BuilderFeature.enabled();
         Predicate<Object> immutable = object -> !nativeBuilder || !(object instanceof NodeClass<?>);
-        access.registerAsImmutable(GraalCompilerSupport.get().nodeClasses.getValues(), immutable);
-        access.registerAsImmutable(GraalCompilerSupport.get().instructionClasses.getValues(), immutable);
+        access.registerAsImmutable(GraalCompilerSupport.forImageBuild().nodeClasses.getValues(), immutable);
+        access.registerAsImmutable(GraalCompilerSupport.forImageBuild().instructionClasses.getValues(), immutable);
     }
 }

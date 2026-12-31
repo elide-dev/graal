@@ -150,6 +150,7 @@ public class GraalCompilerFeature implements InternalFeature {
 
         GraalCompilerSupport.allocatePhaseStatisticsCache();
 
-        GraalCompilerSupport.get().initializeMatchRuleRegistry(GraalConfiguration.runtimeInstance());
+        GraalCompilerSupport.forImageBuild().setMatchRuleRegistry(new HashMap<>());
+        GraalConfiguration.runtimeInstance().populateMatchRuleRegistry(GraalCompilerSupport.forImageBuild().getMatchRuleRegistry());
     }
 }
