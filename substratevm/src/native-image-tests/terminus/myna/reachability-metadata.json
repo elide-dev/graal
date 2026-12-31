@@ -1,0 +1,11 @@
+{
+  "foreign": {
+    "upcalls": [{ "returnType": "jlong", "parameterTypes": ["jlong"] }]
+  },
+  "reflection": [
+    {
+      "type": "java.lang.Long",
+      "methods": [{ "name": "reverseBytes", "parameterTypes": ["long"] }]
+    }
+  ]
+}
