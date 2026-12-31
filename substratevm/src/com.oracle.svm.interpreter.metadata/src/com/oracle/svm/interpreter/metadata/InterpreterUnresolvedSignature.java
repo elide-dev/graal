@@ -88,10 +88,31 @@ public final class InterpreterUnresolvedSignature implements jdk.vm.ci.meta.Sign
     @Platforms(Platform.HOSTED_ONLY.class)
     public static final class Builder {
         private final ConcurrentHashMap<List<JavaKind>, JavaKind[]> kinds = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, InterpreterUnresolvedSignature> guestSignatures = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<UnresolvedJavaType, UnresolvedJavaType> guestTypes = new ConcurrentHashMap<>();
+
+        private JavaKind[] shareKinds(JavaKind[] computed) {
+            return kinds.computeIfAbsent(Arrays.asList(computed), _ -> computed);
+        }
+
+        /* The isolated guest cannot consult BuildTimeInterpreterUniverse's JVMCI type cache. */
+        InterpreterUnresolvedSignature guestSignature(String descriptor) {
+            return guestSignatures.computeIfAbsent(descriptor, key -> {
+                InterpreterUnresolvedSignature parsed = fromDescriptor(key);
+                JavaType[] parameters = new JavaType[parsed.parameterTypes.length];
+                for (int i = 0; i < parameters.length; i++) {
+                    parameters[i] = shareType(parsed.parameterTypes[i]);
+                }
+                return new InterpreterUnresolvedSignature(parsed.symbol, shareType(parsed.returnType), parameters, shareKinds(parsed.parameterKinds));
+            });
+        }
+
+        private JavaType shareType(JavaType type) {
+            return type instanceof UnresolvedJavaType unresolved ? guestTypes.computeIfAbsent(unresolved, key -> key) : type;
+        }
 
         public InterpreterUnresolvedSignature create(jdk.vm.ci.meta.Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
-            JavaKind[] computed = computeParameterKinds(parameterTypes);
-            JavaKind[] shared = kinds.computeIfAbsent(Arrays.asList(computed), _ -> computed);
+            JavaKind[] shared = shareKinds(computeParameterKinds(parameterTypes));
             InterpreterUnresolvedSignature result = new InterpreterUnresolvedSignature(toSymbol(returnType, parameterTypes), returnType, parameterTypes, shared);
             result.originalSignature = originalSignature;
             return result;

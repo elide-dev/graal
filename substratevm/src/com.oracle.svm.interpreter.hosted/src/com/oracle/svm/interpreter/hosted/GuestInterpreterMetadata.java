@@ -39,6 +39,7 @@ import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
+import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
@@ -59,8 +60,9 @@ final class GuestInterpreterMetadata {
                     InterpreterResolvedObjectType.class, InterpreterResolvedObjectType[].class, String.class, String[].class);
     private final ResolvedJavaType methodType = guest.lookupType(InterpreterResolvedJavaMethod.class);
     private final ResolvedJavaType fieldType = guest.lookupType(InterpreterResolvedJavaField.class);
-    private final ResolvedJavaMethod createMethod = guest.lookupMethod(methodType, "createInGuest", InterpreterResolvedObjectType.class, String.class, String.class, int.class,
-                    int.class, int.class, MethodRef.class, byte[].class, int[].class, int[].class);
+    private final JavaConstant signatures = JVMCIReflectionUtil.newInstance(guest.lookupType(InterpreterUnresolvedSignature.Builder.class));
+    private final ResolvedJavaMethod createMethod = guest.lookupMethod(methodType, "createInGuest", InterpreterUnresolvedSignature.Builder.class, InterpreterResolvedObjectType.class,
+                    String.class, String.class, int.class, int.class, int.class, MethodRef.class, byte[].class, int[].class, int[].class);
     private final ResolvedJavaMethod createField = guest.lookupMethod(fieldType, "createInGuest", InterpreterResolvedObjectType.class, String.class, String.class, int.class, boolean.class);
     private final ResolvedJavaMethod setMethods = guest.lookupMethod(objectType, "setDeclaredMethods", InterpreterResolvedJavaMethod[].class);
     private final ResolvedJavaMethod setFields = guest.lookupMethod(objectType, "setDeclaredFields", InterpreterResolvedJavaField[].class);
@@ -130,7 +132,7 @@ final class GuestInterpreterMetadata {
                 bcis = ints(table.getBcis());
             }
         }
-        return guest.invokeStatic(createMethod, getOrCreateType(method.getDeclaringClass()), guest.asGuestString(method.getName()), guest.asGuestString(descriptor),
+        return guest.invokeStatic(createMethod, signatures, getOrCreateType(method.getDeclaringClass()), guest.asGuestString(method.getName()), guest.asGuestString(descriptor),
                         JavaConstant.forInt(method.getMaxLocals()), JavaConstant.forInt(method.getMaxStackSize()), JavaConstant.forInt(flags), entry, code, lines, bcis);
     }
 
