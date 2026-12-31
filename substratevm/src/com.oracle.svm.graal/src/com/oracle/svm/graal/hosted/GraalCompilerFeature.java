@@ -25,6 +25,7 @@
 package com.oracle.svm.graal.hosted;
 
 import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -38,6 +39,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.graal.GraalCompilerSupport;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -79,9 +81,23 @@ public class GraalCompilerFeature implements InternalFeature {
 
         ImageSingletons.add(GraalCompilerSupport.class, new GraalCompilerSupport());
         ((FeatureImpl.DuringSetupAccessImpl) c).registerClassReachabilityListener(GraalCompilerSupport::registerPhaseStatistics);
+        if (ImageLayerBuildingSupport.buildingInitialLayer()) {
+            // The application JIT can read fields of compiler metadata serialized in the base.
+            ((FeatureImpl.DuringSetupAccessImpl) c).registerClassReachabilityListener((a, clazz) -> {
+                if (clazz.getName().startsWith("jdk.graal.compiler.")) {
+                    var access = (FeatureImpl.DuringAnalysisAccessImpl) a;
+                    for (var field : access.getMetaAccess().lookupJavaType(clazz).getInstanceFields(false)) {
+                        access.registerAsRead((com.oracle.graal.pointsto.meta.AnalysisField) field, "shared compiler metadata");
+                    }
+                    access.requireAnalysisIteration();
+                }
+            });
+        }
     }
 
     static class GlobalAtomicLongTransformer implements FieldValueTransformer {
+        private final AtomicInteger nextId = new AtomicInteger();
+
         void register(BeforeAnalysisAccess access) {
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(GlobalAtomicLong.class, "addressSupplier"), this);
         }
@@ -89,7 +105,13 @@ public class GraalCompilerFeature implements InternalFeature {
         @Override
         public Object transform(Object receiver, Object originalValue) {
             long initialValue = ((GlobalAtomicLong) receiver).getInitialValue();
-            return new GlobalLongSupplier(initialValue);
+            // Unnamed globals at the same allocation site share a key in layered images.
+            String symbol = null;
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                String layer = ImageLayerBuildingSupport.buildingInitialLayer() ? "base" : "app";
+                symbol = "__svm_" + layer + "_compiler_counter_" + nextId.getAndIncrement();
+            }
+            return new GlobalLongSupplier(initialValue, symbol);
         }
     }
 
@@ -102,7 +124,6 @@ public class GraalCompilerFeature implements InternalFeature {
         DebugContext debug = DebugContext.forCurrentThread();
 
         new GlobalAtomicLongTransformer().register(c);
-
         // box lowering accesses the caches for those classes and thus needs reflective access
         for (JavaKind kind : new JavaKind[]{JavaKind.Boolean, JavaKind.Byte, JavaKind.Char,
                         JavaKind.Double, JavaKind.Float, JavaKind.Int, JavaKind.Long, JavaKind.Short}) {

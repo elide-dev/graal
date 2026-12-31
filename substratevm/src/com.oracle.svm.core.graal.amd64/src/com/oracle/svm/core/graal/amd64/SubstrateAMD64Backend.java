@@ -2311,7 +2311,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         }
 
         private static AMD64LIRInstruction createLoadMethodRefConstant(AllocatableValue dst, SharedMethod compilationRoot, SubstrateMethodRefConstant targetMethodConstant) {
-            if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            if (SubstrateUtil.HOSTED && ImageLayerBuildingSupport.buildingExtensionLayer()) {
                 var target = MethodRefSupport.getMethod(targetMethodConstant.getMethodRef());
                 if (target instanceof SharedMethod targetMethod && targetMethod.forceIndirectCall()) {
                     DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();

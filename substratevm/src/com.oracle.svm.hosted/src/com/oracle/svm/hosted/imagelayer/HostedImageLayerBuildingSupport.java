@@ -28,6 +28,7 @@ import static com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallati
 
 import java.io.IOException;
 import java.lang.invoke.MethodType;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -49,6 +50,7 @@ import org.graalvm.nativeimage.Platform.WINDOWS_AMD64;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.api.PointstoOptions;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
@@ -153,6 +155,13 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
 
     public static HostedImageLayerBuildingSupport singleton() {
         return (HostedImageLayerBuildingSupport) ImageSingletons.lookup(ImageLayerBuildingSupportProvider.class);
+    }
+
+    @Override
+    protected boolean isInitialLayerSingletonInstance(Class<?> key, Class<?> expected) {
+        var constant = (ImageHeapConstant) getSingletonLoader().loadInitialLayerOnlyImageSingleton(key);
+        var type = constant.getType();
+        return type.getUniverse().getBigbang().getMetaAccess().lookupJavaType(expected).isAssignableFrom(type);
     }
 
     public SVMImageLayerSingletonLoader getSingletonLoader() {
@@ -442,7 +451,13 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
         boolean buildingSharedLayer = isLayerCreateOptionEnabled(values.get());
         boolean buildingExtensionLayer = isLayerUseOptionEnabled(values.get());
 
+        if (LayeredImageOptions.LayerStaticLink.getValue(values.get())) {
+            UserError.guarantee(buildingExtensionLayer && !buildingSharedLayer, "-H:+LayerStaticLink requires a final image built with -H:LayerUse.");
+            UserError.guarantee(imageClassLoader.platform instanceof Platform.LINUX, "Static layer linking is supported on Linux.");
+        }
         if (buildingSharedLayer) {
+            UserError.guarantee(!SubstrateOptions.StaticLibrary.getValue(values.get()) || imageClassLoader.platform instanceof Platform.LINUX,
+                            "Building a layer with --static-lib is supported on Linux.");
             Platform platform = imageClassLoader.platform;
             if (!supportedPlatform(platform)) {
                 ValueWithOrigin<String> valueWithOrigin = getLayerCreateValueWithOrigin(values.get());
@@ -546,7 +561,13 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
             if (!HostedDynamicLayerInfo.singleton().isImageLayerLib(libName)) {
                 HostedDynamicLayerInfo.singleton().registerLibName(libName);
             }
-            nativeLibs.addDynamicLibrary(libName);
+            if (LayeredImageOptions.LayerStaticLink.getValue()) {
+                Path archive = archiveSupport.getSharedLibraryPath().resolve(name + ".a");
+                UserError.guarantee(Files.isRegularFile(archive), "Layer '%s' has no static archive. Rebuild it with --static-lib.", name);
+                nativeLibs.addStaticLibrary(libName);
+            } else {
+                nativeLibs.addDynamicLibrary(libName);
+            }
         }
     }
 

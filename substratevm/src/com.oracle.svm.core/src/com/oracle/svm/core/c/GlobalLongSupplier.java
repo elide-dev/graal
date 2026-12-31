@@ -40,7 +40,11 @@ public class GlobalLongSupplier implements Supplier<Long> {
     private final CGlobalData<PointerBase> data;
 
     public GlobalLongSupplier(long initialValue) {
-        this.data = CGlobalDataFactory.createWord(Word.unsigned(initialValue), null, true);
+        this(initialValue, null);
+    }
+
+    public GlobalLongSupplier(long initialValue, String symbolName) {
+        this.data = CGlobalDataFactory.createWord(Word.unsigned(initialValue), symbolName, true);
     }
 
     @Override

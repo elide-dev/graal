@@ -29,14 +29,14 @@ import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.truffle.api.nodes.NodeClass;
 
-@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
 class NodeClassSupport {
-    final EconomicMap<Class<?>, NodeClass> nodeClasses = ImageHeapMap.create("nodeClasses");
+    final EconomicMap<Class<?>, NodeClass> nodeClasses = ImageHeapMap.createNonLayeredMap();
 
     static NodeClassSupport singleton() {
         return ImageSingletons.lookup(NodeClassSupport.class);

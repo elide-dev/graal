@@ -32,6 +32,11 @@ import java.lang.reflect.Field;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
@@ -41,8 +46,8 @@ import com.oracle.svm.core.deopt.SubstrateSpeculationLog.SubstrateSpeculation;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 import jdk.vm.ci.meta.DeoptimizationAction;
@@ -58,8 +63,17 @@ import jdk.vm.ci.meta.SpeculationLog;
 import jdk.vm.ci.meta.SpeculationLog.Speculation;
 import jdk.vm.ci.meta.SpeculationLog.SpeculationReason;
 
-@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
 public class SubstrateMetaAccess implements MetaAccessProvider {
+
+    /* Base hubs are immutable. Their type IDs, unlike hosted identity hashes, survive layering. */
+    @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true)
+    private SubstrateType[] baseTypes;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setBaseTypes(SubstrateType[] types) {
+        baseTypes = types;
+    }
 
     public static SubstrateMetaAccess singleton() {
         return ImageSingletons.lookup(SubstrateMetaAccess.class);
@@ -81,13 +95,20 @@ public class SubstrateMetaAccess implements MetaAccessProvider {
 
     public SubstrateType lookupJavaTypeFromHub(DynamicHub hub) {
         SubstrateType type = (SubstrateType) DynamicHubUtils.getMetaType(hub);
+        if (type == null && baseTypes != null) {
+            int id = hub.getTypeID();
+            if (id >= 0 && id < baseTypes.length) {
+                type = baseTypes[id];
+                assert type == null || type.getHub() == hub;
+            }
+        }
         if (type == null) {
             /*
              * If the SubstrateType is not in the image heap, we always create a new type without
              * caching. We do not want to use the DynamicHub as a cache, because that means that the
              * DynamicHub would no longer be a read-only object.
              */
-            type = new SubstrateType(JavaKind.Object, hub);
+            type = new SubstrateType(JavaKind.fromJavaClass(DynamicHub.toClass(hub)), hub);
         }
         return type;
     }

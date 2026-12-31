@@ -106,9 +106,34 @@ public class LoadLayerArchiveSupport extends LayerArchiveSupport {
         verifyBuildPathDigestsCompatibility(previousPathDigestEntries, classLoaderSupport.getPathEntryDigests(), strict);
     }
 
+    /*
+     * Multiple native-image.properties files may request the same alignment. Keep the
+     * last such declaration, without crossing a conflicting value or an optimization
+     * level change (size optimization can itself update CodeAlignment).
+     */
+    private static List<String> coalesceCodeAlignment(List<String> arguments) {
+        List<String> result = new ArrayList<>(arguments.size());
+        String alignment = null;
+        for (String raw : arguments.reversed()) {
+            String argument = splitArgumentOrigin(raw).argument();
+            if (argument.startsWith("-H:Optimize=")) {
+                alignment = null;
+            } else if (argument.startsWith("-H:CodeAlignment=")) {
+                if (argument.equals(alignment)) {
+                    continue;
+                }
+                alignment = argument;
+            }
+            result.add(raw);
+        }
+        return result.reversed();
+    }
+
     private static boolean verifyBuilderArgumentsCompatibility(List<String> previousArgs, List<String> currentArgs, Function<String, String> filterFunction,
                     Map<String, OptionLayerVerificationRequests> allRequests, boolean strict, boolean verbose, boolean positional) {
 
+        previousArgs = coalesceCodeAlignment(previousArgs);
+        currentArgs = coalesceCodeAlignment(currentArgs);
         List<String> left;
         List<String> right;
         if (positional) {

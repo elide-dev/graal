@@ -52,6 +52,7 @@ import com.oracle.svm.core.imagelayer.LayeredFoldSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
@@ -267,7 +268,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
 
                 @Override
                 protected ValueNode executeFold(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode[] arguments, Supplier<JavaConstant> operation) {
-                    if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                    if (SubstrateUtil.HOSTED && ImageLayerBuildingSupport.buildingImageLayer()) {
                         return LayeredFoldSupport.singleton().resolve(b, targetMethod, arguments, operation);
                     }
                     return super.executeFold(b, targetMethod, arguments, operation);

@@ -44,6 +44,7 @@ import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.code.SimpleCodeInfoQueryResult;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.core.heap.AbstractPinnedObjectSupport.PinnedObjectImpl;
 import com.oracle.svm.core.log.StringBuilderLog;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.monitor.MonitorSupport;
@@ -66,7 +67,8 @@ public final class DeoptimizedBaselineCompiledFrame extends DeoptimizedFrame {
     private final VirtualFrame topFrame;
     private final Deoptimizer.TargetContent targetContent;
     private final RelockObjectData[] relockedObjects;
-    private final PinnedObject pin;
+    // Keep the uninterruptible close target explicit during open-world analysis.
+    private final PinnedObjectImpl pin;
     private final CodePointer sourcePC;
     private final char[] completedMessage;
     /**
@@ -86,7 +88,7 @@ public final class DeoptimizedBaselineCompiledFrame extends DeoptimizedFrame {
         this.sourceInstalledCode = sourceInstalledCode == null ? null : new WeakReference<>(sourceInstalledCode);
         this.sourcePC = sourcePC;
         // We assume that the frame will be pinned if and only if we are deoptimizing eagerly
-        this.pin = isEagerDeopt ? PinnedObject.create(this) : null;
+        this.pin = isEagerDeopt ? (PinnedObjectImpl) PinnedObject.create(this) : null;
         StringBuilderLog sbl = new StringBuilderLog();
         sbl.string("deoptStub: completed ").string(isEagerDeopt ? "eagerly" : "lazily").string(" for DeoptimizedFrame at ").hex(Word.objectToUntrackedPointer(this)).newline();
         this.completedMessage = sbl.getResult().toCharArray();

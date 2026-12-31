@@ -46,7 +46,6 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.GuestAccess;
-import com.oracle.svm.util.JVMCIFieldValueTransformer;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.internal.loader.ClassLoaders;
@@ -103,6 +102,10 @@ public class ClassLoaderFeature implements InternalFeature {
                 return registry.getConstant(ResourceLoaderKeys.PLATFORM);
             } else if (loader == bootClassLoader) {
                 return registry.getConstant(ResourceLoaderKeys.BOOT);
+            } else if (HostedClassLoaderPackageManagement.singleton().isApplicationLoader(loader)) {
+                // These instances remain local even during the final scan, after serialization
+                // metadata has been sealed.
+                return null;
             } else if (HostedClassLoaderPackageManagement.isGeneratedSerializationClassLoader(loader)) {
                 return registry.getConstant(HostedClassLoaderPackageManagement.getClassLoaderSerializationLookupKey(loader));
             } else {
@@ -155,14 +158,11 @@ public class ClassLoaderFeature implements InternalFeature {
         access.registerFieldValueTransformer(ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.ClassLoader$ParallelLoaders"), "loaderTypes"), parallelLoaders);
         access.registerSubtypeReachabilityHandler((_, type) -> parallelLoaders.reachableTypes.add(type), ClassLoader.class);
         var packagesField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(ClassLoader.class), "packages");
-        if (!ImageLayerBuildingSupport.buildingImageLayer()) {
-            config.registerFieldValueTransformer(packagesField, new TraditionalPackageMapTransformer());
+        if (ImageLayerBuildingSupport.buildingInitialLayer()) {
+            config.registerFieldValueTransformer(packagesField, new InitialLayerPackageMapTransformer());
         } else {
-            if (ImageLayerBuildingSupport.buildingInitialLayer()) {
-                config.registerFieldValueTransformer(packagesField, new InitialLayerPackageMapTransformer());
-            } else {
-                config.registerFieldValueTransformer(packagesField, new ExtensionLayerPackageMapTransformer());
-            }
+            // In extensions only explicitly registered application loaders have local package maps.
+            config.registerFieldValueTransformer(packagesField, new TraditionalPackageMapTransformer());
         }
 
         if (ImageLayerBuildingSupport.buildingInitialLayer()) {
@@ -282,14 +282,6 @@ public class ClassLoaderFeature implements InternalFeature {
             }
 
             return doTransform(receiver, originalValue);
-        }
-    }
-
-    static class ExtensionLayerPackageMapTransformer implements JVMCIFieldValueTransformer {
-
-        @Override
-        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
-            throw VMError.shouldNotReachHere("No classloaders should be installed in extension layers: %s", receiver);
         }
     }
 }

@@ -52,6 +52,9 @@ public class LayeredImageOptions {
     @BundleMember(role = BundleMember.Role.Input) //
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Paths> LayerUse = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Paths.build());
 
+    @Option(help = "Link the archives of previous layers into the final image. Build each layer with --static-lib.")//
+    public static final HostedOptionKey<Boolean> LayerStaticLink = new HostedOptionKey<>(false);
+
     @Option(help = "Mark singleton as application layer only")//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ApplicationLayerOnlySingletons = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
 

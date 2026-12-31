@@ -355,7 +355,8 @@ public class SVMHost extends HostVM {
     /**
      * Returns true if the type is part of a module in
      * {@link ImageClassLoader#getCoreGuestModules()} and is not annotated with
-     * {@link FactoryMethodMarker}. During the Terminus migration, non-isolated builds also treat
+     * {@link FactoryMethodMarker}, excluding open runtime compiler types in layered images.
+     * During the Terminus migration, non-isolated builds also treat
      * host-side SVM modules that still own runtime code as core modules.
      */
     @Override
@@ -364,7 +365,83 @@ public class SVMHost extends HostVM {
         if (!loader.getCoreGuestModules().contains(GuestAccess.get().getModule(originalType))) {
             return false;
         }
+        if (isOpenRuntimeCompilerType(originalType)) {
+            return false;
+        }
         return !GuestAnnotationAccess.isAnnotationPresent(originalType, FactoryMethodMarker.class);
+    }
+
+    /**
+     * The base image knows the compiler ABI but the application supplies the runtime compiler,
+     * metadata implementations, and call targets. These types need open analysis and virtual
+     * dispatch in both builds. VM operations and heap layout types remain closed and are rooted
+     * in InitialLayerFeature. Avoid loading optional compiler classes while classifying the base.
+     */
+    public boolean isOpenRuntimeCompilerType(ResolvedJavaType type) {
+        if (!buildingImageLayer || !RuntimeCompilation.isEnabled()) {
+            return false;
+        }
+        String name = type.getElementalType().toJavaName();
+        if (!name.startsWith("com.oracle.svm.")) {
+            return false;
+        }
+        String local = name.substring("com.oracle.svm.".length());
+        if (local.startsWith("graal.") || local.startsWith("core.graal.") || local.startsWith("core.nodes.") || local.startsWith("core.genscavenge.graal.")) {
+            return true;
+        }
+        if (local.startsWith("core.heap.ReferenceMapEncoder$$Lambda")) {
+            return true;
+        }
+        // Only the named interface or implementation, excluding its nested VM operations.
+        switch (local) {
+            case "core.StaticFieldsSupport$StaticFieldResolvedBaseNode",
+                            "core.auximage.AuxiliaryImageCodeObserver",
+                            "core.c.struct.CInterfaceLocationIdentity",
+                            "core.code.AbstractRuntimeCodeInstaller",
+                            "core.code.ImageCodeInfoProvider",
+                            "core.code.InstalledCodeObserver",
+                            "core.code.InstalledCodeObserverSupport",
+                            "core.code.InstantReferenceAdjuster",
+                            "core.code.ReferenceAdjuster",
+                            "core.deopt.DeoptimizationSlotPacking",
+                            "core.heap.SubstrateReferenceMapBuilder",
+                            "core.jdk.JVMCISubstitutions",
+                            "core.pltgot.GOTAccess",
+                            "core.pltgot.GOTCall",
+                            // Truffle supplies the physical visitor and its inspected frames in the application.
+                            "core.stack.ParameterizedStackFrameVisitor",
+                            "core.stack.StackFrameVisitor",
+                            "core.stack.PhysicalStackFrameVisitor",
+                            "core.stack.SubstrateInspectedFrame",
+                            "core.stack.SubstrateInspectedFrame$LiveFrameLookupVisitor",
+                            "core.stack.SubstrateStackIntrospection",
+                            "core.threadlocal.VMThreadLocalOffsetProvider",
+                            "guest.staging.core.hub.DynamicHubProvider",
+                            "guest.staging.jdk.RuntimeSupport$Hook" -> {
+                return true;
+            }
+        }
+        // Snippet templates and encoders include their nested classes and generated lambdas.
+        int nested = local.indexOf('$');
+        return switch (nested < 0 ? local : local.substring(0, nested)) {
+            case "core.classinitialization.EnsureClassInitializedNode",
+                            "core.classinitialization.EnsureClassInitializedSnippets",
+                            "core.code.CodeInfoEncoder",
+                            "core.code.DeoptimizationSourcePositionEncoder",
+                            "core.code.FrameInfoEncoder",
+                            "core.deopt.SubstrateInstalledCode",
+                            "core.deopt.SubstrateSpeculationLog",
+                            "core.identityhashcode.SubstrateIdentityHashCodeNode",
+                            "core.identityhashcode.SubstrateIdentityHashCodeSnippets",
+                            "core.meta.SubstrateMethodRefStamp",
+                            "core.monitor.MonitorSnippets",
+                            "core.snippets.SubstrateIsArraySnippets",
+                            "enterprise.core.SubstrateBulkAllocationSnippets",
+                            "enterprise.core.SubstrateEnterpriseLoweringProvider",
+                            "enterprise.core.amd64.EnterpriseSubstrateAMD64Backend",
+                            "enterprise.core.monitor.EnterpriseMonitorSnippets" -> true;
+            default -> false;
+        };
     }
 
     @Override

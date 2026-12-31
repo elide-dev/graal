@@ -166,9 +166,9 @@ public final class DeoptimizationFeature implements InternalFeature {
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
         CompilationAccessImpl config = (CompilationAccessImpl) a;
-        config.registerAsImmutable(ImageSingletons.lookup(DeoptimizationSupport.class));
-        HostedMetaAccess metaAccess = config.getMetaAccess();
         if (ImageLayerBuildingSupport.firstImageBuild()) {
+            config.registerAsImmutable(ImageSingletons.lookup(DeoptimizationSupport.class));
+            HostedMetaAccess metaAccess = config.getMetaAccess();
             DeoptimizationSupport.setEagerDeoptStubPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(eagerDeoptStubMethod)));
             if (Deoptimizer.Options.LazyDeoptimization.getValue()) {
                 DeoptimizationSupport.setLazyDeoptStubPrimitiveReturnPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(lazyDeoptStubPrimitiveReturnMethod)));

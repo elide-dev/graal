@@ -42,13 +42,14 @@ import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.PendingExceptionStateSupport;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.thread.ThreadListenerSupport;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.thread.VMThreadFeature;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
@@ -72,7 +73,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * and immutability registration.
  */
 @Platforms(Platform.HOSTED_ONLY.class)
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public final class BytecodeHandlerFeature implements InternalFeature {
 
     public static class Options {
@@ -124,6 +125,10 @@ public final class BytecodeHandlerFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            UserError.guarantee(!isTailCallThreadingEnabled(), "Layered Truffle requires -H:-BytecodeInterpreterTailCallThreading.");
+            return;
+        }
         if (!ImageSingletons.contains(PendingExceptionStateSupport.class)) {
             ImageSingletons.add(PendingExceptionStateSupport.class, new PendingExceptionStateSupport());
         }
@@ -138,6 +143,10 @@ public final class BytecodeHandlerFeature implements InternalFeature {
 
     @Override
     public void registerGraphBuilderPlugins(Providers providers, GraphBuilderConfiguration.Plugins plugins, ParsingReason reason) {
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            // Use direct Java calls. Even unthreaded outlined stubs require pending exception slots.
+            return;
+        }
         plugins.appendNodePlugin(new BytecodeHandlerInvokePlugin(registeredBytecodeHandlers, stubHelper, isTailCallThreadingEnabled(),
                         slotCount -> maxPendingStateSlots.updateAndGet(current -> Math.max(current, slotCount))));
     }
@@ -164,6 +173,9 @@ public final class BytecodeHandlerFeature implements InternalFeature {
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return;
+        }
         PendingExceptionStateSupport.singleton().setMaxSlots(maxPendingStateSlots.get());
         PendingExceptionStateSupport.singleton().setUseSlotSentinel(Options.BytecodeHandlerSlotSentinel.getValue());
         PendingExceptionStateSupport.singleton().initializeThreadLocalOffset();

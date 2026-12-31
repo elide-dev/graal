@@ -57,6 +57,7 @@ import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalRuntime;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.meta.SubstrateField;
+import com.oracle.svm.graal.meta.SubstrateMetaAccess;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.graal.meta.SubstrateSignature;
 import com.oracle.svm.graal.meta.SubstrateType;
@@ -66,6 +67,7 @@ import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.ameta.AnalysisConstantFieldProvider;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedConstantFieldProvider;
+import com.oracle.svm.hosted.imagelayer.HostedDynamicLayerInfo;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
@@ -75,6 +77,7 @@ import com.oracle.svm.hosted.pltgot.HostedPLTGOTConfiguration;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
@@ -386,8 +389,10 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             sType = types.putIfAbsent(aType, newType);
             if (sType == null) {
                 sType = newType;
-                DynamicHubUtils.setMetaType(hub, sType);
-                RuntimeCompilationSupport.rescan(aUniverse, DynamicHubUtils.getMetaType(hub));
+                if (!aType.isInSharedLayer()) {
+                    DynamicHubUtils.setMetaType(hub, sType);
+                }
+                RuntimeCompilationSupport.rescan(aUniverse, sType);
 
                 sType.setRawAllInstanceFields(createAllInstanceFields(aType));
                 RuntimeCompilationSupport.rescan(aUniverse, sType.getRawAllInstanceFields());
@@ -514,6 +519,8 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             }
         }
 
+        int maxBaseID = types.keySet().stream().filter(t -> t.isInSharedLayer() && hUniverse.contains(t)).mapToInt(t -> hUniverse.lookup(t).getTypeID()).max().orElse(-1);
+        SubstrateType[] baseTypes = maxBaseID < 0 ? null : new SubstrateType[maxBaseID + 1];
         for (Map.Entry<AnalysisType, SubstrateType> entry : types.entrySet()) {
             AnalysisType aType = entry.getKey();
             SubstrateType sType = entry.getValue();
@@ -523,6 +530,9 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             }
             HostedType hType = hUniverse.lookup(aType);
 
+            if (aType.isInSharedLayer()) {
+                baseTypes[hType.getTypeID()] = sType;
+            }
             sType.clearNameCache();
 
             if (hType.getSingleImplementor() != null) {
@@ -541,6 +551,10 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             }
         }
 
+        if (baseTypes != null) {
+            ((SubstrateMetaAccess) sProviders.getMetaAccessProvider()).setBaseTypes(baseTypes);
+        }
+
         for (Map.Entry<AnalysisField, SubstrateField> entry : fields.entrySet()) {
             AnalysisField aField = entry.getKey();
             SubstrateField sField = entry.getValue();
@@ -550,7 +564,8 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
                             ? providers.getConstantReflection().readFieldValue(hField, null)
                             : null;
             constantValue = SubstrateGraalUtils.hostedToRuntime(constantValue, providers.getConstantReflection());
-            sField.setSubstrateDataAfterCompilation(hField.getLocation(), hField.isAccessed(), hField.isWritten(), constantValue);
+            int layerNum = hField.hasInstalledLayerNum() ? hField.getInstalledLayerNum() : MultiLayeredImageSingleton.UNUSED_LAYER_NUMBER;
+            sField.setSubstrateDataAfterCompilation(hField.getLocation(), layerNum, hField.isAccessed(), hField.isWritten(), constantValue);
         }
 
         methods.forEach((aMethod, sMethod) -> {
@@ -576,7 +591,8 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
              * can only run after the heap and code cache layout was done.
              */
             int imageCodeOffset = hMethod.isCodeAddressOffsetValid() ? hMethod.getCodeAddressOffset() : 0;
-            sMethod.setSubstrateDataAfterHeapLayout(imageCodeOffset, hMethod.getImageCodeDeoptOffset(), imageGOTEntry(hMethod));
+            int priorLayer = hMethod.isCompiledInPriorLayer() ? HostedDynamicLayerInfo.singleton().getPriorMethodLayer(hMethod) : -1;
+            sMethod.setSubstrateDataAfterHeapLayout(imageCodeOffset, hMethod.getImageCodeDeoptOffset(), imageGOTEntry(hMethod), priorLayer);
         }
     }
 

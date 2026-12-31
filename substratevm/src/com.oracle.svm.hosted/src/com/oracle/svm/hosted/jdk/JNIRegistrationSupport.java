@@ -221,7 +221,7 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
         return jniRegistrationSupportSingleton.currentLayerRegisteredLibraries.contains(libname);
     }
 
-    boolean isPreviousLayerRegisteredLibrary(String libname) {
+    public boolean isPreviousLayerRegisteredLibrary(String libname) {
         return jniRegistrationSupportSingleton.prevLayerRegisteredLibraries.contains(libname);
     }
 
@@ -233,7 +233,8 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
 
     @Override
     public void beforeImageWrite(BeforeImageWriteAccess access) {
-        if (SubstrateOptions.StaticLibrary.getValue()) {
+        // The layer still produces its shared library and its shims when an archive is requested.
+        if (SubstrateOptions.StaticLibrary.getValue() && !ImageLayerBuildingSupport.buildingSharedLayer()) {
             UserError.guarantee(getLinkagePlan().getRequiredShimNames().isEmpty(),
                             "Cannot generate JNI shim libraries for a static archive: %s. Use static JNI linkage or --shared.", getLinkagePlan().getRequiredShimNames());
             if (!SubstrateOptions.SharedLibrary.getValue()) {
@@ -287,7 +288,7 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
 
     @Override
     public void afterImageWrite(AfterImageWriteAccess access) {
-        if (SubstrateOptions.StaticExecutable.getValue() || (SubstrateOptions.StaticLibrary.getValue() && !SubstrateOptions.SharedLibrary.getValue())) {
+        if (SubstrateOptions.StaticExecutable.getValue() || ((AfterImageWriteAccessImpl) access).getImageKind() == NativeImageKind.STATIC_LIBRARY) {
             return; /* Not supported. */
         }
 

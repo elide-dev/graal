@@ -44,6 +44,8 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.options.OptionDescriptors;
 
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.graal.GraalSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.deopt.Deoptimizer;
@@ -177,6 +179,10 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
             Deoptimizer.Options.TraceDeoptimization.update(true, Origin.Runtime);
         }
         installDefaultListeners();
+        if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
+            // RuntimeSupport belongs to the base and can only accept new hooks at run time.
+            RuntimeSupport.getRuntimeSupport().addTearDownHook(new GraalSupport.GraalTeardownHook());
+        }
         RuntimeSupport.getRuntimeSupport().addTearDownHook(_ -> teardownCompilerIsolate());
     }
 

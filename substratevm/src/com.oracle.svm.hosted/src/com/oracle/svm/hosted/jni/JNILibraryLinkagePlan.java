@@ -352,9 +352,11 @@ public final class JNILibraryLinkagePlan {
 
         @Override
         void prepareAfterAnalysis() {
-            if (!JNIRegistrationSupport.singleton().isCurrentLayerRegisteredLibrary(getLibrary())) {
+            JNIRegistrationSupport registration = JNIRegistrationSupport.singleton();
+            if (!registration.isCurrentLayerRegisteredLibrary(getLibrary()) || registration.isPreviousLayerRegisteredLibrary(getLibrary())) {
                 /*
-                 * Libraries inherited from a previous layer already have their shims there.
+                 * Inherited libraries already have shims, even when analysis rediscovers a load in
+                 * this layer. This mirrors JNIRegistrationSupport.shouldCopyJDKLibrary.
                  * Exporting the shim symbols again would pull another copy of the static library
                  * into this layer. In particular, libjava's platform encoding is initialized in the
                  * initial layer, so AWT must use that layer's copy of the JNU functions and state.

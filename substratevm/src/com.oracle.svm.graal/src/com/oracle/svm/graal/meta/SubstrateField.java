@@ -63,6 +63,7 @@ public class SubstrateField implements SharedField {
     private final int hashCode;
 
     @UnknownPrimitiveField(availability = AfterCompilation.class) private int location;
+    @UnknownPrimitiveField(availability = AfterCompilation.class) private int installedLayerNum = MultiLayeredImageSingleton.UNUSED_LAYER_NUMBER;
     @UnknownPrimitiveField(availability = AfterCompilation.class) private boolean isAccessed;
     @UnknownPrimitiveField(availability = AfterCompilation.class) private boolean isWritten;
     @UnknownObjectField(types = {DirectSubstrateObjectConstant.class, PrimitiveConstant.class}, fullyQualifiedTypes = "jdk.vm.ci.meta.NullConstant", //
@@ -112,8 +113,9 @@ public class SubstrateField implements SharedField {
         this.declaringClass = declaringClass;
     }
 
-    public void setSubstrateDataAfterCompilation(int location, boolean isAccessed, boolean isWritten, JavaConstant constantValue) {
+    public void setSubstrateDataAfterCompilation(int location, int layerNum, boolean isAccessed, boolean isWritten, JavaConstant constantValue) {
         this.location = location;
+        this.installedLayerNum = layerNum;
         this.isAccessed = isAccessed;
         this.isWritten = isWritten;
         this.constantValue = constantValue;
@@ -200,10 +202,7 @@ public class SubstrateField implements SharedField {
 
     @Override
     public int getInstalledLayerNum() {
-        /*
-         * GR-62500: Layered images are not yet supported for runtime compilation.
-         */
-        return MultiLayeredImageSingleton.UNUSED_LAYER_NUMBER;
+        return installedLayerNum;
     }
 
     @Override

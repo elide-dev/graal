@@ -323,8 +323,9 @@ public abstract class AnalysisMethod extends AnalysisElement implements WrappedJ
         wrapped = original.wrapped;
         id = original.id;
         buildingSharedLayer = original.buildingSharedLayer;
-        isInSharedLayer = original.isInSharedLayer;
-        analyzedInPriorLayer = original.analyzedInPriorLayer;
+        // Only the original method was persisted. JIT and deoptimization variants need their own graphs.
+        isInSharedLayer = false;
+        analyzedInPriorLayer = false;
         declaringClass = original.declaringClass;
         signature = original.signature;
         hasNeverInlineDirective = original.hasNeverInlineDirective;

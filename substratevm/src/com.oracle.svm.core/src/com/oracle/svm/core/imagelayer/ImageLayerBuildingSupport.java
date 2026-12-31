@@ -90,6 +90,18 @@ public abstract class ImageLayerBuildingSupport implements ImageLayerBuildingSup
         return ImageSingletons.lookup(ImageLayerBuildingSupportProvider.class);
     }
 
+    /** Check the concrete type of a singleton stored in the initial image heap. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static boolean initialSingletonIsInstance(Class<?> key, Class<?> expected) {
+        if (firstImageBuild()) {
+            return expected.isInstance(ImageSingletons.lookup(key));
+        }
+        return ((ImageLayerBuildingSupport) singleton()).isInitialLayerSingletonInstance(key, expected);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    protected abstract boolean isInitialLayerSingletonInstance(Class<?> key, Class<?> expected);
+
     private static boolean installed() {
         return ImageSingletons.contains(ImageLayerBuildingSupportProvider.class);
     }

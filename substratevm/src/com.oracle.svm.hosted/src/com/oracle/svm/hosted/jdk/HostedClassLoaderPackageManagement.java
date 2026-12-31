@@ -112,6 +112,8 @@ public class HostedClassLoaderPackageManagement {
 
     private final ConcurrentMap<ClassLoader, ConcurrentHashMap<String, Package>> registeredPackages = new ConcurrentHashMap<>();
 
+    private final Set<Class<? extends ClassLoader>> applicationLoaderTypes = ConcurrentHashMap.newKeySet();
+
     private ClassLoader appClassLoader;
     private CrossLayerConstantRegistry registry;
 
@@ -148,8 +150,22 @@ public class HostedClassLoaderPackageManagement {
         return ImageSingletons.lookup(HostedClassLoaderPackageManagement.class);
     }
 
+    /**
+     * Register a loader type whose instances are created exclusively in the final application
+     * layer. Each such loader retains its own identity and package map. It has no packages or
+     * constants in prior layers. Subclasses are not included.
+     */
+    public void registerApplicationLoaderType(Class<? extends ClassLoader> type) {
+        VMError.guarantee(ImageLayerBuildingSupport.buildingApplicationLayer());
+        applicationLoaderTypes.add(type);
+    }
+
+    public boolean isApplicationLoader(ClassLoader loader) {
+        return loader != null && applicationLoaderTypes.contains(loader.getClass());
+    }
+
     private boolean isPackageRegistered(ClassLoader classLoader, String packageName, Package packageValue) {
-        if (inExtensionLayer) {
+        if (inExtensionLayer && !isApplicationLoader(classLoader)) {
             if (classLoader == bootClassLoader) {
                 if (priorBootPackageNames.contains(packageName)) {
                     return true;
@@ -234,6 +250,9 @@ public class HostedClassLoaderPackageManagement {
              */
             Module module = ReflectionUtil.invokeMethod(moduleLookup, hostedPackage);
             ClassLoader classLoader = module.getClassLoader() == null ? bootClassLoader : ClassLoaderFeature.getRuntimeClassLoader(module.getClassLoader());
+            if (isApplicationLoader(classLoader)) {
+                return null;
+            }
             var keyName = generateKeyName(classLoader, hostedPackage.getName());
             if (registry.constantExists(keyName)) {
                 return (ImageHeapConstant) registry.getConstant(keyName);
@@ -259,7 +278,7 @@ public class HostedClassLoaderPackageManagement {
 
     public ConcurrentHashMap<String, Package> getRegisteredPackages(ClassLoader classLoader) {
         VMError.guarantee(BuildPhaseProvider.isAnalysisFinished(), "Packages are stable only after analysis.");
-        VMError.guarantee(ImageLayerBuildingSupport.firstImageBuild(), "All classloaders should be transformed in the first layer %s", classLoader);
+        VMError.guarantee(ImageLayerBuildingSupport.firstImageBuild() || isApplicationLoader(classLoader), "Unexpected class loader in extension layer: %s", classLoader);
 
         return registeredPackages.get(classLoader);
     }

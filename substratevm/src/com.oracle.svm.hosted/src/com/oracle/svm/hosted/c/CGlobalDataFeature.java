@@ -474,7 +474,8 @@ public class CGlobalDataFeature implements InternalFeature {
             if (data.symbolName != null && !info.isSymbolReference()) {
                 createSymbol.apply(info.getOffset(), data.symbolName, info.isGlobalSymbol(), info.isHiddenSymbol());
             }
-            if (data.nonConstant && data.symbolName != null) {
+            // A named definition already contains its initial bytes. A relocation would overwrite them with its own address.
+            if (data.nonConstant && info.isSymbolReference() && data.symbolName != null) {
                 createSymbolReference.apply(info.getOffset(), data.symbolName, info.isGlobalSymbol(), info.isHiddenSymbol());
             }
         }

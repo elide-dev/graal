@@ -35,6 +35,11 @@ import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.graal.RuntimeCompilation;
+import com.oracle.svm.core.graal.isolated.IsolatedCompilationExceptionDispatch;
+import com.oracle.svm.core.graal.isolated.IsolatedCompileClient;
+import com.oracle.svm.core.graal.isolated.IsolatedCompileContext;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.core.graal.thread.AddressOfVMThreadLocalNode;
 import com.oracle.svm.core.graal.thread.CompareAndSetVMThreadLocalNode;
 import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
@@ -43,6 +48,7 @@ import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfos;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
@@ -82,6 +88,17 @@ public class VMThreadFeature implements InternalFeature {
 
         threadLocalCollector = ImageSingletons.lookup(VMThreadLocalCollector.class);
         threadLocalCollector.installThreadLocalMap();
+        if (ImageLayerBuildingSupport.buildingInitialLayer() && RuntimeCompilation.isEnabled()) {
+            // Open-world analysis reaches the isolate entry stubs even for in-process compilation.
+            threadLocalCollector.forFastThreadLocal(ReflectionUtil.readStaticField(IsolatedCompileClient.class, "currentClient"));
+            threadLocalCollector.forFastThreadLocal(ReflectionUtil.readStaticField(IsolatedCompileContext.class, "currentContext"));
+            threadLocalCollector.forFastThreadLocal(ReflectionUtil.readStaticField(IsolatedCompilationExceptionDispatch.class, "pendingException"));
+            /* Reserve the Truffle slots before offsets and the GC reference map are frozen. */
+            threadLocalCollector.forFastThreadLocal(FastThreadLocalFactory.createInt("SubstrateThreadLocalHandshake.PENDING").setMaxOffset(FastThreadLocal.FIRST_CACHE_LINE));
+            threadLocalCollector.forFastThreadLocal(FastThreadLocalFactory.createObject(Object.class, "SubstrateThreadLocalHandshake.STATE"));
+            threadLocalCollector.forFastThreadLocal(FastThreadLocalFactory.createObject(Object[].class, "SubstrateFastThreadLocal.CONTEXT")
+                            .setAllowFloatingReads(true).setMaxOffset(FastThreadLocal.FIRST_CACHE_LINE));
+        }
         /*
          * While technically threadLocalCollector does not replace an object, it does collect
          * information needed by the invocation plugin used to create VMThreadLocalAccess nodes (and

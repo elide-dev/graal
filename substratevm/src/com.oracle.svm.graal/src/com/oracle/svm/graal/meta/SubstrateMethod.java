@@ -43,6 +43,7 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.jvmci.shared.meta.DeoptStub;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
@@ -108,6 +109,7 @@ public class SubstrateMethod implements SharedRuntimeMethod {
      * This is not a {@link CodeInfo} structure because those are not available until runtime.
      */
     protected final ImageCodeInfo imageCodeInfo;
+    @UnknownPrimitiveField(availability = AfterHeapLayout.class) private int priorCodeLayer = -1;
 
     /**
      * The offset of the first instruction of the compiled code in the image code described by
@@ -235,7 +237,8 @@ public class SubstrateMethod implements SharedRuntimeMethod {
         this.vTableIndex = vTableIndex;
     }
 
-    public void setSubstrateDataAfterHeapLayout(int imageCodeOffset, int imageCodeDeoptOffset, int imageGOTEntry) {
+    public void setSubstrateDataAfterHeapLayout(int imageCodeOffset, int imageCodeDeoptOffset, int imageGOTEntry, int priorCodeLayer) {
+        this.priorCodeLayer = priorCodeLayer;
         this.imageCodeOffset = imageCodeOffset;
         this.imageCodeDeoptOffset = imageCodeDeoptOffset;
         this.imageGOTEntry = imageGOTEntry;
@@ -244,7 +247,7 @@ public class SubstrateMethod implements SharedRuntimeMethod {
     @Override
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public ImageCodeInfo getImageCodeInfo() {
-        return imageCodeInfo;
+        return priorCodeLayer < 0 ? imageCodeInfo : CodeInfoTable.getImageCodeCacheForLayer(priorCodeLayer);
     }
 
     @Override

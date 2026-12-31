@@ -589,10 +589,8 @@ public class NativeImageGeneratorRunner {
                     reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.StaticExecutable);
                 } else if (isStaticLibrary && SubstrateOptions.StaticExecutableWithDynamicLibC.getValue(parsedHostedOptions)) {
                     reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.StaticExecutableWithDynamicLibC);
-                } else if (isStaticLibrary && layerCreateOptionEnabled) {
-                    reportConflictingOptions(SubstrateOptions.StaticLibrary, LayeredImageOptions.LayerCreate);
-                } else if (isStaticLibrary) {
-                    // A combined build uses the shared library ABI and archives the same objects.
+                } else if (isStaticLibrary && !layerCreateOptionEnabled) {
+                    // Layer creation keeps IMAGE_LAYER as its primary output and archives the same objects.
                     imageKind = isSharedLibrary ? NativeImageKind.SHARED_LIBRARY : NativeImageKind.STATIC_LIBRARY;
                 } else if (isStaticExecutable && isSharedLibrary) {
                     reportConflictingOptions(SubstrateOptions.SharedLibrary, SubstrateOptions.StaticExecutable);
