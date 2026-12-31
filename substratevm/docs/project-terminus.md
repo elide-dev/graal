@@ -251,8 +251,8 @@ On Linux AMD64, set `JAVA_HOME` to the Elide 25.7 Community Edition JDK built wi
 Run these checks from the repository root to compare the compiled generator with the JVM-hosted builder.
 
 ```shell
-python3 ci/elide/check-terminus-builder.py --without-hotspot --trust "$JAVA_HOME"
-python3 ci/elide/check-terminus-builder.py --hosted --trust "$JAVA_HOME"
+python3 ci/elide/check-terminus-builder.py --without-hotspot --trust --foreign --libraries "$JAVA_HOME"
+python3 ci/elide/check-terminus-builder.py --hosted --trust --foreign --libraries "$JAVA_HOME"
 ```
 
 The first check uses the full JDK to compile the test inputs, bootstrap the generator, and obtain the driver arguments.
@@ -264,6 +264,32 @@ The second check runs the generator on HotSpot with the same Espresso guest conf
 Each check removes the input JARs and build-time trust store before running the executables.
 The checks cover service discovery, resource ordering across JARs, named module resources, properties and class-based resource bundles, and SunJCE lookup.
 The class path application checks one trusted issuer in the embedded store and two in the run-time override.
+
+### Check Native Libraries and Foreign Calls on Elide
+
+Use `--libraries` to build the same C entry points with `--static-lib`, `--shared`, and both options together.
+The check compiles a C client against the generated headers and links it separately with each library.
+The client creates an isolate, calls the exported functions, and tears down the isolate.
+
+Use `--foreign` to test the Foreign Function and Memory API.
+The test calls the C library, invokes Java callbacks from worker threads, and checks that closing a shared arena prevents further access.
+It compares the results of interface calls, reflective calls, and native callbacks.
+
+To include the pinned Myna loader test, run the full check from the _substratevm_ directory.
+
+```shell
+mx --env terminus terminus-builder
+```
+
+Use `--hosted` to run the same checks with the JVM-hosted generator.
+The Myna test loads a shared library and checks dynamic calls, variadic arguments, and `errno` capture.
+A worker thread uses a Myna call site to invoke a Java callback through an FFM upcall stub in a shared arena.
+The test also checks that the build-time package export requested by the generated bindings stays private at run time.
+
+The compiled generator and the application must use the same `RelativeCodePointers` setting.
+The checks enable relative code pointers for both.
+The generator computes method offsets after it assigns the application code layout.
+C entry points and foreign call stubs still use absolute addresses.
 
 ### Record a Heap-Blob Profile on Elide
 

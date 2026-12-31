@@ -37,9 +37,13 @@ import static fixture.DynCall.Scalar.U16;
 import static fixture.DynCall.Scalar.U32;
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
 import java.nio.file.Path;
+import java.util.concurrent.FutureTask;
 
 import fixture.DynCall.Plan;
 import fixture.DynCall.Scalar;
@@ -128,7 +132,20 @@ public final class MynaLoaderTest {
         }
     }
 
-    public static void main(String[] args) {
+    private static void checkForeignCallback() throws Exception {
+        var descriptor = FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+        var target = MethodHandles.lookup().findStatic(Long.class, "reverseBytes", descriptor.toMethodType());
+        try (Arena arena = Arena.ofShared()) {
+            var callback = Linker.nativeLinker().upcallStub(target, descriptor, arena);
+            // Re-entering Java requires a transitioning Myna call. Keep the stub alive until it returns.
+            Plan word = plan(false, I64, I64);
+            FutureTask<Long> worker = new FutureTask<>(() -> word.callWords(callback.address(), 0x0102030405060708L));
+            new Thread(worker).start();
+            check(worker.get(), 0x0807060504030201L);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
         // The generated JavaArgs allow ErrnoCache to initialize during the build only.
         ModuleLayer.boot().findModule("org.graalvm.nativeimage.guest.staging").ifPresent(module -> {
             if (module.isExported("com.oracle.svm.guest.staging.core.threadlocal", MynaLoaderTest.class.getModule())) {
@@ -145,6 +162,7 @@ public final class MynaLoaderTest {
             Plan variadic = Plan.decode(Plan.encodeVariadic(F64, 1, F64, I64, F64, I32));
             check(call(variadic, library.require("dc_variadic"), Double.doubleToRawLongBits(1.25), 16, Double.doubleToRawLongBits(2.75), 22), Double.doubleToRawLongBits(42));
         }
-        System.out.println("Myna loader, dynamic signatures and errno checks passed");
+        checkForeignCallback();
+        System.out.println("Myna loader, dynamic signatures, errno and FFM callback checks passed");
     }
 }

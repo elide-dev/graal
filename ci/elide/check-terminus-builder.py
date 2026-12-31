@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Exercise classpath and modular services and resources with the CE builder (Linux AMD64)."""
+"""Exercise application and library generation with the CE builder (Linux AMD64)."""
 
 import argparse
+from contextlib import chdir
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -337,7 +339,7 @@ def build_runner(run, driver, args, work):
     print("Building the CE runner with JIT disabled", flush=True)
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
         "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
-        "-H:-RelativeCodePointers", "-H:+SharedArenaSupport", "-H:-RuntimeClassLoading",
+        "-H:+RelativeCodePointers", "-H:+SharedArenaSupport", "-H:-RuntimeClassLoading",
         "--enable-url-protocols=jar", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
         "-H:ReflectionConfigurationFiles=reflect.json", "-H:ConfigurationFileDirectories=.",
         "-cp", zstd, "--enable-native-access=ALL-UNNAMED",
@@ -365,43 +367,76 @@ def copy_without_hotspot(home, destination):
             raise RuntimeError(f"Unexpected entry in the stripped JDK: {path.relative_to(home)}")
 
 
-def check(home, work, hosted=False, trust=False, without_hotspot=False):
+def run_generator(run, home, target_home, args):
+    # The driver expands absolute JDK paths for both the guest and the image class path.
+    if home != target_home:
+        args = [arg.replace(str(home), str(target_home)) for arg in args]
+    properties = [arg for arg in args if arg.startswith((
+        "-Djava.system.class.loader=", "-Djava.util.concurrent.ForkJoinPool.common.", "-Dsvm.modulesupport.",
+        "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
+        "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
+    # Recreate the launcher's saved exports for guest initialization. The runner filters the
+    # source modules, and keeps these JavaArgs grants separate from the application's exports.
+    start = next(i for i, arg in enumerate(args) if arg in ("-imagecp", "-imagemp"))
+    exports = [arg.removeprefix("--add-exports=") for arg in args[:start]
+               if arg.startswith("--add-exports=") and "ALL-UNNAMED" in arg.rsplit("=", 1)[-1].split(",")]
+    properties.extend(f"-Dsvm.modulesupport.builderExports.{index}={value}" for index, value in enumerate(exports))
+    # Start with the image paths, skipping the bootstrap process's obsolete keepalive argument.
+    # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
+    run("./builder", f"-Djava.home={target_home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
+        "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:],
+        env={**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home)})
+
+
+def check_foreign(home, work, generate):
+    tests = Path(__file__).resolve().parent
+    classes = work / "foreign-classes"
+    subprocess.run([home / "bin/javac", "-d", classes, tests / "ForeignDispatch.java"], check=True)
+    generate(["-Ob", "--enable-native-access=ALL-UNNAMED", "-H:+UnlockExperimentalVMOptions",
+              f"-H:ConfigurationFileDirectories={tests / 'foreign-dispatch'}", "-H:-UnlockExperimentalVMOptions",
+              "-o", "foreign-dispatch", "-cp", classes, "ForeignDispatch"])
+    subprocess.run([work / "foreign-dispatch"], cwd=work, check=True, timeout=30)
+
+
+def check_myna_loader(home, work, generate, inputs):
+    fixture = Path(__file__).resolve().parents[2] / "substratevm/src/native-image-tests/terminus/myna/run.py"
+    tests = runpy.run_path(str(fixture))["MynaTests"]
+    source, jspecify = (path.resolve(strict=True) for path in inputs)
+    with chdir(work):
+        tests(home, source, jspecify, "espresso").loader(generate)
+
+
+def check(home, work, hosted=False, trust=False, without_hotspot=False, libraries=False, foreign=False, myna_loader=None):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
     driver = home / "bin/native-image"
     target_home = work / "jdk" if without_hotspot else home
+
+    def generate(options):
+        options = ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "-H:+UnlockExperimentalVMOptions",
+                   "-H:+RelativeCodePointers", "-H:+ForeignAPISupport", "-H:+SharedArenaSupport",
+                   "-H:-UnlockExperimentalVMOptions", *options]
+        if hosted:
+            run(driver, "-J-Dtruffle.UseFallbackRuntime=true", *options)
+            return
+        args = generator_args(run, driver, options)
+        if not (work / "builder").exists():
+            build_runner(run, driver, args, work)
+            if without_hotspot:
+                copy_without_hotspot(home, target_home)
+        print(f"Compiling {options[options.index('-o') + 1]} with the native runner", flush=True)
+        run_generator(run, home, target_home, args)
+
+    if myna_loader:
+        check_myna_loader(home, work, generate, myna_loader)
+
     for modular, output in ((False, "hello"), (True, "hello-module")):
         override = work / "override.jks" if trust and not modular else None
         with tempfile.TemporaryDirectory(prefix="inputs-", dir=work) as tmp:
             application = package_application(home, Path(tmp), modular, override)
-            options = ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso",
-                       "-H:+UnlockExperimentalVMOptions", "-H:-RelativeCodePointers", "-H:-ForeignAPISupport",
-                       "-H:-SharedArenaSupport", "-H:ServiceLoaderFeatureExcludeServiceProviders=plugin.Excluded",
-                       "-H:-UnlockExperimentalVMOptions",
-                       "--initialize-at-build-time=probe.Hello", "-o", output, *application]
-            if hosted:
-                run(driver, *options)
-            else:
-                args = generator_args(run, driver, options)
-                if not modular:
-                    build_runner(run, driver, args, work)
-                    if without_hotspot:
-                        copy_without_hotspot(home, target_home)
-                # The driver expands absolute JDK paths for both the guest and the image class path.
-                if without_hotspot:
-                    args = [arg.replace(str(home), str(target_home)) for arg in args]
-                properties = [arg for arg in args if arg.startswith((
-                    "-Djava.system.class.loader=", "-Djava.util.concurrent.ForkJoinPool.common.", "-Dsvm.modulesupport.",
-                    "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
-                    "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
-                # Skip the bootstrap process's keepalive argument. Its PID is already gone.
-                start = next(i for i, arg in enumerate(args) if arg in ("-imagecp", "-imagemp"))
-                print(f"Compiling {output} with the native runner", flush=True)
-                # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
-                run("./builder", f"-Djava.home={target_home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
-                    "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:],
-                    env={**os.environ, "JAVA_HOME": str(target_home)})
+            generate(["-H:+UnlockExperimentalVMOptions", "-H:ServiceLoaderFeatureExcludeServiceProviders=plugin.Excluded",
+                      "-H:-UnlockExperimentalVMOptions", "--initialize-at-build-time=probe.Hello", "-o", output, *application])
         # No input classes, JARs, resource files or build-time trust store remain on disk.
         if modular:
             run(f"./{output}", "plugin/message.txt", "com/sun/net/httpserver/HttpServer.class")
@@ -410,6 +445,12 @@ def check(home, work, hosted=False, trust=False, without_hotspot=False):
             run(f"./{output}", *trust_options(override), "plugin/message.txt", "2")
         else:
             run(f"./{output}", "plugin/message.txt")
+
+    if foreign:
+        check_foreign(home, work, generate)
+    if libraries:
+        from native_libraries import check_libraries
+        check_libraries(home, work, generate)
 
 
 if __name__ == "__main__":
@@ -420,10 +461,15 @@ if __name__ == "__main__":
     mode.add_argument("--without-hotspot", action="store_true",
                       help="Run the compiled generator with a JDK copy that omits bin/java, bin/javac and lib/server")
     parser.add_argument("--trust", action="store_true", help="Also test JCE provider lookup, trust-store embedding and overrides")
+    parser.add_argument("--libraries", action="store_true", help="Build static, shared and combined libraries and run C clients")
+    parser.add_argument("--foreign", action="store_true", help="Exercise downcalls, upcalls, shared arenas and dispatch")
+    parser.add_argument("--myna-loader", type=Path, nargs=2, metavar=("MYNA_SOURCE", "JSPECIFY_JAR"),
+                        help="Check the pinned Myna dynamic loader and its build-time exports")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-builder-") as tmp:
         try:
-            check(args.home.resolve(), Path(tmp), args.hosted, args.trust, args.without_hotspot)
+            check(args.home.resolve(), Path(tmp), hosted=args.hosted, trust=args.trust, without_hotspot=args.without_hotspot,
+                  libraries=args.libraries, foreign=args.foreign, myna_loader=args.myna_loader)
         except subprocess.CalledProcessError as error:
             if error.stdout:
                 print(error.stdout)
