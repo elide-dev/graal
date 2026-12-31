@@ -841,7 +841,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     @Override
-    public final String getName() {
+    public String getName() {
         return name.toString();
     }
 
