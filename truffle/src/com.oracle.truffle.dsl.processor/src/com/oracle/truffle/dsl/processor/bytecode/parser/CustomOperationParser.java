@@ -1147,6 +1147,10 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             generatedNode.addAnnotationMirror(new CodeAnnotationMirror(types.Introspectable));
         }
 
+        if (parent.generateAOT && ElementUtils.findAnnotationMirror(generatedNode.getAnnotationMirrors(), types.GenerateAOT) == null) {
+            generatedNode.addAnnotationMirror(new CodeAnnotationMirror(types.GenerateAOT));
+        }
+
         // add dummy abstract execute method
         generatedNode.add(createExecuteMethod(signature, "executeObject", signature.returnType()));
 

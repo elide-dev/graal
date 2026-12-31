@@ -542,7 +542,7 @@ public final class SpecializationData extends TemplateMethod {
 
     public Idempotence getIdempotence(DSLExpression expression) {
         // Constant operands are execute arguments, but do not vary after activation.
-        if (isDynamicParameterBound(expression, true, true)) {
+        if (bindsRuntimeOperand(expression)) {
             return Idempotence.NON_IDEMPOTENT;
         }
 
@@ -578,6 +578,10 @@ public final class SpecializationData extends TemplateMethod {
 
     public boolean isDynamicParameterBound(DSLExpression expression, boolean transitive) {
         return isDynamicParameterBound(expression, transitive, false);
+    }
+
+    public boolean bindsRuntimeOperand(DSLExpression expression) {
+        return isDynamicParameterBound(expression, true, true);
     }
 
     private boolean isDynamicParameterBound(DSLExpression expression, boolean transitive, boolean ignoreConstantOperands) {

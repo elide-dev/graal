@@ -2078,6 +2078,10 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
         return prepareForAOTImpl();
     }
 
+    final boolean isPreparedForAOT() {
+        return aotInitialized;
+    }
+
     private boolean prepareForAOTImpl() {
         if (aotInitialized) {
             return false;

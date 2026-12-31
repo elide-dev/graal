@@ -467,6 +467,9 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         this.add(createPrepareForCall());
         this.addOptional(createPrepareForInstrumentation());
         this.add(createPrepareForCompilation());
+        if (model.generateAOT) {
+            this.add(createPrepareForAOT());
+        }
         this.add(createVisitCloneableNodes());
 
         if (model.enableTagInstrumentation) {
@@ -1882,6 +1885,58 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         if (parentImpl != null) {
             b.statement("super.prepareForInstrumentation(materializedTags)");
         }
+        return ex;
+    }
+
+    private CodeExecutableElement createPrepareForAOT() {
+        CodeExecutableElement ex = overrideImplementRootNodeMethod(model, "prepareForAOT");
+        ex.getModifiers().add(Modifier.FINAL);
+        CodeTreeBuilder b = ex.createBuilder();
+        b.startStatement().string("atomic(() -> ").startBlock();
+        b.statement("var previous = this.bytecode");
+        b.startIf().string("previous instanceof CachedBytecodeNode cached").end().startBlock();
+        b.startIf().string("cached.prepared_").end().startBlock();
+        b.statement("return");
+        b.end();
+        emitThrowIllegalStateException(ex, b, "Cannot prepare an already cached bytecode root.");
+        b.end();
+        b.statement("var prepared = insert((CachedBytecodeNode) previous.toCached())");
+        var operations = model.getInstructions().stream().filter(i -> i.nodeData != null && i.getImmediate(ImmediateKind.NODE_PROFILE) != null).toList();
+        if (!operations.isEmpty()) {
+            b.statement("byte[] bc = prepared.bytecodes");
+            b.startFor().string("var instruction : prepared.getInstructions()").end().startBlock();
+            b.statement("int bci = instruction.getBytecodeIndex()");
+            b.startTryBlock();
+            b.startSwitch().tree(readInstruction("bc", "bci")).end().startBlock();
+            for (InstructionModel instr : operations) {
+                b.startCase().tree(createInstructionConstant(instr)).end().startBlock();
+                b.startDeclaration(getCachedDataClassType(instr), "child").cast(getCachedDataClassType(instr));
+                b.string("prepared.cachedNodes_[").tree(readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.NODE_PROFILE))).string("]").end();
+                b.startStatement().startCall("child.prepareForAOT").startCall("getLanguage").typeLiteral(model.languageClass).end().string("this");
+                for (Operand operand : instr.signature.operands()) {
+                    if (operand.constant() != null) {
+                        b.tree(readConstantImmediate("bc", "bci", "prepared", instr.constantOperandImmediates.get(operand.constant()), operand.type()));
+                    }
+                }
+                b.end(2);
+                b.statement("break");
+                b.end();
+            }
+            b.caseDefault().startBlock().statement("break").end();
+            b.end();
+            b.end().startCatchBlock(type(RuntimeException.class), "failure");
+            b.startThrow().startNew(type(IllegalStateException.class));
+            b.string("\"Cannot prepare \" + getClass().getName() + \" at bci \" + bci + \" (\" + instruction.getName() + \")\"").string("failure").end(2);
+            b.end();
+            b.end();
+        }
+        b.statement("prepared.prepared_ = true");
+        emitFence(b);
+        b.startIf().string("!BYTECODE_UPDATER.compareAndSet(this, previous, prepared)").end().startBlock();
+        emitThrowIllegalStateException(ex, b, "Bytecode changed during AOT preparation.");
+        b.end();
+        b.end().string(")").end();
+        b.startReturn().staticReference(ex.getReturnType(), "GENERIC").end();
         return ex;
     }
 

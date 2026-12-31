@@ -66,6 +66,7 @@ import com.oracle.truffle.api.bytecode.ShortCircuitOperation.Operator;
 import com.oracle.truffle.api.bytecode.Variadic;
 import com.oracle.truffle.api.bytecode.test.error_tests.subpackage.NestedNodeOperationProxy;
 import com.oracle.truffle.api.bytecode.test.error_tests.subpackage.NonPublicSpecializationOperationProxy;
+import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.Fallback;
 import com.oracle.truffle.api.dsl.GenerateAOT;
 import com.oracle.truffle.api.dsl.GenerateCached;
@@ -351,10 +352,27 @@ public class ErrorTests {
         }
     }
 
+    @GenerateAOT
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = ErrorLanguage.class, enableQuickening = false)
+    public abstract static class DynamicAOTCache extends RootNode implements BytecodeRootNode {
+        protected DynamicAOTCache(ErrorLanguage language, FrameDescriptor frameDescriptor) {
+            super(language, frameDescriptor);
+        }
+
+        @Operation
+        static final class Identity {
+            @Specialization(guards = "value == cached", limit = "1")
+            static int identity(int value,
+                            @ExpectError("Failed to generate code for @GenerateAOT: Cached values in specializations included for AOT must not bind dynamic values.%") @Cached("value") int cached) {
+                return value;
+            }
+        }
+    }
+
     @ExpectError({
                     "Bytecode DSL always generates a cached interpreter.",
                     "Set GenerateBytecode#enableUncachedInterpreter to generate an uncached interpreter.",
-                    "Bytecode DSL interpreters do not support the GenerateAOT annotation.",
+                    "Bytecode DSL AOT preparation requires a boxed interpreter without quickening, yield, tag instrumentation or tail call handlers.",
                     "Bytecode DSL interpreters do not support the GenerateInline annotation."
     })
     @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = ErrorLanguage.class)
