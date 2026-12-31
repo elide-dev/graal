@@ -601,32 +601,40 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             sField.setSubstrateDataAfterCompilation(hField.getLocation(), layerNum, hField.isAccessed(), hField.isWritten(), constantValue);
         }
 
-        methods.forEach((aMethod, sMethod) -> {
-            HostedMethod hMethod = hUniverse.lookup(aMethod);
-            SubstrateMethod indirectCallTarget = sMethod;
-            if (!hMethod.getIndirectCallTarget().equals(hMethod)) {
-                indirectCallTarget = methods.get(hMethod.getIndirectCallTarget().getWrapped());
-            }
-            int vTableIndex = (hMethod.hasVTableIndex() ? hMethod.getVTableIndex() : HostedMethod.MISSING_VTABLE_IDX);
-            sMethod.setSubstrateDataAfterCompilation(indirectCallTarget, vTableIndex);
-        });
+        updateMethodDispatch(hUniverse, methods, SubstrateMethod::setSubstrateDataAfterCompilation);
+    }
 
+    @FunctionalInterface
+    interface DispatchUpdater<T> {
+        void update(T method, T indirectCallTarget, int vTableIndex);
+    }
+
+    /** Resolve dispatch in the hosted universe, keeping both handles in the same VM. */
+    static <T> void updateMethodDispatch(HostedUniverse universe, Map<AnalysisMethod, T> methods, DispatchUpdater<T> updater) {
+        methods.forEach((key, value) -> {
+            HostedMethod method = universe.lookup(key);
+            T target = methods.get(method.getIndirectCallTarget().getWrapped());
+            updater.update(value, target, method.hasVTableIndex() ? method.getVTableIndex() : HostedMethod.MISSING_VTABLE_IDX);
+        });
     }
 
     public void updateSubstrateDataAfterHeapLayout(HostedUniverse hUniverse) {
-        for (Map.Entry<AnalysisMethod, SubstrateMethod> entry : methods.entrySet()) {
-            AnalysisMethod aMethod = entry.getKey();
-            SubstrateMethod sMethod = entry.getValue();
-            HostedMethod hMethod = hUniverse.lookup(aMethod);
+        updateMethodOffsets(hUniverse, methods, SubstrateMethod::setSubstrateDataAfterHeapLayout);
+    }
 
-            /*
-             * We access the offset of methods in the image code section here. Therefore, this code
-             * can only run after the heap and code cache layout was done.
-             */
-            int imageCodeOffset = hMethod.isCodeAddressOffsetValid() ? hMethod.getCodeAddressOffset() : 0;
-            int priorLayer = hMethod.isCompiledInPriorLayer() ? HostedDynamicLayerInfo.singleton().getPriorMethodLayer(hMethod) : -1;
-            sMethod.setSubstrateDataAfterHeapLayout(imageCodeOffset, hMethod.getImageCodeDeoptOffset(), imageGOTEntry(hMethod), priorLayer);
-        }
+    @FunctionalInterface
+    interface OffsetUpdater<T> {
+        void update(T method, int codeOffset, int deoptOffset, int gotEntry, int priorLayer);
+    }
+
+    /** Method offsets are final only after both heap and code cache layout. */
+    static <T> void updateMethodOffsets(HostedUniverse universe, Map<AnalysisMethod, T> methods, OffsetUpdater<T> updater) {
+        methods.forEach((key, value) -> {
+            HostedMethod method = universe.lookup(key);
+            int codeOffset = method.isCodeAddressOffsetValid() ? method.getCodeAddressOffset() : 0;
+            int priorLayer = method.isCompiledInPriorLayer() ? HostedDynamicLayerInfo.singleton().getPriorMethodLayer(method) : -1;
+            updater.update(value, codeOffset, method.getImageCodeDeoptOffset(), imageGOTEntry(method), priorLayer);
+        });
     }
 
     /**

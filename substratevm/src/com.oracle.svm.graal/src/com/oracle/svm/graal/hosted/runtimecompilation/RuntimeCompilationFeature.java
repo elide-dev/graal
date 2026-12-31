@@ -706,6 +706,11 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 
     @Override
     public void beforeHeapLayout(BeforeHeapLayoutAccess a) {
+        if (guestMetadata != null) {
+            // Only guest objects belong to the isolated image heap.
+            guestMetadata.registerImmutableObjects((CompilationAccessImpl) a);
+            return;
+        }
         objectReplacer.registerImmutableObjects(a);
         RuntimeCompilationSupport.registerImmutableObjects(a);
         ((SubstrateReplacements) RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getReplacements()).registerImmutableObjects(a);
@@ -717,6 +722,9 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         HostedMetaAccess hMetaAccess = config.getMetaAccess();
         HostedUniverse hUniverse = hMetaAccess.getUniverse();
         objectReplacer.updateSubstrateDataAfterHeapLayout(hUniverse);
+        if (guestMetadata != null) {
+            guestMetadata.updateAfterHeapLayout(hUniverse);
+        }
     }
 
     /**
