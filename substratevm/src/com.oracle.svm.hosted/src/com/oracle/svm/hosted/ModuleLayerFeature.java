@@ -490,7 +490,13 @@ public class ModuleLayerFeature implements InternalFeature {
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
             SharedLayerBootLayerModulesSingleton.singleton().setBootLayer(runtimeBootLayer);
         }
-        if (ImageLayerBuildingSupport.lastImageBuild()) {
+        if (isolated == null && ImageLayerBuildingSupport.lastImageBuild()) {
+            /*
+             * In a compiled builder this singleton backs the running generator's ModuleLayer.boot().
+             * An isolated build publishes its own layer through IsolatedModuleLayer below. Replacing
+             * the builder layer would give newly defined classes different module identities from
+             * their already loaded superclasses.
+             */
             RuntimeModuleSupport.singleton().setBootLayer(runtimeBootLayer);
         }
         bootLayer = runtimeBootLayer;
