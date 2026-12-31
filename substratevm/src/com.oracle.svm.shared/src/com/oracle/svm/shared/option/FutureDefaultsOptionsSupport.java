@@ -25,6 +25,8 @@
 package com.oracle.svm.shared.option;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
 /**
  * Provides guest-context access to hosted future-default queries.
@@ -36,6 +38,7 @@ public interface FutureDefaultsOptionsSupport {
      * isolated builds, this singleton is installed only in the guest context. Builder-context code
      * must query {@code com.oracle.svm.core.FutureDefaultsOptions} directly.
      */
+    @Platforms(Platform.HOSTED_ONLY.class)
     static FutureDefaultsOptionsSupport singleton() {
         return ImageSingletons.lookup(FutureDefaultsOptionsSupport.class);
     }

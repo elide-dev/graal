@@ -189,6 +189,11 @@ public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnn
     }
 
     @Override
+    public int getTypeIDDepth() {
+        return hub.getTypeIDDepth();
+    }
+
+    @Override
     public int getInterfaceID() {
         return hub.getInterfaceID();
     }
