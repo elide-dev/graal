@@ -51,6 +51,7 @@ import com.oracle.svm.hosted.lambda.LambdaParser;
 import com.oracle.svm.hosted.substitute.DeletedFieldsPlugin;
 import com.oracle.svm.hosted.substitute.DynamicHubPlugin;
 import com.oracle.svm.shared.util.ModuleSupport;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -291,6 +292,10 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
                 if (type == ConstantFoldLoadFieldPlugin.class || type == SubstrateWordOperationPlugins.class || type == DeletedFieldsPlugin.class ||
                                 type == InjectedAccessorsPlugin.class || type == DynamicHubPlugin.class) {
                     return true;
+                }
+                if (SubstrateUtil.NATIVE_BUILDER) {
+                    // Unknown plugins require normal parsing when host JVMCI is unavailable.
+                    return false;
                 }
                 try {
                     // Plugins live in the builder JVM. Resolve the two default methods there,
