@@ -257,7 +257,7 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
     protected TypeSnippets(OptionValues options, Providers providers) {
         super(options, providers);
 
-        this.knownOffsets = KnownOffsets.singleton();
+        this.knownOffsets = KnownOffsets.forCompilation();
         this.instanceOf = snippet(providers, TypeSnippets.class, "instanceOfSnippet");
         this.instanceOfDynamic = snippet(providers, TypeSnippets.class, "instanceOfDynamicSnippet");
         this.typeEquality = snippet(providers, TypeSnippets.class, "typeEqualitySnippet");

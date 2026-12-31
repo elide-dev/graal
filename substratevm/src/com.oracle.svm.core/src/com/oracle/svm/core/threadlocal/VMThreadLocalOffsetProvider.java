@@ -34,12 +34,17 @@ import org.graalvm.nativeimage.Platforms;
 public interface VMThreadLocalOffsetProvider {
 
     static int getOffset(FastThreadLocal threadLocal) {
-        if (SubstrateUtil.HOSTED) {
-            return ImageSingletons.lookup(VMThreadLocalOffsetProvider.class).offsetOf(threadLocal);
+        if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
+            return hostedOffset(threadLocal);
         } else {
             return VMThreadLocalInfos.getOffset(threadLocal);
         }
+    }
 
+    /* The application's layout becomes available only after its own analysis. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static int hostedOffset(FastThreadLocal threadLocal) {
+        return ImageSingletons.lookup(VMThreadLocalOffsetProvider.class).offsetOf(threadLocal);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

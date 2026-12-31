@@ -78,7 +78,7 @@ public final class KnownOffsetsFeature implements InternalFeature {
 
         int imageCodeInfoCodeStartOffset = findFieldOffset(access, ImageCodeInfo.class, "codeStart");
 
-        KnownOffsets.singleton().setLazyState(vtableBaseOffset, vtableEntrySize, typeIDSlotsOffset,
+        KnownOffsets.forCompilation().setLazyState(vtableBaseOffset, vtableEntrySize, typeIDSlotsOffset,
                         javaFrameAnchorLastSPOffset, javaFrameAnchorLastIPOffset, vmThreadStatusOffset, imageCodeInfoCodeStartOffset);
     }
 
