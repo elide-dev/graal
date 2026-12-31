@@ -27,7 +27,9 @@ package com.oracle.svm.interpreter.hosted;
 import static com.oracle.svm.interpreter.InterpreterSupportImpl.BYTECODE_HANDLER_BCI_LOCAL;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -40,6 +42,7 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.code.FrameInfoEncoder;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
+import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
 import com.oracle.svm.hosted.SubstrateBytecodeHandlerStub;
@@ -89,6 +92,23 @@ final class InterpreterHostedSupportImpl implements InterpreterHostedSupport {
 
     static InterpreterHostedSupportImpl singleton() {
         return (InterpreterHostedSupportImpl) InterpreterHostedSupport.singleton();
+    }
+
+    private record UpcallKey(CallVariant variant, boolean nonVirtual) {
+    }
+
+    /* Populated before analysis and read by the compiler. No pointer is needed in the image heap. */
+    private final Map<UpcallKey, AnalysisMethod> upcallWrappers = new HashMap<>();
+
+    void registerJNIUpcallWrapper(CallVariant variant, boolean nonVirtual, AnalysisMethod method) {
+        VMError.guarantee(upcallWrappers.putIfAbsent(new UpcallKey(variant, nonVirtual), method) == null, "Duplicate interpreter JNI wrapper");
+    }
+
+    @Override
+    public AnalysisMethod getJNIUpcallWrapper(CallVariant variant, boolean nonVirtual) {
+        AnalysisMethod method = upcallWrappers.get(new UpcallKey(variant, nonVirtual));
+        VMError.guarantee(method != null, "Missing interpreter JNI wrapper");
+        return method;
     }
 
     GuestInterpreterMetadata guestMetadata() {
