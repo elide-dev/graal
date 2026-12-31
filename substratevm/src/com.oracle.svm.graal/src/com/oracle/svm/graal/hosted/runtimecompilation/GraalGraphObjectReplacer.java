@@ -171,7 +171,12 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         var metric = guest.lookupType(MetricKey.class);
         var getName = guest.lookupMethod(metric, "getName");
         var metricTypes = new ConcurrentHashMap<ResolvedJavaType, Boolean>();
+        var hostVM = access.getHostVM();
         access.registerJVMCIObjectReplacer(source -> {
+            // A symbolic address belongs to the image writer and has no object in Espresso.
+            if (source.isNull() || hostVM.isRelocatedPointer(source)) {
+                return source;
+            }
             ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(source);
             if (metricTypes.computeIfAbsent(type, metric::isAssignableFrom)) {
                 guest.invoke(getName, source);
