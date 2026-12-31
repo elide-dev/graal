@@ -258,6 +258,45 @@ def generator_args(run, driver, options):
     return [shlex.split(line.removesuffix("\\").strip())[0] for line in lines[start:end] if line.strip()]
 
 
+def zstd_metadata():
+    # The builder's zstd-jni 1.5.7-23 JAR uses its Java 22 FFM binding on JDK 25.
+    # ZstdBinding initializes all handles eagerly, including dictionary and streaming APIs.
+    # These are the distinct Linux AMD64 descriptors passed to downcall and downcallCritical.
+    pointer, size, integer = "void*", "size_t", "int"
+    progression = "struct(jlong,jlong,jlong,jlong,jint,jint)"
+    dictionary = "struct(jint,struct(jint,jint,jint))"
+
+    def call(result, *parameters, critical=False):
+        entry = {"returnType": result, "parameterTypes": parameters}
+        if critical:
+            entry["options"] = {"critical": {"allowHeapAccess": True}}
+        return entry
+
+    calls = [
+        call(pointer), call(size), call(integer),
+        call(progression, pointer), call(size, pointer),
+        call(size, pointer, pointer), call("void", pointer, pointer, pointer),
+        call(size, pointer, integer), call(size, pointer, integer, integer),
+        call(size, pointer, size, pointer, pointer, integer, dictionary),
+        call(size, pointer, size, pointer, pointer, integer, integer),
+        call(size, pointer, size, pointer, size),
+        call(pointer, size), call(integer, size), call(size, size),
+        call(size, pointer, pointer, size, critical=True),
+        call(size, pointer, pointer, size, pointer, pointer, size, pointer, critical=True),
+        call(size, pointer, pointer, size, pointer, pointer, size, pointer, integer, critical=True),
+    ]
+    for critical in (False, True):
+        calls.extend([
+            call(size, pointer, pointer, size, pointer, size, critical=critical),
+            call(pointer, pointer, size, critical=critical),
+            call(integer, pointer, size, critical=critical),
+            call(size, pointer, size, critical=critical),
+            call(pointer, pointer, size, integer, critical=critical),
+            call(size, pointer, size, integer, critical=critical),
+        ])
+    return {"resources": [{"glob": "linux/amd64/libzstd-jni-*.so"}], "foreign": {"downcalls": calls}}
+
+
 def build_runner(run, driver, args, work):
     module_path = args[args.index("--module-path") + 1]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
@@ -289,12 +328,17 @@ def build_runner(run, driver, args, work):
     )
     reflection.extend({"name": name, "allPublicMethods": True} for name in proxy_targets)
     (work / "reflect.json").write_text(json.dumps(reflection))
+    zstd = driver.parents[1] / "lib/svm/builder/lib/zstd-jni.jar"
+    if not zstd.is_file():
+        raise FileNotFoundError(zstd)
+    (work / "reachability-metadata.json").write_text(json.dumps(zstd_metadata()))
     print("Building the CE runner with JIT disabled", flush=True)
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
         "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
         "-H:-RelativeCodePointers", "-H:+SharedArenaSupport", "-H:-RuntimeClassLoading",
         "--enable-url-protocols=jar", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
-        "-H:ReflectionConfigurationFiles=reflect.json",
+        "-H:ReflectionConfigurationFiles=reflect.json", "-H:ConfigurationFileDirectories=.",
+        "-cp", zstd, "--enable-native-access=ALL-UNNAMED",
         "-H:ServiceLoaderFeatureExcludeServiceProviders=jdk.graal.compiler.hostvmaccess.HostVMAccessBuilder",
         "-H:ServiceLoaderFeatureExcludeServices=jdk.graal.compiler.nodes.graphbuilderconf.GeneratedPluginFactory",
         "-H:-UnlockExperimentalVMOptions", "--features=com.oracle.svm.hosted.NativeImageGenerator$BuilderFeature",
