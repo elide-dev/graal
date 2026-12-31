@@ -158,6 +158,7 @@ import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.substitute.DeletedElementException;
 import com.oracle.svm.shared.AlwaysInline;
@@ -392,7 +393,7 @@ public class TruffleFeature implements InternalFeature {
 
         ImageSingletons.lookup(TruffleBaseFeature.class).setGraalGraphObjectReplacer(RuntimeCompilationFeature.singleton().getObjectReplacer());
 
-        if (SubstrateOptions.useRistretto()) {
+        if (SubstrateOptions.useRistretto() || NativeImageGenerator.BuilderFeature.enabled()) {
             access.registerObjectReplacer(new RuntimeGraphBuilderPluginsReplacer());
         }
     }
@@ -402,7 +403,7 @@ public class TruffleFeature implements InternalFeature {
      * (see {@link TruffleSupport}), so the compiler objects in the image heap reference
      * {@code GraphBuilderConfiguration.Plugins} instances holding hosted-only plugins. Truffle
      * runtime compilation decodes pre-encoded graphs and never consults those plugins, so normally
-     * no reachable code reads their fields and they are never scanned. Ristretto makes the
+     * no reachable code reads their fields and they are never scanned. Ristretto and the native builder make the
      * bytecode parser reachable at run time, which reads those fields and drags the hosted-only
      * plugins into the image heap. This replacer gives the image heap a runtime-safe copy instead,
      * mirroring the plugins {@link com.oracle.svm.truffle.api.SubstratePartialEvaluator} keeps for decoding: only the run-time

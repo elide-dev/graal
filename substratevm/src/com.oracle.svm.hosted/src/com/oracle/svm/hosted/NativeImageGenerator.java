@@ -51,6 +51,7 @@ import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.jar.JarFile;
@@ -364,6 +365,7 @@ import jdk.graal.compiler.phases.tiers.HighTierContext;
 import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
+import jdk.graal.compiler.phases.util.BytecodeInterpreterAnnotations;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
 import jdk.graal.compiler.replacements.NodeIntrinsificationProvider;
@@ -2387,9 +2389,9 @@ public class NativeImageGenerator {
         }
 
         private static void resetBootstrapState(BeforeAnalysisAccess access) {
-            // Both caches are populated while compiling the runner, after analysis closes.
             // Annotation and lambda caches are keyed by types from the bootstrap VM.
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(AnnotationValueType.class, "ANNOTATION_TYPES"), (_, _) -> new ConcurrentHashMap<>());
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(BytecodeInterpreterAnnotations.class, "RESOLVED_ANNOTATION_SETS"), (_, _) -> new CopyOnWriteArrayList<>());
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(LambdaParser.class, "captureSitesByCapturingClass"), (receiver, original) -> new ConcurrentHashMap<>());
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(MatchRuleRegistry.class, "registry"), (receiver, original) -> EconomicMap.create(Equivalence.IDENTITY));
             // The compiler can load its own profile after analysis. Each application has its

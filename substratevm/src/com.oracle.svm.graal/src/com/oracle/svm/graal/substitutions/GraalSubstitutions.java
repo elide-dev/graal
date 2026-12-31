@@ -114,8 +114,8 @@ final class Target_jdk_graal_compiler_nodes_graphbuilderconf_InvocationPlugins {
             if (allocatedAtBuildTime) {
                 throw VMError.shouldNotReachHere("not initialized during image generation");
             } else {
-                /* Ristretto creates new plugin sets whose deferred registrations must run. */
-                GraalError.guarantee(SubstrateOptions.useRistretto(), "Runtime plugin registration requires Ristretto");
+                /* Ristretto and the native builder create new plugin sets at run time. */
+                GraalError.guarantee(SubstrateUtil.NATIVE_BUILDER || SubstrateOptions.useRistretto(), "Runtime plugin registration requires Ristretto or a native builder");
                 runDeferredRegistrations();
             }
         }
