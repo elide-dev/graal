@@ -48,9 +48,11 @@ import jdk.graal.compiler.replacements.arraycopy.ArrayCopyNode;
 import jdk.graal.compiler.replacements.arraycopy.ArrayCopySnippets;
 import jdk.graal.compiler.replacements.arraycopy.ArrayCopyWithDelayedLoweringNode;
 import jdk.graal.compiler.vector.architecture.VectorArchitecture;
+import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class SubstrateAMD64LoweringProvider extends SubstrateBasicLoweringProvider implements AMD64LoweringProviderMixin {
     private ArrayCopySnippets.Templates arraycopySnippets;
@@ -59,6 +61,11 @@ public class SubstrateAMD64LoweringProvider extends SubstrateBasicLoweringProvid
                     MetaAccessExtensionProvider metaAccessExtensionProvider,
                     TargetDescription target, VectorArchitecture vectorArchitecture) {
         super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, vectorArchitecture);
+    }
+
+    public SubstrateAMD64LoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
+                    MetaAccessExtensionProvider metaAccessExtensionProvider, TargetDescription target, VectorArchitecture vectorArchitecture, ResolvedJavaType hubType, WordTypes wordTypes) {
+        super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, vectorArchitecture, hubType, wordTypes);
     }
 
     @Override

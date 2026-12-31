@@ -40,6 +40,10 @@ public final class SubstrateWordTypes extends WordTypes {
         super(metaAccess, wordKind);
     }
 
+    public SubstrateWordTypes(JavaKind wordKind, ResolvedJavaType wordBase, ResolvedJavaType word, ResolvedJavaType objectAccess, ResolvedJavaType barrieredAccess) {
+        super(wordKind, wordBase, word, objectAccess, barrieredAccess);
+    }
+
     @Override
     public boolean isWordOperation(ResolvedJavaMethod targetMethod) {
         if (GuestAnnotationAccess.isAnnotationPresent(targetMethod, InvokeCFunctionPointer.class)) {
