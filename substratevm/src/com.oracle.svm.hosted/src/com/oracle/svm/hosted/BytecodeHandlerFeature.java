@@ -38,13 +38,15 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.PendingExceptionStateSupport;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.thread.ThreadListenerSupport;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.core.thread.ThreadListener;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.thread.VMThreadFeature;
@@ -53,6 +55,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.core.phases.HighTier;
@@ -63,6 +66,7 @@ import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.BytecodeHandlerConfig;
 import jdk.graal.compiler.phases.util.BytecodeInterpreterAnnotations;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
@@ -133,6 +137,12 @@ public final class BytecodeHandlerFeature implements InternalFeature {
             ImageSingletons.add(PendingExceptionStateSupport.class, new PendingExceptionStateSupport());
         }
         ThreadListenerSupport.get().register(PendingExceptionStateSupport.singleton());
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            GuestImageSingletonSupport.installRuntimeInstance(PendingExceptionStateSupport.class, PendingExceptionStateSupport.class);
+            var register = guest.lookupMethod(guest.lookupType(ThreadListenerSupport.class), "register", ThreadListener.class);
+            guest.invoke(register, GuestImageSingletonSupport.lookup(ThreadListenerSupport.class), GuestImageSingletonSupport.lookup(PendingExceptionStateSupport.class));
+        }
     }
 
     @Override
@@ -176,9 +186,18 @@ public final class BytecodeHandlerFeature implements InternalFeature {
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
             return;
         }
-        PendingExceptionStateSupport.singleton().setMaxSlots(maxPendingStateSlots.get());
-        PendingExceptionStateSupport.singleton().setUseSlotSentinel(Options.BytecodeHandlerSlotSentinel.getValue());
-        PendingExceptionStateSupport.singleton().initializeThreadLocalOffset();
+        int maxSlots = maxPendingStateSlots.get();
+        boolean sentinel = Options.BytecodeHandlerSlotSentinel.getValue();
+        PendingExceptionStateSupport.singleton().setMaxSlots(maxSlots);
+        PendingExceptionStateSupport.singleton().setUseSlotSentinel(sentinel);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            /* Only the compiler needs the offset. The listener needs the layout of the holder. */
+            var type = guest.lookupType(PendingExceptionStateSupport.class);
+            JavaConstant listener = GuestImageSingletonSupport.lookup(type);
+            guest.invoke(guest.lookupMethod(type, "setMaxSlots", int.class), listener, JavaConstant.forInt(maxSlots));
+            guest.invoke(guest.lookupMethod(type, "setUseSlotSentinel", boolean.class), listener, JavaConstant.forBoolean(sentinel));
+        }
         if (Options.BytecodeInterpreterTailCallThreading.getValue()) {
             for (MethodPointer[] handlers : stubHelper.getAllBytecodeHandlers()) {
                 access.registerAsImmutable(handlers);
