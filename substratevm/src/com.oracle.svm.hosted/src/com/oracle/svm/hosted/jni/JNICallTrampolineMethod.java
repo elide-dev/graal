@@ -29,7 +29,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
@@ -39,16 +38,14 @@ import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackend.InterpreterJNITrampolineData;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.jni.headers.JNIEnvironment;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.core.jni.headers.JNIObjectHandle;
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMethod;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.annotation.CustomSubstitutionMethod;
 import com.oracle.svm.hosted.code.CompileQueue.CompileFunction;
 import com.oracle.svm.hosted.code.CompileQueue.ParseFunction;
@@ -136,8 +133,8 @@ public class JNICallTrampolineMethod extends CustomSubstitutionMethod {
             InterpreterJNITrampolineData interpreterData = null;
             if (RuntimeClassLoading.isSupported()) {
                 CallVariant variant = CallVariant.fromTrampolineName(getName());
-                CFunctionPointer interpreterJNIUpcallWrapperEntryPoint = InterpreterSupport.singleton().getInterpreterJNIUpcallWrapperEntryPoint(variant, nonVirtual);
-                ResolvedJavaMethod wrapperMethod = MethodRefSupport.getMethod((MethodPointer) interpreterJNIUpcallWrapperEntryPoint);
+                HostedUniverse universe = ((HostedMetaAccess) providers.getMetaAccess()).getUniverse();
+                ResolvedJavaMethod wrapperMethod = universe.lookup(InterpreterHostedSupport.singleton().getJNIUpcallWrapper(variant, nonVirtual));
                 interpreterData = new InterpreterJNITrampolineData(wrapperMethod, variant);
             }
             return backend.createJNITrampolineMethod(method, identifier, threadArg, threadIsolateOffset, threadCodeBaseOffset, methodIdArg, getFieldOffset(providers), interpreterData);

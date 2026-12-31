@@ -62,7 +62,6 @@ import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport;
 import com.oracle.svm.core.interpreter.InterpreterJNIFieldIds;
 import com.oracle.svm.core.interpreter.InterpreterJNIMethodIds;
-import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -106,12 +105,6 @@ public class CremaFeature implements InternalFeature {
     private AnalysisMethod enterVTableInterpreterStub;
     private AnalysisMethod enterDirectInterpreterStub;
     private AnalysisMethod enterInterpreterForFFMUpcall;
-    private AnalysisMethod enterInterpreterJNIUpcallVarargsVirtualWrapper;
-    private AnalysisMethod enterInterpreterJNIUpcallArrayVirtualWrapper;
-    private AnalysisMethod enterInterpreterJNIUpcallVaListVirtualWrapper;
-    private AnalysisMethod enterInterpreterJNIUpcallVarargsNonVirtualWrapper;
-    private AnalysisMethod enterInterpreterJNIUpcallArrayNonVirtualWrapper;
-    private AnalysisMethod enterInterpreterJNIUpcallVaListNonVirtualWrapper;
 
     /** Constructors registered as roots by {@link #keepInlinedSuperConstructorsCompiled}. */
     private final Set<AnalysisMethod> rootedSuperConstructors = new HashSet<>();
@@ -169,12 +162,10 @@ public class CremaFeature implements InternalFeature {
             access.registerAsInHeap(InterpreterJNIMethodIds.InterpreterJNIMethodId.class);
 
             CEntryPointData unpublished = CEntryPointData.createCustomUnpublished();
-            enterInterpreterJNIUpcallVarargsVirtualWrapper = registerInterpreterJNIUpcallWrapperMethod(accessImpl, CallVariant.VARARGS, false, unpublished);
-            enterInterpreterJNIUpcallArrayVirtualWrapper = registerInterpreterJNIUpcallWrapperMethod(accessImpl, CallVariant.ARRAY, false, unpublished);
-            enterInterpreterJNIUpcallVaListVirtualWrapper = registerInterpreterJNIUpcallWrapperMethod(accessImpl, CallVariant.VA_LIST, false, unpublished);
-            enterInterpreterJNIUpcallVarargsNonVirtualWrapper = registerInterpreterJNIUpcallWrapperMethod(accessImpl, CallVariant.VARARGS, true, unpublished);
-            enterInterpreterJNIUpcallArrayNonVirtualWrapper = registerInterpreterJNIUpcallWrapperMethod(accessImpl, CallVariant.ARRAY, true, unpublished);
-            enterInterpreterJNIUpcallVaListNonVirtualWrapper = registerInterpreterJNIUpcallWrapperMethod(accessImpl, CallVariant.VA_LIST, true, unpublished);
+            for (CallVariant variant : CallVariant.values()) {
+                registerInterpreterJNIUpcallWrapperMethod(accessImpl, variant, false, unpublished);
+                registerInterpreterJNIUpcallWrapperMethod(accessImpl, variant, true, unpublished);
+            }
 
             AnalysisType invokers = accessImpl.findTypeByName("java.lang.invoke.Invokers$Holder");
             for (AnalysisMethod invokersMethod : invokers.getDeclaredMethods(false)) {
@@ -204,13 +195,13 @@ public class CremaFeature implements InternalFeature {
         }
     }
 
-    private static AnalysisMethod registerInterpreterJNIUpcallWrapperMethod(FeatureImpl.BeforeAnalysisAccessImpl access, CallVariant callVariant, boolean nonVirtual, CEntryPointData entryPointData) {
+    private static void registerInterpreterJNIUpcallWrapperMethod(FeatureImpl.BeforeAnalysisAccessImpl access, CallVariant callVariant, boolean nonVirtual, CEntryPointData entryPointData) {
         InterpreterJNIUpcallWrapperMethod wrapper = new InterpreterJNIUpcallWrapperMethod(callVariant, nonVirtual, access.getUniverse().getOriginalMetaAccess(), access.getBigBang()
                         .getWordTypes());
         AnalysisMethod analysisWrapper = access.getUniverse().lookup(wrapper);
         access.getBigBang().addRootMethod(analysisWrapper, true, "Registered in " + CremaFeature.class);
         analysisWrapper.registerAsNativeEntryPoint(entryPointData);
-        return analysisWrapper;
+        InterpreterHostedSupportImpl.singleton().registerJNIUpcallWrapper(callVariant, nonVirtual, analysisWrapper);
     }
 
     @Override
@@ -372,12 +363,6 @@ public class CremaFeature implements InternalFeature {
             accessImpl.registerAsImmutable(InterpreterForeignFunctionsSupport.singleton());
             InterpreterForeignFunctionsSupport.singleton().setUpcallStubPointer(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterForFFMUpcall)));
         }
-        InterpreterSupport.singleton().setInterpreterJNIUpcallWrapperEntryPoints(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVarargsVirtualWrapper)),
-                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallArrayVirtualWrapper)),
-                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVaListVirtualWrapper)),
-                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVarargsNonVirtualWrapper)),
-                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallArrayNonVirtualWrapper)),
-                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVaListNonVirtualWrapper)));
     }
 
     static int interpreterVTableIndex(HostedMethod method) {
@@ -403,15 +388,6 @@ public class CremaFeature implements InternalFeature {
             guest.invoke(guest.lookupMethod(guest.lookupType(InterpreterForeignFunctionsSupport.class), "setUpcallStubPointer", CFunctionPointer.class), ffi,
                             MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterForFFMUpcall)));
         }
-        var setWrappers = guest.lookupMethod(guest.lookupType(InterpreterSupport.class), "setInterpreterJNIUpcallWrapperEntryPoints",
-                        CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class, CFunctionPointer.class);
-        guest.invoke(setWrappers, GuestImageSingletonSupport.lookup(InterpreterSupport.class),
-                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVarargsVirtualWrapper)),
-                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallArrayVirtualWrapper)),
-                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVaListVirtualWrapper)),
-                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVarargsNonVirtualWrapper)),
-                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallArrayNonVirtualWrapper)),
-                        MethodRefSupport.createGuestMethodPointer(universe.lookup(enterInterpreterJNIUpcallVaListNonVirtualWrapper)));
     }
 
     /**
