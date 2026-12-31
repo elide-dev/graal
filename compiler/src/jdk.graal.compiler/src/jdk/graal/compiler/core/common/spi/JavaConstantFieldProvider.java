@@ -56,6 +56,12 @@ public abstract class JavaConstantFieldProvider implements ConstantFieldProvider
         }
     }
 
+    /** For an image whose String fields have been resolved in a separate VM. */
+    protected JavaConstantFieldProvider(ResolvedJavaField stringValueField, ResolvedJavaField stringHashField) {
+        this.stringValueField = stringValueField;
+        this.stringHashField = stringHashField;
+    }
+
     private static ResolvedJavaField findField(ResolvedJavaType type, String fieldName) {
         ResolvedJavaField[] stringFields = type.getInstanceFields(false);
         for (ResolvedJavaField field : stringFields) {

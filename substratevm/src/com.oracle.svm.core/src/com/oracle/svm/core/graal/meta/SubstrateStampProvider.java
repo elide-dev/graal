@@ -35,6 +35,7 @@ import jdk.graal.compiler.nodes.spi.StampProvider;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class SubstrateStampProvider implements StampProvider {
 
@@ -43,7 +44,11 @@ public class SubstrateStampProvider implements StampProvider {
     private final AbstractPointerStamp methodPointerAlwaysNullStamp;
 
     public SubstrateStampProvider(MetaAccessProvider metaAccess) {
-        this.hubStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(metaAccess.lookupJavaType(DynamicHub.class)));
+        this(metaAccess.lookupJavaType(DynamicHub.class));
+    }
+
+    public SubstrateStampProvider(ResolvedJavaType hubType) {
+        this.hubStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(hubType));
         this.methodPointerStamp = SubstrateMethodRefStamp.pointerNonNull();
         this.methodPointerAlwaysNullStamp = SubstrateMethodRefStamp.pointerAlwaysNull();
     }

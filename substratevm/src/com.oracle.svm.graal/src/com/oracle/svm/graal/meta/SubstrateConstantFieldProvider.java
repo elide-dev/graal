@@ -39,6 +39,10 @@ public class SubstrateConstantFieldProvider extends JavaConstantFieldProvider {
         super(metaAccess);
     }
 
+    SubstrateConstantFieldProvider(SubstrateField value, SubstrateField hash) {
+        super(value, hash);
+    }
+
     @Override
     public <T> T readConstantField(ResolvedJavaField javaField, ConstantFieldTool<T> tool) {
         SubstrateField field = (SubstrateField) javaField;

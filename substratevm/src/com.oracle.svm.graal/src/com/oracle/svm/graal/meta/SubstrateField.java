@@ -72,21 +72,29 @@ public class SubstrateField implements SharedField {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateField(AnalysisField aField, HostedStringDeduplication stringTable) {
+        this(stringTable.deduplicate(aField.getName(), true), runtimeModifiers(aField), aField.hashCode());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static int runtimeModifiers(AnalysisField aField) {
         VMError.guarantee(!aField.isInternal(), "Internal fields are not supported for JIT compilation");
+        // AliasField removes final for AOT compilation. Runtime compilation sees the final value.
+        ResolvedJavaField original = OriginalFieldProvider.getOriginalField(aField);
+        return aField.getModifiers() | (original != null && original.isFinal() ? Modifier.FINAL : 0);
+    }
 
-        /*
-         * AliasField removes the "final" modifier for AOT compilation because the recomputed value
-         * is not guaranteed to be known yet. But for runtime compilation, we know that we can treat
-         * the field as "final".
-         */
-        ResolvedJavaField oField = OriginalFieldProvider.getOriginalField(aField);
-        boolean injectFinalForRuntimeCompilation = oField != null && oField.isFinal();
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private SubstrateField(String name, int modifiers, int hashCode) {
+        this.name = name;
+        this.modifiers = modifiers;
+        this.hashCode = hashCode;
+    }
 
-        this.modifiers = aField.getModifiers() |
-                        (injectFinalForRuntimeCompilation ? Modifier.FINAL : 0);
-
-        this.name = stringTable.deduplicate(aField.getName(), true);
-        this.hashCode = aField.hashCode();
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static SubstrateField createInGuest(String name, int modifiers, int hashCode, SubstrateType type, SubstrateType declaringClass) {
+        var field = new SubstrateField(name, modifiers, hashCode);
+        field.setLinks(type, declaringClass);
+        return field;
     }
 
     /**

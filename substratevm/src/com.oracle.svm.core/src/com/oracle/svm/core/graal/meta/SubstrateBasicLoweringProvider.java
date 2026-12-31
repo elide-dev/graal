@@ -120,6 +120,7 @@ import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLoweringProvider implements SubstrateLoweringProvider {
 
@@ -134,14 +135,20 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     public SubstrateBasicLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider,
                     TargetDescription target, VectorArchitecture vectorArchitecture) {
+        this(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, vectorArchitecture, metaAccess.lookupJavaType(DynamicHub.class),
+                        new SubstrateWordTypes(metaAccess, SubstrateTarget.getWordKind()));
+    }
+
+    protected SubstrateBasicLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
+                    MetaAccessExtensionProvider metaAccessExtensionProvider, TargetDescription target, VectorArchitecture vectorArchitecture, ResolvedJavaType hubType, WordTypes wordTypes) {
         super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, true, vectorArchitecture);
         lowerings = new HashMap<>();
 
-        AbstractObjectStamp hubRefStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(metaAccess.lookupJavaType(DynamicHub.class)));
+        AbstractObjectStamp hubRefStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(hubType));
         hubRefStamp = SubstrateNarrowOopStamp.compressed(hubRefStamp, ReferenceAccess.singleton().getCompressEncoding());
         hubStamp = hubRefStamp;
         dynamicHubOffsets = DynamicHubOffsets.forHostedCompilation();
-        wordTypes = new SubstrateWordTypes(metaAccess, SubstrateTarget.getWordKind());
+        this.wordTypes = wordTypes;
     }
 
     @Override
