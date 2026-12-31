@@ -36,6 +36,7 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -60,6 +61,8 @@ public interface SharedArenaSupport {
     void registerSafeArenaAccessorClass(AnalysisMetaAccess metaAccess, Class<?> klass);
 
     void registerSafeArenaAccessorsForRuntimeCompilation(Function<ResolvedJavaMethod, ResolvedJavaMethod> createMethod, Function<ResolvedJavaType, ResolvedJavaType> createType);
+
+    void registerGuestSafeArenaAccessors(Function<ResolvedJavaMethod, JavaConstant> createMethod, Function<ResolvedJavaType, JavaConstant> createType);
 
     static boolean isScopedMethod(ResolvedJavaMethod method) {
         ResolvedJavaMethod originalMethod = OriginalMethodProvider.getOriginalMethod(method);

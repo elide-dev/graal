@@ -60,6 +60,7 @@ import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterHeapLayout;
 import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
@@ -140,8 +141,6 @@ public class SubstrateMethod implements SharedRuntimeMethod {
         imageCodeInfo = codeInfo;
         encodedLineNumberTable = EncodedLineNumberTable.encode(original.getLineNumberTable());
 
-        assert !GuestAnnotationAccess.isAnnotationPresent(original, CEntryPoint.class) : "Can't compile entry point method";
-
         modifiers = original.getModifiers();
         name = stringTable.deduplicate(original.getName(), true);
 
@@ -155,9 +154,15 @@ public class SubstrateMethod implements SharedRuntimeMethod {
         hashCode = original.hashCode();
         encodedGraphStartOffset = -1;
 
+        flags = computeFlags(original);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static int computeFlags(AnalysisMethod original) {
+        assert !GuestAnnotationAccess.isAnnotationPresent(original, CEntryPoint.class) : "Can't compile entry point method";
         SubstrateCallingConventionKind callingConventionKind = ExplicitCallingConvention.Util.getCallingConventionKind(original, original.isNativeEntryPoint());
         boolean isLambdaFormCompiled = AnalysisMetaAccessExtensionProvider.isLambdaFormCompiledMethod(original);
-        flags = makeFlag(original.isBridge(), FLAG_BIT_BRIDGE) |
+        return makeFlag(original.isBridge(), FLAG_BIT_BRIDGE) |
                         makeFlag(original.hasNeverInlineDirective(), FLAG_BIT_NEVER_INLINE) |
                         makeFlag(UninterruptibleAnnotationUtils.isUninterruptible(original), FLAG_BIT_UNINTERRUPTIBLE) |
                         makeFlag(SubstrateSafepointInsertionPhase.needSafepointCheck(original), FLAG_BIT_NEEDS_SAFEPOINT_CHECK) |
@@ -170,16 +175,25 @@ public class SubstrateMethod implements SharedRuntimeMethod {
     }
 
     /**
-     * Must only be called at run-time from Ristretto.
+     * Create a method from encoded metadata in the guest or at run time in Ristretto.
      */
     protected SubstrateMethod(int flags, byte[] encodedLineNumberTable, int modifiers, String name, int hashCode, ImageCodeInfo imageCodeInfo) {
-        assert SubstrateOptions.useRistretto() : "Must only be initialized at runtime by ristretto";
+        assert SubstrateUtil.HOSTED || SubstrateOptions.useRistretto() : "Must only be initialized at runtime by ristretto";
         this.flags = flags;
         this.encodedLineNumberTable = encodedLineNumberTable;
         this.modifiers = modifiers;
         this.name = name;
         this.hashCode = hashCode;
         this.imageCodeInfo = imageCodeInfo;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static SubstrateMethod createInGuest(int flags, byte[] lines, int modifiers, String name, int hashCode,
+                    SubstrateType holder, SubstrateType[] parameters, SubstrateType result) {
+        SubstrateMethod method = new SubstrateMethod(flags, lines, modifiers, name, hashCode, CodeInfoTable.getCurrentLayerImageCodeCache());
+        method.encodedGraphStartOffset = -1;
+        method.setLinks(new SubstrateSignature(parameters, result), holder, null);
+        return method;
     }
 
     private static int makeFlag(boolean value, int flagBit) {

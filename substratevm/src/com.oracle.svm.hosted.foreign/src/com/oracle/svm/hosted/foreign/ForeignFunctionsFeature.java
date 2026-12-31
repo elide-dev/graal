@@ -515,6 +515,21 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
 
         @Override
+        public void registerGuestSafeArenaAccessors(Function<ResolvedJavaMethod, JavaConstant> createMethod, Function<ResolvedJavaType, JavaConstant> createType) {
+            GuestAccess guest = GuestAccess.get();
+            var runtime = guest.lookupType(ForeignFunctionsRuntime.class);
+            var target = GuestImageSingletonSupport.lookup(runtime);
+            var registerMethod = guest.lookupMethod(runtime, "registerSafeArenaAccessorMethod", ResolvedJavaMethod.class);
+            var registerType = guest.lookupMethod(runtime, "registerSafeArenaAccessorClass", ResolvedJavaType.class);
+            for (var method : getNeverAccessesSharedArenaMethods()) {
+                guest.invoke(registerMethod, target, createMethod.apply(method));
+            }
+            for (var type : getNeverAccessesSharedArena()) {
+                guest.invoke(registerType, target, createType.apply(type));
+            }
+        }
+
+        @Override
         public void registerSafeArenaAccessorsForRuntimeCompilation(Function<ResolvedJavaMethod, ResolvedJavaMethod> objectReplacer, Function<ResolvedJavaType, ResolvedJavaType> createType) {
             for (var method : getNeverAccessesSharedArenaMethods()) {
                 foreignFunctionsRuntime.registerSafeArenaAccessorMethod(objectReplacer.apply(method));
