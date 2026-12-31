@@ -44,6 +44,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.PendingExceptionStateSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.thread.ThreadListenerSupport;
+import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.core.thread.ThreadListener;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
@@ -55,6 +56,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 
@@ -186,6 +188,8 @@ public final class BytecodeHandlerFeature implements InternalFeature {
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
             return;
         }
+        /* Stubs can be parsed during analysis, before the collector assigns offsets. */
+        VMError.guarantee(VMThreadLocalOffsetProvider.getOffset(PendingExceptionStateSupport.getThreadLocal()) >= 0, "Pending exception state thread-local offset is not initialized");
         int maxSlots = maxPendingStateSlots.get();
         boolean sentinel = Options.BytecodeHandlerSlotSentinel.getValue();
         PendingExceptionStateSupport.singleton().setMaxSlots(maxSlots);
