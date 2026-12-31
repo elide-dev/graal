@@ -26,23 +26,35 @@ package com.oracle.svm.test.junit.nativeimage;
 
 import static junit.framework.TestCase.assertTrue;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.impl.Word;
 import org.junit.Test;
 
 import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.core.code.CodeInfoTable;
+import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.jdk.StackTraceUtils;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.test.api.NativeImageBuildArgs;
 
 /**
  * Tests of {@link com.oracle.svm.core.jdk.StackTraceUtils}.
  */
-@NativeImageBuildArgs("--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.graal=ALL-UNNAMED")
+@NativeImageBuildArgs({
+                "--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.graal=ALL-UNNAMED",
+                "--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.code=ALL-UNNAMED",
+                "--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.c=ALL-UNNAMED",
+                "--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.code=ALL-UNNAMED"
+})
 public class StackTraceTests {
 
     enum Type {
@@ -130,6 +142,32 @@ public class StackTraceTests {
     @Test
     public void testGetStacktrace() {
         A.a(Type.GET_STACKTRACE);
+    }
+
+    @Test
+    @NeverInline("Keep the caller whose frame information is queried.")
+    public void testFilteredFrameLookup() {
+        checkCallerFrame();
+    }
+
+    @NeverInline("Read the return address of a real call in the test method.")
+    private static void checkCallerFrame() {
+        CodePointer ip = KnownIntrinsics.readReturnAddress();
+        CodeInfo info = CodeInfoTable.lookupImageCodeInfo(ip);
+        assertTrue(info.isNonNull());
+        FrameInfoQueryResult filtered = CodeInfoTable.lookupCodeInfoQueryResult(info, ip, true).getFrameInfo();
+        FrameInfoQueryResult ordinary = CodeInfoTable.lookupCodeInfoQueryResult(info, ip).getFrameInfo();
+        assertNotNull(ordinary);
+        assertEquals("testFilteredFrameLookup", ordinary.getSourceMethodName());
+        if (((CodeInfoImpl) info).getFrameInfoChunkStates().isNonNull() && !ordinary.hasLocalValueInfo()) {
+            assertNull(filtered);
+            for (FrameInfoQueryResult frame = ordinary; frame != null; frame = frame.getCaller()) {
+                assertTrue(frame.getDeoptMethodAddress().isNull());
+            }
+        } else {
+            assertNotNull(filtered);
+            assertEquals(ordinary.getSourceMethodName(), filtered.getSourceMethodName());
+        }
     }
 
     @NeverInline("Reuse the same physical return addresses at different stack depths.")

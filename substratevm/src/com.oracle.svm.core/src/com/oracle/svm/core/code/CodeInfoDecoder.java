@@ -207,6 +207,10 @@ public final class CodeInfoDecoder {
 
     /** Looks up a PC using the deoptimization entry format of the encoded tables. */
     static void lookupCodeInfo(CodeInfo info, long relativeIP, CodeInfoQueryResult codeInfoQueryResult, ConstantAccess constantAccess) {
+        lookupCodeInfo(info, relativeIP, codeInfoQueryResult, constantAccess, false);
+    }
+
+    static void lookupCodeInfo(CodeInfo info, long relativeIP, CodeInfoQueryResult codeInfoQueryResult, ConstantAccess constantAccess, boolean skipCompactFrames) {
         boolean encodeDeoptReturnValue = DeoptimizationSupport.lazyDeoptimizationEnabled();
         long sizeEncoding = INVALID_SIZE_ENCODING;
         long framePointerSaveAreaOffset = CodeInfoQueryResult.NO_FRAME_POINTER_SAVE_AREA_OFFSET;
@@ -221,7 +225,7 @@ public final class CodeInfoDecoder {
                 codeInfoQueryResult.exceptionOffset = loadExceptionOffset(info, entryOffset, entryFlags);
                 codeInfoQueryResult.referenceMapIndex = loadReferenceMapIndex(info, entryOffset, entryFlags);
                 codeInfoQueryResult.framePointerSaveAreaOffset = framePointerSaveAreaOffset;
-                codeInfoQueryResult.frameInfo = loadFrameInfo(info, relativeIP, entryOffset, entryFlags, constantAccess);
+                codeInfoQueryResult.frameInfo = loadFrameInfo(info, relativeIP, entryOffset, entryFlags, constantAccess, skipCompactFrames);
                 return;
             }
 
@@ -300,7 +304,7 @@ public final class CodeInfoDecoder {
                 codeInfo.encodedFrameSize = sizeEncoding;
                 codeInfo.exceptionOffset = loadExceptionOffset(info, entryOffset, entryFlags);
                 codeInfo.referenceMapIndex = loadReferenceMapIndex(info, entryOffset, entryFlags);
-                codeInfo.frameInfo = loadFrameInfo(info, entryIP, entryOffset, entryFlags, constantAccess);
+                codeInfo.frameInfo = loadFrameInfo(info, entryIP, entryOffset, entryFlags, constantAccess, false);
                 if (CodeInfoFormat.hasDeoptReturnValue(entryFlags, encodeDeoptReturnValue)) {
                     codeInfo.deoptReturnValueIsObject = loadDeoptReturnValueIsObject(info, entryOffset, entryFlags) != 0;
                 }
@@ -522,7 +526,7 @@ public final class CodeInfoDecoder {
         }
     }
 
-    private static FrameInfoQueryResult loadFrameInfo(CodeInfo info, long relativeIP, long entryOffset, int entryFlags, ConstantAccess constantAccess) {
+    private static FrameInfoQueryResult loadFrameInfo(CodeInfo info, long relativeIP, long entryOffset, int entryFlags, ConstantAccess constantAccess, boolean skipCompactFrames) {
         boolean isDeoptEntry;
         switch (extractFI(entryFlags)) {
             case FI_NO_INFO:
@@ -538,7 +542,9 @@ public final class CodeInfoDecoder {
                 throw shouldNotReachHereUnexpectedInput(entryFlags); // ExcludeFromJacocoGeneratedReport
         }
         int frameInfoIndex = loadEncodedFrameInfoIndex(info, relativeIP, entryOffset, entryFlags);
-        CodeInfoAccess.ensureFrameInfoAvailable(info, frameInfoIndex);
+        if (!CodeInfoAccess.prepareFrameInfo(info, frameInfoIndex, true, skipCompactFrames && !isDeoptEntry)) {
+            return CodeInfoQueryResult.NO_FRAME_INFO;
+        }
         return FrameInfoDecoder.decodeFrameInfo(isDeoptEntry, new ReusableTypeReader(CodeInfoAccess.getFrameInfoEncodings(info), frameInfoIndex), info, constantAccess);
     }
 

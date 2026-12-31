@@ -1183,6 +1183,14 @@ public class FrameInfoEncoder {
                                                         info))));
     }
 
+    private long compactEnd = -1;
+
+    /** Exclusive end of the compact slices, including shared frames. Valid after encoding. */
+    public int getCompactEnd() {
+        assert compactEnd >= 0 : "not encoded yet";
+        return NumUtil.safeToInt(compactEnd);
+    }
+
     /** See {@link #getDeoptOnlyStart}. */
     private long deoptOnlyStart = -1;
 
@@ -1198,6 +1206,7 @@ public class FrameInfoEncoder {
     private NonmovableArray<Byte> encodeFrameDatas(Runnable recordActivity) {
         UnsafeArrayTypeWriter encodingBuffer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
         frameMetadata.encodeCompressedData(recordActivity, encodingBuffer, encoders);
+        compactEnd = encodingBuffer.getBytesWritten();
         /*
          * Frames that are read only when deoptimizing go last, so that the frames that ordinary
          * stack walks read are contiguous and the tail can be stored separately.
@@ -1230,6 +1239,7 @@ public class FrameInfoEncoder {
             }
             case CompactFrameData compact -> data.encodedFrameInfoIndex = frameMetadata.getEncodingOffset(compact.frameSliceIndex);
         }
+        assert data.encodedFrameInfoIndex >= 0 && (data.encodedFrameInfoIndex < compactEnd) == (data instanceof CompactFrameData);
     }
 
     /**
