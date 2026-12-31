@@ -55,7 +55,6 @@ import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.shared.util.UnsignedUtils;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
@@ -79,7 +78,7 @@ public final class UnalignedChunkRememberedSet {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static void setObjectStartOffset(HostedByteBufferPointer chunk, UnsignedWord objectStartOffset) {
+    public static void setObjectStartOffset(Pointer chunk, UnsignedWord objectStartOffset) {
         chunk.writeWord(objectStartOffset.subtract(sizeOfObjectStartOffsetField()), objectStartOffset);
     }
 
@@ -119,7 +118,7 @@ public final class UnalignedChunkRememberedSet {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static void enableRememberedSet(HostedByteBufferPointer chunk, UnsignedWord objectSize) {
+    public static void enableRememberedSet(Pointer chunk, UnsignedWord objectSize) {
         CardTable.cleanTable(getCardTableStart(chunk), getCardTableSize(objectSize));
         // The remembered set bit in the header will be set by the code that writes the objects.
     }
