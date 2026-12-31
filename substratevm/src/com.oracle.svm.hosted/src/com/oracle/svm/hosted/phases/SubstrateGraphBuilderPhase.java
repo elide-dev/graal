@@ -71,9 +71,10 @@ public class SubstrateGraphBuilderPhase extends SharedGraphBuilderPhase {
         protected void genGetStatic(int cpi, int opcode) {
             /*
              * Word plugins read these locations before delayed folds run. Preserve the identity
-             * of the compiler's locations across the guest bytecodes and the builder's lowering.
+             * of the compiler's locations across the guest bytecodes and the builder's lowering,
+             * including when the application also has a runtime compiler.
              */
-            if (parsingBuilderSnippet() && constantPool.lookupField(cpi, method, opcode) instanceof ResolvedJavaField field) {
+            if (parsingIntrinsic() && method instanceof AnalysisMethod && GuestAccess.get().isFullyIsolated() && constantPool.lookupField(cpi, method, opcode) instanceof ResolvedJavaField field) {
                 if (field.getName().equals("SNIPPET_COUNTER_LOCATION") && field.getDeclaringClass().equals(getMetaAccess().lookupJavaType(SnippetCounterNode.class))) {
                     addPush(JavaKind.Object, ConstantNode.forConstant(getSnippetReflection().forObject(SnippetCounterNode.SNIPPET_COUNTER_LOCATION), getMetaAccess()));
                     return;

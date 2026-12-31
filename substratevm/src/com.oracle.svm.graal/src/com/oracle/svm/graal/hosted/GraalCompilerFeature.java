@@ -44,6 +44,8 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.serviceprovider.GlobalAtomicLong;
@@ -97,7 +99,19 @@ public class GraalCompilerFeature implements InternalFeature {
         private final AtomicInteger nextId = new AtomicInteger();
 
         void register(BeforeAnalysisAccess access) {
-            access.registerFieldValueTransformer(ReflectionUtil.lookupField(GlobalAtomicLong.class, "addressSupplier"), this);
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                // The address supplier owns a global data relocation in the application heap.
+                // Create it alongside its counter, without exporting the counter to the builder.
+                var counter = guest.lookupType(GlobalAtomicLong.class);
+                var field = JVMCIReflectionUtil.getUniqueDeclaredField(counter, "addressSupplier");
+                var initialValue = guest.lookupMethod(counter, "getInitialValue");
+                var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(GlobalLongSupplier.class), guest.elements.primitiveLong);
+                ((FeatureImpl.BeforeAnalysisAccessImpl) access).registerFieldValueTransformer(field,
+                                (receiver, originalValue) -> guest.invoke(constructor, null, guest.invoke(initialValue, receiver)));
+            } else {
+                access.registerFieldValueTransformer(ReflectionUtil.lookupField(GlobalAtomicLong.class, "addressSupplier"), this);
+            }
         }
 
         @Override

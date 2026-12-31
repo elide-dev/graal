@@ -77,12 +77,12 @@ public final class UnbackedObjectConstants {
     }
 
     /**
-     * Returns the placeholder for {@code constant}, which must not be backed by a hosted object.
-     * Every call for the same constant returns the same placeholder, so that object constants that
-     * wrap it are equal, as they are for the same hosted object.
+     * Returns the placeholder for a constant that has no object in the builder VM. This includes
+     * guest-backed constants in an isolated build. Reuse the token across graph encodings so
+     * constants that refer to the same object compare equal.
      */
     public static Placeholder canonicalPlaceholderFor(ImageHeapConstant constant) {
-        VMError.guarantee(!constant.isBackedByHostedObject(), "Constant is backed by a hosted object: %s", constant);
+        VMError.guarantee(!constant.isBackedByHostedObject() || GuestAccess.get().isFullyIsolated(), "Constant is backed by a builder object: %s", constant);
         ImageHeapConstant uncompressed = (ImageHeapConstant) CompressibleConstant.uncompress(constant);
         return ImageSingletons.lookup(UnbackedObjectConstants.class).canonicalPlaceholders.computeIfAbsent(uncompressed, Placeholder::new);
     }

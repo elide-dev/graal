@@ -90,6 +90,9 @@ public class FeatureHandler extends FeatureHandlerBase {
 
     static void prepareNativeBuilder(ImageClassLoader loader, Feature.BeforeAnalysisAccess access) {
         NativeBuilderFeatures.registerDependencies();
+        if (SubstrateOptions.useRistretto()) {
+            ((FeatureImpl.BeforeAnalysisAccessImpl) access).getFeatureHandler().registerRistrettoDependencies();
+        }
         Class<?>[] candidates = discover(loader).toArray(Class<?>[]::new);
         for (Class<?> candidate : candidates) {
             if (NativeBuilderFeatures.supports(candidate) && !Modifier.isAbstract(GuestAccess.get().lookupType(candidate).getModifiers())) {
@@ -97,6 +100,21 @@ public class FeatureHandler extends FeatureHandlerBase {
             }
         }
         access.registerFieldValueTransformer(ReflectionUtil.lookupField(FeatureHandler.class, "builderCandidates"), (receiver, original) -> candidates);
+    }
+
+    private void registerRistrettoDependencies() {
+        // The compiler features required by Ristretto are not automatic features. Follow the
+        // bootstrap graph in reverse registration order (dependents before dependencies).
+        // Only constructors cross into the generator. Each application creates fresh features.
+        var required = new LinkedHashSet<Class<?>>();
+        for (Feature feature : featureInstances.reversed()) {
+            if (feature.getClass().getName().equals(NativeBuilderFeatures.RISTRETTO_FEATURE) || required.contains(feature.getClass())) {
+                required.addAll(feature.getRequiredFeatures());
+            }
+        }
+        for (Class<?> dependency : required) {
+            RuntimeReflection.registerForReflectiveInstantiation(dependency);
+        }
     }
 
     public static class Options {
