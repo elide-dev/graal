@@ -36,6 +36,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.APIOption;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -54,7 +55,6 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -120,7 +120,7 @@ public final class AssertionsSupport {
     /** Error text used when a runtime assertions option value is empty. */
     private static final String EMPTY_OPTION_VALUE_MSG = "Empty RuntimeAssertions option value";
 
-    @Fold
+    @GuestFold
     public static AssertionsSupport singleton() {
         return ImageSingletons.lookup(AssertionsSupport.class);
     }
@@ -140,11 +140,16 @@ public final class AssertionsSupport {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     public AssertionsSupport() {
+        this(Options.RuntimeAssertions.getValue().values().toArray(String[]::new), Options.RuntimeSystemAssertions.getValue());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private AssertionsSupport(String[] directives, boolean systemAssertions) {
         Map<String, Boolean> packageStatus = new HashMap<>();
         Map<String, Boolean> classStatus = new HashMap<>();
         boolean tmpDefaultAssertionStatus = false;
 
-        for (String option : Options.RuntimeAssertions.getValue().values()) {
+        for (String option : directives) {
             VMError.guarantee(!option.isEmpty(), EMPTY_OPTION_VALUE_MSG);
 
             char prefix = option.charAt(0);
@@ -164,7 +169,7 @@ public final class AssertionsSupport {
         buildTimePackageAssertionStatus = Map.copyOf(packageStatus);
         buildTimeClassAssertionStatus = Map.copyOf(classStatus);
         buildTimeDefaultAssertionStatus = tmpDefaultAssertionStatus;
-        buildTimeSystemAssertionStatus = Options.RuntimeSystemAssertions.getValue();
+        buildTimeSystemAssertionStatus = systemAssertions;
         /* Runtime assertion state is intentionally independent of the image build options. */
         runtimePackageAssertionStatus = new HashMap<>();
         runtimeClassAssertionStatus = new HashMap<>();
