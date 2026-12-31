@@ -38,8 +38,8 @@ import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.nodes.FloatingWordCastNode;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.nodes.NewPodInstanceNode;
@@ -193,7 +193,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
 
     @Override
     protected GuardingNode createNegativeArrayLengthGuard(AbstractNewArrayNode newArray, LogicNode condition, LoweringTool tool) {
-        if (!SubstrateUtil.HOSTED) {
+        if (!SubstrateBackend.isAOTCompilation()) {
             return tool.createGuard(newArray, condition, jdk.vm.ci.meta.DeoptimizationReason.RuntimeConstraint, jdk.vm.ci.meta.DeoptimizationAction.None,
                             jdk.vm.ci.meta.SpeculationLog.NO_SPECULATION, true, null);
         }
@@ -225,7 +225,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         assert field.isStatic();
         Object staticFieldBase = field.getStaticFieldBaseForRuntimeLoadedClass();
         if (staticFieldBase != null) {
-            assert !SubstrateUtil.HOSTED && SubstrateOptions.useRistretto();
+            assert !SubstrateBackend.isAOTCompilation() && SubstrateOptions.useRistretto();
             SnippetReflectionProvider snippetReflection = tool.getSnippetReflection();
             JavaConstant constant = snippetReflection.forObject(staticFieldBase);
             return ConstantNode.forConstant(constant, tool.getMetaAccess(), graph);
