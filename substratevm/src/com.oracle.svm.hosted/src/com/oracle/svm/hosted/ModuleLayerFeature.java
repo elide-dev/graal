@@ -78,7 +78,6 @@ import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.LayeredModuleSingleton;
 import com.oracle.svm.core.jdk.Resources;
-import com.oracle.svm.core.jdk.RuntimeModuleSupport;
 import com.oracle.svm.core.util.HostedSubstrateUtil;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.jdk.ResetModuleReferenceLocation;
@@ -181,6 +180,10 @@ public class ModuleLayerFeature implements InternalFeature {
             registerGuestClassModules(accessImpl);
             accessImpl.imageClassLoader.setResourceModuleLookup(moduleLayerFeatureUtils::moduleForGuestType, moduleLayerFeatureUtils::findImageModule, isolated::module);
         } else {
+            if (ImageLayerBuildingSupport.lastImageBuild()) {
+                // Application-layer singleton keys must match the concrete implementation class.
+                ImageSingletons.add(RuntimeBootLayer.class, new RuntimeBootLayer());
+            }
             accessImpl.registerTypedObjectReplacer(source -> replaceHostedModules(source, accessImpl), Module.class, Class.class, DynamicHub.class);
         }
     }
@@ -377,7 +380,7 @@ public class ModuleLayerFeature implements InternalFeature {
 
     /**
      * Generate a temporary module layer to serve as a prototype object for
-     * {@link RuntimeModuleSupport}.bootLayer. The value doesn't need to actually be set in the
+     * {@link RuntimeBootLayer}.bootLayer. The value doesn't need to actually be set in the
      * field, just scanned such that the analysis sees the deep type hierarchy. The field value
      * wouldn't be processed during analysis anyway since the field is annotated with
      * {@link UnknownObjectField}, only the field declared type is injected in the type flow graphs.
@@ -497,7 +500,7 @@ public class ModuleLayerFeature implements InternalFeature {
              * the builder layer would give newly defined classes different module identities from
              * their already loaded superclasses.
              */
-            RuntimeModuleSupport.singleton().setBootLayer(runtimeBootLayer);
+            ImageSingletons.lookup(RuntimeBootLayer.class).setBootLayer(runtimeBootLayer);
         }
         bootLayer = runtimeBootLayer;
         if (isolated == null) {
