@@ -100,14 +100,20 @@ class MynaTests:
         self.build(main, '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.posix.headers=ALL-UNNAMED')
         run('./app', library)
 
-    def loader(self):
+    def loader(self, generate=None):
         self.generate(HERE / 'calls.seam')
         library = self.targets()
         self.compile('classes', ['generated'], ['generated/DynCall.java', HERE / 'MynaLoaderTest.java'])
+        metadata = Path('classes/META-INF/native-image/terminus/myna')
+        metadata.mkdir(parents=True, exist_ok=True)
+        shutil.copy(HERE / 'reachability-metadata.json', metadata)
         libc = Path(run('cc', '-print-file-name=libc.so.6', capture=True).strip()).resolve(strict=True)
         main = 'probe.myna.MynaLoaderTest'
         self.reference(main, libc, library)
-        self.build(main)
+        if generate is None:
+            self.build(main)
+        else:
+            generate(['-Ob', '--enable-native-access=ALL-UNNAMED', '-cp', 'classes', '-o', 'app', main])
         run('./app', libc, library)
 
     def binding(self):

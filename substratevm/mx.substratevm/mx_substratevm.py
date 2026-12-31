@@ -912,6 +912,19 @@ def _verify_guest_runtime_bytecodes():
                     mx.abort(f'Snippet class missing from the Native Image guest archive: {name}')
 
 
+@mx.command(suite.name, 'terminus-builder', usage_msg='[--hosted]')
+def terminus_builder(args):
+    """Check the Linux AMD64 Elide CE generator with the pinned Myna loader and native clients."""
+    if not mx.is_linux() or mx.get_arch() != 'amd64':
+        mx.abort('The compiled Terminus builder checks require Linux AMD64 with glibc.')
+    parser = ArgumentParser(prog='mx terminus-builder')
+    parser.add_argument('--hosted', action='store_true', help='Run the same checks with the JVM-hosted generator.')
+    options = parser.parse_args(args)
+    script = join(suite.dir, '..', 'ci', 'elide', 'check-terminus-builder.py')
+    mx.run([sys.executable, script, _vm_home(None), '--hosted' if options.hosted else '--without-hotspot',
+            '--trust', '--foreign', '--libraries', '--myna-loader', *myna_inputs()])
+
+
 @mx.command(suite.name, 'terminus-myna', usage_msg='[--host] [posix|loader|binding|generic|callbacks ...]')
 def terminus_myna(args):
     """Exercise the pinned Myna generator and Linux AMD64 FFI bindings in Native Image."""

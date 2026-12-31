@@ -1,0 +1,12 @@
+{
+  "foreign": {
+    "downcalls": [{ "returnType": "jint", "parameterTypes": ["jint"] }],
+    "upcalls": [{ "returnType": "jint", "parameterTypes": ["jint"] }]
+  },
+  "reflection": [
+    {
+      "type": "java.util.function.IntUnaryOperator",
+      "methods": [{ "name": "applyAsInt", "parameterTypes": ["int"] }]
+    }
+  ]
+}
