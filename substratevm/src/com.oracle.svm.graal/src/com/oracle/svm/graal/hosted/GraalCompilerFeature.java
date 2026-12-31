@@ -27,18 +27,19 @@ package com.oracle.svm.graal.hosted;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
-import java.util.function.BooleanSupplier;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.c.GlobalLongSupplier;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.RuntimeCompilation;
-import com.oracle.svm.graal.GraalCompilerSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.graal.GraalCompilerSupport;
+import com.oracle.svm.graal.substitutions.GraalSubstitutions;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -50,6 +51,7 @@ import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.serviceprovider.GlobalAtomicLong;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 /**
@@ -63,10 +65,17 @@ public class GraalCompilerFeature implements InternalFeature {
         ImageSingletons.add(GraalCompilerFeature.class, this);
     }
 
-    public static final class IsEnabled implements BooleanSupplier {
-        @Override
-        public boolean getAsBoolean() {
-            return ImageSingletons.contains(GraalCompilerFeature.class);
+    @Override
+    public void afterRegistration(AfterRegistrationAccess access) {
+        // The VM that discovers substitutions must evaluate their conditions before duringSetup.
+        boolean runtimeCompilation = RuntimeCompilation.isEnabled();
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(GraalSubstitutions.class);
+            var ctor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveBoolean);
+            GuestImageSingletonSupport.add(type, guest.invoke(ctor, null, JavaConstant.forBoolean(runtimeCompilation)));
+        } else {
+            ImageSingletons.add(GraalSubstitutions.class, new GraalSubstitutions(runtimeCompilation));
         }
     }
 
