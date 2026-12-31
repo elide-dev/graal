@@ -56,6 +56,7 @@ import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
 
@@ -69,20 +70,19 @@ public final class BootClassRegistry extends AbstractRuntimeClassRegistry {
         public static final HostedOptionKey<Boolean> WarnOnUnavailableBootClassLoader = new HostedOptionKey<>(true);
     }
 
-    private static final String SUPPRESS_WARNING_OPTION = SubstrateOptionsParser.commandArgument(Options.WarnOnUnavailableBootClassLoader, "-");
-    private static final String JRTFS_UNAVAILABLE_MESSAGE = String.format("""
-                    The boot class loader is unavailable. In order to allow loading classes from the boot class loader, you must:
-                    - Build the image with %s
-                    - Set the `java.home` system property at run-time.
-                      This can be done as a run-time command line argument `-Djava.home=`, or programmatically with `System.setProperty("java.home", ...`
-                    To suppress this warning instead, build the image with %s.""",
-                    SubstrateOptionsParser.commandArgument(AllowJRTFileSystem, "+"), SUPPRESS_WARNING_OPTION).replace("\n", System.lineSeparator());
+    // The guest constructs the boot registry before analysis. Only the builder has the
+    // option descriptors needed to format diagnostics, so fold the text at its use sites.
+    @Fold
+    static String unavailableMessage(boolean jrtDisabled) {
+        String suppressWarning = SubstrateOptionsParser.commandArgument(Options.WarnOnUnavailableBootClassLoader, "-");
+        String jrtOption = jrtDisabled ? "- Build the image with " + SubstrateOptionsParser.commandArgument(AllowJRTFileSystem, "+") + "\n" : "";
+        return String.format("""
+                        The boot class loader is unavailable. In order to allow loading classes from the boot class loader, you must:
+                        %s- Set the `java.home` system property at run-time.
+                          This can be done as a run-time command line argument `-Djava.home=`, or programmatically with `System.setProperty("java.home", ...`
+                        To suppress this warning instead, build the image with %s.""", jrtOption, suppressWarning).replace("\n", System.lineSeparator());
+    }
 
-    private static final String JAVA_HOME_UNAVAILABLE_MESSAGE = String.format("""
-                    The boot class loader is unavailable. In order to allow loading classes from the boot class loader, you must:
-                    - Set the `java.home` system property at run-time.
-                      This can be done as a run-time command line argument `-Djava.home=`, or programmatically with `System.setProperty("java.home", ...`
-                    To suppress this warning instead, build the image with %s.""", SUPPRESS_WARNING_OPTION).replace("\n", System.lineSeparator());
     private static final Object NO_JRT_FS = new Object();
     private volatile Object jrtFS;
 
@@ -103,7 +103,7 @@ public final class BootClassRegistry extends AbstractRuntimeClassRegistry {
                 if ((maybeFs = jrtFS) == null) {
                     if (JRTSupport.getBootJavaHome() == null) {
                         if (Options.WarnOnUnavailableBootClassLoader.getValue()) {
-                            LogUtils.warning(JAVA_HOME_UNAVAILABLE_MESSAGE);
+                            LogUtils.warning(unavailableMessage(false));
                         }
                         jrtFS = NO_JRT_FS;
                     } else {
@@ -113,7 +113,7 @@ public final class BootClassRegistry extends AbstractRuntimeClassRegistry {
                             if (AllowJRTFileSystem.getValue()) {
                                 LogUtils.warning("Failed to open JRT FS with java.home set and AllowJRTFileSystem enabled: " + e);
                             } else if (Options.WarnOnUnavailableBootClassLoader.getValue()) {
-                                LogUtils.warning(JRTFS_UNAVAILABLE_MESSAGE);
+                                LogUtils.warning(unavailableMessage(true));
                             }
                             jrtFS = NO_JRT_FS;
                         }

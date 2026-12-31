@@ -83,7 +83,7 @@ public abstract class HostVM {
     protected final ClassLoader classLoader;
     protected final List<BiConsumer<AnalysisMethod, StructuredGraph>> methodAfterBytecodeParsedListeners;
     protected final List<BiConsumer<AnalysisMethod, StructuredGraph>> methodAfterParsingListeners;
-    private final List<BiConsumer<DuringAnalysisAccess, Class<?>>> classReachabilityListeners;
+    private final List<BiConsumer<DuringAnalysisAccess, ResolvedJavaType>> classReachabilityListeners;
     protected HostedProviders providers;
 
     protected HostVM(OptionValues options, ClassLoader classLoader) {
@@ -123,6 +123,11 @@ public abstract class HostVM {
     }
 
     public void registerClassReachabilityListener(BiConsumer<DuringAnalysisAccess, Class<?>> listener) {
+        registerTypeReachabilityListener((access, type) -> listener.accept(access, OriginalClassProvider.getJavaClass(type)));
+    }
+
+    /** Listens for reachable original types without requiring a mirror in the builder VM. */
+    public void registerTypeReachabilityListener(BiConsumer<DuringAnalysisAccess, ResolvedJavaType> listener) {
         classReachabilityListeners.add(listener);
     }
 
@@ -131,8 +136,8 @@ public abstract class HostVM {
             if (type.isReachable() && !type.getReachabilityListenerNotified()) {
                 type.setReachabilityListenerNotified(true);
 
-                for (BiConsumer<DuringAnalysisAccess, Class<?>> listener : classReachabilityListeners) {
-                    listener.accept(access, OriginalClassProvider.getJavaClass(type));
+                for (BiConsumer<DuringAnalysisAccess, ResolvedJavaType> listener : classReachabilityListeners) {
+                    listener.accept(access, OriginalClassProvider.getOriginalType(type));
                 }
             }
         }
