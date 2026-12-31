@@ -1600,7 +1600,8 @@ public class SubstrateGraphBuilderPlugins {
         });
     }
 
-    private static ResolvedJavaMethod lookupInCurrentUniverse(MetaAccessProvider metaAccess, ResolvedJavaMethod method) {
+    /** Resolve a guest method in the analysis or hosted universe used by this plugin. */
+    public static ResolvedJavaMethod lookupInCurrentUniverse(MetaAccessProvider metaAccess, ResolvedJavaMethod method) {
         if (metaAccess instanceof UniverseMetaAccess universeMetaAccess) {
             ResolvedJavaMethod wrappedMethod = lookupInCurrentUniverse(universeMetaAccess.getWrapped(), method);
             return universeMetaAccess.getUniverse().lookup(wrappedMethod);
