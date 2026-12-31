@@ -388,7 +388,7 @@ public final class RistrettoCompilationManager {
             compilerExceptions.add(e);
         } finally {
             // even if we fail we want to record the compilation
-            if (TestingBackdoor.recordUninstallTasks()) {
+            if (RistrettoOptions.includeTestHooks() && TestingBackdoor.recordUninstallTasks()) {
                 performedCompilations.add(task);
             }
             task.markCompleted();
