@@ -2983,16 +2983,15 @@ public final class Meta extends ContextAccessImpl
      */
     public Klass resolveSymbolOrFail(Symbol<Type> type, @JavaType(ClassLoader.class) StaticObject classLoader, StaticObject protectionDomain) {
         assert classLoader != null : "use StaticObject.NULL for BCL";
-        // Resolution only resolves references. Bypass loading for primitives.
-        Klass k = resolvePrimitive(type);
-        if (k != null) {
-            return k;
+        // Strip every dimension at once. Recursing on a dynamic descriptor makes partial
+        // evaluation inline this method indefinitely when resolving interop signatures.
+        boolean array = TypeSymbols.isArray(type);
+        Symbol<Type> elementalType = array ? getTypes().getElementalType(type) : type;
+        Klass elemental = resolvePrimitive(elementalType);
+        if (elemental == null) {
+            elemental = loadKlassOrFail(elementalType, classLoader, protectionDomain);
         }
-        if (TypeSymbols.isArray(type)) {
-            Klass elemental = resolveSymbolOrFail(getTypes().getElementalType(type), classLoader, protectionDomain);
-            return elemental.getArrayKlass(TypeSymbols.getArrayDimensions(type));
-        }
-        return loadKlassOrFail(type, classLoader, protectionDomain);
+        return array ? elemental.getArrayKlass(TypeSymbols.getArrayDimensions(type)) : elemental;
     }
 
     /**
