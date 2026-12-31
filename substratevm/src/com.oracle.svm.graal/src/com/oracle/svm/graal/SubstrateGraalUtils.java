@@ -282,7 +282,9 @@ public class SubstrateGraalUtils {
      */
     public static JavaConstant hostedToRuntime(ImageHeapConstant heapConstant, ConstantReflectionProvider constantReflection) {
         JavaConstant hostedConstant = heapConstant.getHostedObject();
-        if (hostedConstant == null) {
+        // A guest-backed constant has an object in Espresso, but none in the builder VM.
+        // Retain its identity for the graph decoder without materializing the guest object.
+        if (hostedConstant == null || GuestAccess.get().isFullyIsolated()) {
             return SubstrateObjectConstant.forObject(UnbackedObjectConstants.canonicalPlaceholderFor(heapConstant), constantReflection.identityHashCode(heapConstant));
         }
         VMError.guarantee(hostedConstant.getJavaKind().isObject() && !hostedConstant.isDefaultForKind() && !(hostedConstant instanceof ImageHeapConstant),

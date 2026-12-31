@@ -25,6 +25,8 @@
 package com.oracle.svm.core.meta;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Objects;
 
 import org.graalvm.collections.EconomicMap;
@@ -33,6 +35,7 @@ import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.SubstrateOptions;
@@ -49,6 +52,7 @@ import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -131,6 +135,21 @@ public final class MethodRefSupport {
     /** Initializers and native entry points require an absolute address in either dispatch mode. */
     public static JavaConstant createGuestMethodPointer(ResolvedJavaMethod method) {
         return createGuestMethodRef(method, false);
+    }
+
+    /**
+     * Invoke a guest initializer with absolute entry points. The symbolic relocations must stay
+     * in the guest until linking, even when ordinary dispatch uses relative offsets.
+     */
+    public static void initializeGuestPointers(MetaAccessProvider metaAccess, Class<?> owner, String initializer, Method... entries) {
+        GuestAccess guest = GuestAccess.get();
+        Class<?>[] parameters = new Class<?>[entries.length];
+        Arrays.fill(parameters, CFunctionPointer.class);
+        JavaConstant[] pointers = new JavaConstant[entries.length];
+        for (int i = 0; i < entries.length; i++) {
+            pointers[i] = createGuestMethodPointer(metaAccess.lookupJavaMethod(entries[i]));
+        }
+        guest.invoke(guest.lookupMethod(guest.lookupType(owner), initializer, parameters), null, pointers);
     }
 
     public static JavaConstant asGuestReference(MethodRef reference) {

@@ -37,6 +37,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.deopt.DeoptReturnStack;
@@ -64,6 +65,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.options.OptionValues;
@@ -101,6 +103,7 @@ public final class DeoptimizationFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             ImageSingletons.add(DeoptimizationSupport.class, new DeoptimizationSupport());
+            GuestImageSingletonSupport.installRuntimeInstance(DeoptimizationSupport.class, DeoptimizationSupport.class);
         }
         /* Counters for deoptimization. */
         ImageSingletons.add(DeoptimizationCounters.class, new DeoptimizationCounters());
@@ -167,8 +170,20 @@ public final class DeoptimizationFeature implements InternalFeature {
     public void beforeCompilation(BeforeCompilationAccess a) {
         CompilationAccessImpl config = (CompilationAccessImpl) a;
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            config.registerAsImmutable(ImageSingletons.lookup(DeoptimizationSupport.class));
             HostedMetaAccess metaAccess = config.getMetaAccess();
+            if (GuestAccess.get().isFullyIsolated()) {
+                MethodRefSupport.initializeGuestPointers(metaAccess, DeoptimizationSupport.class, "setEagerDeoptStubPointer", eagerDeoptStubMethod);
+                if (Deoptimizer.Options.LazyDeoptimization.getValue()) {
+                    MethodRefSupport.initializeGuestPointers(metaAccess, DeoptimizationSupport.class, "setLazyDeoptStubPrimitiveReturnPointer", lazyDeoptStubPrimitiveReturnMethod);
+                    MethodRefSupport.initializeGuestPointers(metaAccess, DeoptimizationSupport.class, "setLazyDeoptStubObjectReturnPointer", lazyDeoptStubObjectReturnMethod);
+                }
+                if (DeoptReturnStack.enabled()) {
+                    MethodRefSupport.initializeGuestPointers(metaAccess, DeoptimizationSupport.class, "setDeoptReturnTrampolinePointers", rewriteStackStubMethod, deoptReturnTrampolineTargetMethod);
+                }
+                config.registerAsImmutable(GuestImageSingletonSupport.lookup(DeoptimizationSupport.class));
+                return;
+            }
+            config.registerAsImmutable(ImageSingletons.lookup(DeoptimizationSupport.class));
             DeoptimizationSupport.setEagerDeoptStubPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(eagerDeoptStubMethod)));
             if (Deoptimizer.Options.LazyDeoptimization.getValue()) {
                 DeoptimizationSupport.setLazyDeoptStubPrimitiveReturnPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(lazyDeoptStubPrimitiveReturnMethod)));

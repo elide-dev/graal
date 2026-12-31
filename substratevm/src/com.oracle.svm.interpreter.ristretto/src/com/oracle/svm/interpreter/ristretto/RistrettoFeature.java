@@ -36,6 +36,7 @@ import org.graalvm.word.Pointer;
 
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
 import com.oracle.svm.core.graal.code.PreparedSignature;
@@ -50,6 +51,7 @@ import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.methodhandles.RuntimeCallSiteTargetSupport;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.graal.hosted.DeoptimizationFeature;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.guest.staging.core.classinitialization.RuntimeClassProfileSupport;
@@ -86,12 +88,14 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.NumUtil;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * Ristretto provides runtime Just-In-Time (JIT) compilation support for the Crema interpreter in
@@ -147,6 +151,7 @@ public final class RistrettoFeature implements InternalFeature {
     public void onRegistration(OnRegistrationAccess access) {
         ImageSingletons.add(RistrettoFeature.class, this);
         ImageSingletons.add(RistrettoInterpreterSupport.class, new RistrettoInterpreterSupportImpl());
+        GuestImageSingletonSupport.installRuntimeInstance(RistrettoInterpreterSupportImpl.class, RistrettoInterpreterSupport.class);
         if (RistrettoOptions.profileReplayEnabled()) {
             ImageSingletons.add(RuntimeClassProfileSupport.class, new RistrettoClassProfileSupport());
         }
@@ -160,6 +165,7 @@ public final class RistrettoFeature implements InternalFeature {
         if (RistrettoOptions.useDeoptimization()) {
             RuntimeSupport.getRuntimeSupport().addStartupHook(new RistrettoCallSiteTargetAssumptionStartupHook());
             ImageSingletons.add(RistrettoDeoptimizationSupport.class, new RistrettoDeoptimizationSupport());
+            GuestImageSingletonSupport.installRuntimeInstance(RistrettoDeoptimizationSupport.class, RistrettoDeoptimizationSupport.class);
         }
     }
 
@@ -169,7 +175,14 @@ public final class RistrettoFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
-        preserveBytecodeSupport.beforeAnalysis(access);
+        if (GuestAccess.get().isFullyIsolated()) {
+            // GuestInterpreterMetadata describes the AOT entry points. It does not populate the
+            // builder's BuildTimeInterpreterUniverse or its pools of preserved bytecode bodies.
+            UserError.guarantee(!InterpreterOptions.RistrettoInlineAOTMethods.getValue() && RistrettoOptions.preservedBytecodeFilter() == null,
+                            "Isolated Ristretto requires -H:-RistrettoInlineAOTMethods and does not support preserving AOT bytecodes for runtime compilation");
+        } else {
+            preserveBytecodeSupport.beforeAnalysis(access);
+        }
         RistrettoUtils.forcePreserveType(access.getBigBang(), RistrettoDirectives.class);
         /*
          * Ristretto code calls this foreign call target (see RistrettoMethodHandleLinkagePhase),
@@ -218,26 +231,32 @@ public final class RistrettoFeature implements InternalFeature {
 
     @Override
     public void duringAnalysis(DuringAnalysisAccess a) {
-        preserveBytecodeSupport.duringAnalysis(a);
+        if (!GuestAccess.get().isFullyIsolated()) {
+            preserveBytecodeSupport.duringAnalysis(a);
+        }
     }
 
     @Override
     public void afterAnalysis(AfterAnalysisAccess access) {
-        preserveBytecodeSupport.afterAnalysis((FeatureImpl.AfterAnalysisAccessImpl) access);
+        if (!GuestAccess.get().isFullyIsolated()) {
+            preserveBytecodeSupport.afterAnalysis((FeatureImpl.AfterAnalysisAccessImpl) access);
+        }
     }
 
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
         var accessImpl = (FeatureImpl.AfterCompilationAccessImpl) access;
-        if (!InterpreterOptions.DebuggerWithInterpreter.getValue()) {
-            /*
-             * Crema has initialized generic field metadata before this callback. The debugger owns
-             * complete pools when enabled; otherwise hydrate only types with retained method bodies
-             * before checking which Ristretto selections survived final executable-callee pruning.
-             */
-            BuildTimeInterpreterUniverse.singleton().createConstantPoolsForMethodBodies(accessImpl.getUniverse());
+        if (!GuestAccess.get().isFullyIsolated()) {
+            if (!InterpreterOptions.DebuggerWithInterpreter.getValue()) {
+                /*
+                 * Crema has initialized generic field metadata before this callback. The debugger owns
+                 * complete pools when enabled; otherwise hydrate only types with retained method bodies
+                 * before checking which Ristretto selections survived final executable-callee pruning.
+                 */
+                BuildTimeInterpreterUniverse.singleton().createConstantPoolsForMethodBodies(accessImpl.getUniverse());
+            }
+            preserveBytecodeSupport.afterCompilation(accessImpl);
         }
-        preserveBytecodeSupport.afterCompilation(accessImpl);
         if (RistrettoOptions.useDeoptimization()) {
             int leaveSize = 0;
             int stubSize = 0;
@@ -290,7 +309,12 @@ public final class RistrettoFeature implements InternalFeature {
                 var compilation = compilations.get(method);
                 return compilation == null ? null : compilation.result;
             });
-            RistrettoDeoptimizationSupport.initializeStackSizes(transferSize);
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                guest.invoke(guest.lookupMethod(guest.lookupType(RistrettoDeoptimizationSupport.class), "initializeStackSizes", int.class), null, JavaConstant.forInt(transferSize));
+            } else {
+                RistrettoDeoptimizationSupport.initializeStackSizes(transferSize);
+            }
         }
     }
 
@@ -313,23 +337,32 @@ public final class RistrettoFeature implements InternalFeature {
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
         FeatureImpl.BeforeCompilationAccessImpl config = (FeatureImpl.BeforeCompilationAccessImpl) a;
-        preserveBytecodeSupport.beforeCompilation(config);
+        if (!GuestAccess.get().isFullyIsolated()) {
+            preserveBytecodeSupport.beforeCompilation(config);
+        }
         initializeExecutionOffsets(config);
         if (RistrettoOptions.useDeoptimization()) {
-            config.registerAsImmutable(ImageSingletons.lookup(RistrettoDeoptimizationSupport.class));
-            HostedMetaAccess metaAccess = config.getMetaAccess();
+            if (GuestAccess.get().isFullyIsolated()) {
+                MethodRefSupport.initializeGuestPointers(config.getMetaAccess(), RistrettoDeoptimizationSupport.class, "initialize",
+                                interpEntryVoid, interpEntryInt, interpEntryLong, interpEntryFloat, interpEntryDouble,
+                                interpEntryObject, interpEntryBoolean, interpEntryByte, interpEntryShort, interpEntryChar);
+                config.registerAsImmutable(GuestImageSingletonSupport.lookup(RistrettoDeoptimizationSupport.class));
+            } else {
+                config.registerAsImmutable(ImageSingletons.lookup(RistrettoDeoptimizationSupport.class));
+                HostedMetaAccess metaAccess = config.getMetaAccess();
 
-            RistrettoDeoptimizationSupport.initialize(
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryVoid)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryInt)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryLong)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryFloat)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryDouble)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryObject)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryBoolean)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryByte)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryShort)),
-                            MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryChar)));
+                RistrettoDeoptimizationSupport.initialize(
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryVoid)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryInt)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryLong)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryFloat)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryDouble)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryObject)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryBoolean)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryByte)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryShort)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(interpEntryChar)));
+            }
         }
     }
 
@@ -350,7 +383,24 @@ public final class RistrettoFeature implements InternalFeature {
                         InterpreterResolvedJavaMethod.maxPatchedSlots());
 
         ImageSingletons.add(InterpreterExecutionOffsets.class, offsets);
-        access.registerAsImmutable(offsets);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(InterpreterExecutionOffsets.class);
+            var i = guest.elements.primitiveInt;
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, i, i, i, i, i, i, i);
+            JavaConstant guestOffsets = guest.invoke(constructor, null,
+                            JavaConstant.forInt(offsets.getDynamicHubCompanionInterpreterTypeOffset()),
+                            JavaConstant.forInt(offsets.getInterpreterResolvedObjectTypeVtableHolderOffset()),
+                            JavaConstant.forInt(offsets.getVtableHolderVtableOffset()),
+                            JavaConstant.forInt(offsets.getDirectCallEntryOffset()),
+                            JavaConstant.forInt(offsets.getPatchedSlotAddressesOffset()),
+                            JavaConstant.forInt(offsets.getPatchedSlotCountOffset()),
+                            JavaConstant.forInt(offsets.getMaxPatchedSlots()));
+            GuestImageSingletonSupport.add(type, guestOffsets);
+            access.registerAsImmutable(guestOffsets);
+        } else {
+            access.registerAsImmutable(offsets);
+        }
     }
 
     // TODO GR-71480 - invocation plugins for Ristretto
