@@ -72,6 +72,7 @@ import com.oracle.svm.core.NativeImageClassLoaderOptions;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -264,7 +265,24 @@ public class ModuleLayerFeature implements InternalFeature {
             access.imageClassLoader.classLoaderSupport.resolveImageGrants(prototype::findModule);
             JavaConstant runtimeLayer = isolated.materialize(prototype, access, shouldCompactModuleMetadata());
             var bootLayerField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(RuntimeBootLayer.class), "bootLayer");
-            access.registerJVMCIReachabilityHandler(_ -> access.rescanConstant(runtimeLayer, scanReason), bootLayerField);
+            /*
+             * Preserving java.lang also exposes System.bootLayer. Its original value includes
+             * VMAccess implementation modules. Match ModuleLayer.boot() and publish the final
+             * runtime layer only after the prototype has been replaced.
+             */
+            var systemBootLayer = JVMCIReflectionUtil.getUniqueDeclaredField(guest.elements.java_lang_System, "bootLayer");
+            access.registerJVMCIReachabilityHandler(_ -> access.rescanConstant(runtimeLayer, scanReason), bootLayerField, systemBootLayer);
+            access.registerFieldValueTransformer(systemBootLayer, new JVMCIFieldValueTransformerWithAvailability() {
+                @Override
+                public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+                    return guest.invokeStatic(guest.lookupMethod(guest.lookupType(RuntimeBootLayer.class), "get"));
+                }
+
+                @Override
+                public boolean isAvailable() {
+                    return BuildPhaseProvider.isHostedUniverseBuilt();
+                }
+            });
             JavaConstant prototypeMap = GuestClassLoaderValueSupport.createPrototype(runtimeLayer);
             var clvField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ClassLoader.class), "classLoaderValueMap");
             access.registerJVMCIReachabilityHandler(_ -> access.rescanConstant(prototypeMap, scanReason), clvField);
