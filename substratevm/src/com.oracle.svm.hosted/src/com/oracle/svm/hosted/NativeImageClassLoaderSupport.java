@@ -1246,7 +1246,7 @@ public final class NativeImageClassLoaderSupport {
         }
 
         private void initModule(ModuleReference moduleReference, boolean registerTypes) {
-            if (registerTypes || !isolated) {
+            if (registerTypes || !isolated || moduleReference.descriptor().packages().stream().anyMatch(preservePackages::shouldInclude)) {
                 findModule(moduleReference.descriptor().name()).ifPresent(module -> scanModule(moduleReference, module, registerTypes));
             }
         }
@@ -1259,9 +1259,9 @@ public final class NativeImageClassLoaderSupport {
             currentlyProcessedEntry = moduleReferenceLocation;
             try (ModuleReader moduleReader = moduleReference.open()) {
                 /* SDK C types live in a system module shared with the builder. */
-                final boolean scanGuest = !isolated || builderModule == null || moduleName.equals("org.graalvm.nativeimage");
                 final boolean includeUnconditionally = layerSelectors.moduleNames().contains(moduleName);
                 final boolean preserveModule = preserveSelectors.moduleNames().contains(moduleName);
+                final boolean scanGuest = !isolated || builderModule == null || moduleName.equals("org.graalvm.nativeimage") || preserveModule;
                 final boolean isBuilderContainer = builderModule == null ? imageProvidedJars.contains(Path.of(container)) : ModuleLayer.boot().equals(builderModule.getLayer());
                 if (isBuilderContainer) {
                     imageClassLoader.guestTypes.builderURILocations.add(container);
@@ -1275,10 +1275,12 @@ public final class NativeImageClassLoaderSupport {
                         if (className != null) {
                             currentlyProcessedEntry = moduleReferenceLocation + fileSystemSeparatorChar + moduleResource;
                             executor.execute(() -> {
-                                if (builderModule != null) {
+                                if (builderModule != null && (registerTypes || !isolated)) {
                                     handleClassFileNameInBuilderContext(builderModule, className, registerTypes);
                                 }
-                                if (scanGuest) {
+                                // Resolve only explicitly preserved packages in an otherwise unscanned
+                                // system module. Loading all of java.base in an isolated VM is costly.
+                                if (scanGuest || preservePackages.shouldInclude(packageName(className))) {
                                     handleGuestClassFileName(container, moduleName, className, includeUnconditionally, registerTypes, preserveModule, isBuilderContainer);
                                 }
                                 imageClassLoader.watchdog.recordActivity();

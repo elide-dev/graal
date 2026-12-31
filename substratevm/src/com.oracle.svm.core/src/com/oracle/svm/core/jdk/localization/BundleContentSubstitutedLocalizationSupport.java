@@ -65,10 +65,12 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.internal.access.SharedSecrets;
+import jdk.vm.ci.meta.ResolvedJavaType;
 import sun.util.resources.OpenListResourceBundle;
 import sun.util.resources.ParallelListResourceBundle;
 
@@ -222,6 +224,13 @@ public class BundleContentSubstitutedLocalizationSupport extends LocalizationSup
     @Platforms(Platform.HOSTED_ONLY.class)
     public static boolean isBundleSupported(Class<?> bundleClass) {
         return ListResourceBundle.class.isAssignableFrom(bundleClass) || OpenListResourceBundle.class.isAssignableFrom(bundleClass) || ParallelListResourceBundle.class.isAssignableFrom(bundleClass);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static boolean isBundleSupported(ResolvedJavaType type) {
+        GuestAccess guest = GuestAccess.get();
+        return guest.lookupType(ListResourceBundle.class).isAssignableFrom(type) || guest.lookupType(OpenListResourceBundle.class).isAssignableFrom(type) ||
+                        guest.lookupType(ParallelListResourceBundle.class).isAssignableFrom(type);
     }
 
     @Override

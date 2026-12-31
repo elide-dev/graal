@@ -256,6 +256,14 @@ public class InterpreterFeature implements InternalFeature {
         ImageSingletons.add(InterpreterStubSection.class, new InterpreterStubSection(vTableStubSize));
     }
 
+    private static LocalVariableTable rootLocals(AnalysisMethod root) {
+        // Slot discovery needs only names and live ranges. The analysis table may be absent
+        // when a local's type cannot be resolved in the target universe.
+        LocalVariableTable locals = root.getWrapped().getLocalVariableTable();
+        VMError.guarantee(locals != null, "Interpreter root requires local variable debug information: %s", root);
+        return locals;
+    }
+
     private static int findLocalSlotByName(String localName, Local[] locals) {
         for (Local local : locals) {
             if (localName.equals(local.getName())) {
@@ -277,7 +285,7 @@ public class InterpreterFeature implements InternalFeature {
         AnalysisMethod interpreterRoot = (AnalysisMethod) getExecuteBodyFromBCIMethod(metaAccess);
         assert interpreterRoot.hasNeverInlineDirective();
 
-        LocalVariableTable interpreterVariableTable = interpreterRoot.getLocalVariableTable();
+        LocalVariableTable interpreterVariableTable = rootLocals(interpreterRoot);
         int interpreterMethodSlot = findLocalSlotByName("method", interpreterVariableTable.getLocalsAt(0)); // parameter
         int interpreterFrameSlot = findLocalSlotByName("incomingFrame", interpreterVariableTable.getLocalsAt(0)); // parameter
         /*
@@ -293,13 +301,13 @@ public class InterpreterFeature implements InternalFeature {
         AnalysisMethod intrinsicRoot = (AnalysisMethod) getExecuteIntrinsicMethod(metaAccess);
         assert intrinsicRoot.hasNeverInlineDirective();
 
-        LocalVariableTable intrinsicVariableTable = intrinsicRoot.getLocalVariableTable();
+        LocalVariableTable intrinsicVariableTable = rootLocals(intrinsicRoot);
         int intrinsicMethodSlot = findLocalSlotByName("method", intrinsicVariableTable.getLocalsAt(0)); // parameter
         int intrinsicFrameSlot = findLocalSlotByName("frame", intrinsicVariableTable.getLocalsAt(0)); // parameter
 
         AnalysisMethod interpreterJNIDowncallRoot = (AnalysisMethod) getJNIDowncallMethod(metaAccess);
         assert interpreterJNIDowncallRoot.hasNeverInlineDirective();
-        LocalVariableTable interpreterJNIDowncallVariableTable = interpreterJNIDowncallRoot.getLocalVariableTable();
+        LocalVariableTable interpreterJNIDowncallVariableTable = rootLocals(interpreterJNIDowncallRoot);
         int interpreterJNIDowncallMethodSlot = findLocalSlotByName("seedMethod", interpreterJNIDowncallVariableTable.getLocalsAt(0)); // parameter
 
         InterpreterFrameAccess frameAccess = InterpreterSupportImpl.createHeapFrameAccess();

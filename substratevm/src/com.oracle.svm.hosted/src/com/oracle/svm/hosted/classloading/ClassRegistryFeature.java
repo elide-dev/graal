@@ -29,8 +29,10 @@ import java.util.List;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
+import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.hosted.ClassLoaderFeature;
@@ -83,11 +85,16 @@ public class ClassRegistryFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         if (RuntimeClassLoading.isSupported()) {
-            a.registerSubtypeReachabilityHandler((_, cls) -> {
-                if (!cls.isArray() && !cls.isHidden()) {
-                    ClassRegistries.addAOTClass(ClassLoaderFeature.getRuntimeClassLoader(cls.getClassLoader()), cls);
+            var access = (JVMCIFeatureAccess.BeforeAnalysisAccess) a;
+            access.registerSubtypeReachabilityHandler((_, subtype) -> {
+                // Shared-layer placeholders have no mirror in this build.
+                if (((AnalysisType) subtype).isBackedByHostType()) {
+                    ResolvedJavaType type = OriginalClassProvider.getOriginalType(subtype);
+                    if (!type.isArray() && !type.isHidden()) {
+                        addAOTClass(type);
+                    }
                 }
-            }, Object.class);
+            }, GuestAccess.get().lookupType(Object.class));
         }
     }
 }
