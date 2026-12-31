@@ -96,11 +96,11 @@ public abstract class ImageLayerBuildingSupport implements ImageLayerBuildingSup
         if (firstImageBuild()) {
             return expected.isInstance(ImageSingletons.lookup(key));
         }
-        return expected.isAssignableFrom(((ImageLayerBuildingSupport) singleton()).initialSingletonClass(key));
+        return ((ImageLayerBuildingSupport) singleton()).isInitialLayerSingletonInstance(key, expected);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    protected abstract Class<?> initialSingletonClass(Class<?> key);
+    protected abstract boolean isInitialLayerSingletonInstance(Class<?> key, Class<?> expected);
 
     private static boolean installed() {
         return ImageSingletons.contains(ImageLayerBuildingSupportProvider.class);

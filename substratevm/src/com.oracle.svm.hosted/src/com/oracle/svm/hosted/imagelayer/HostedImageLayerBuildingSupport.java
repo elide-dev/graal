@@ -91,7 +91,6 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraitKind;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.TypeResult;
 
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
@@ -159,9 +158,10 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
     }
 
     @Override
-    protected Class<?> initialSingletonClass(Class<?> key) {
+    protected boolean isInitialLayerSingletonInstance(Class<?> key, Class<?> expected) {
         var constant = (ImageHeapConstant) getSingletonLoader().loadInitialLayerOnlyImageSingleton(key);
-        return OriginalClassProvider.getJavaClass(constant.getType());
+        var type = constant.getType();
+        return type.getUniverse().getBigbang().getMetaAccess().lookupJavaType(expected).isAssignableFrom(type);
     }
 
     public SVMImageLayerSingletonLoader getSingletonLoader() {
