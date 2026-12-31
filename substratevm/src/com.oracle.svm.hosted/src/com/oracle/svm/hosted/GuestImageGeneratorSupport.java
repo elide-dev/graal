@@ -432,7 +432,12 @@ final class GuestImageGeneratorSupport {
     static void installSystemProperties() {
         GuestAccess guest = GuestAccess.get();
         if (guest.isFullyIsolated()) {
-            SystemPropertiesSupport selected = SystemPropertiesSupport.singleton();
+            /*
+             * Look up the properties registered during setup for this image. The run-time singleton
+             * accessor folds to the compiled generator's own properties, including values it has
+             * already computed for lazy keys such as user.dir.
+             */
+            SystemPropertiesSupport selected = ImageSingletons.lookup(SystemPropertiesSupport.class);
             JavaConstant runtime = JVMCIReflectionUtil.newInstance(guest.lookupType(selected.getClass()));
             GuestImageSingletonSupport.add(SystemPropertiesSupport.class, runtime);
             GuestImageSingletonSupport.add(RuntimeSystemPropertiesSupport.class, runtime);
