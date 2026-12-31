@@ -651,7 +651,7 @@ public class FrameInfoEncoder {
         this.constantAccess = constantAccess;
 
         if (CalleeSavedRegisters.supportedByPlatform()) {
-            calleeSavedRegisters = CalleeSavedRegisters.singleton();
+            calleeSavedRegisters = CalleeSavedRegisters.forCodeInfo(encoders.imageCode);
         } else {
             calleeSavedRegisters = null;
         }

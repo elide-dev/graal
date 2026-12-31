@@ -40,6 +40,7 @@ import com.oracle.svm.core.CPUFeatureAccess;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -237,7 +238,7 @@ public class SubstrateGraalUtils {
             try (Indent _ = debug.logAndIndent("do compilation")) {
                 SubstrateCompilationResult result = new SubstrateCompilationResult(graph.compilationId(), method.format("%H.%n(%p)"));
                 Providers providers = backend.getProviders();
-                GraalCompiler.compile(new GraalCompiler.Request<>(graph,
+                SubstrateBackend.compileRuntimeGraph(new GraalCompiler.Request<>(graph,
                                 method,
                                 providers,
                                 backend,

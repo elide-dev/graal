@@ -49,6 +49,7 @@ import org.graalvm.word.impl.Word;
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -759,7 +760,7 @@ public class RistrettoUtils {
 
                     substrateReplacements.setProviders(providers);
 
-                    GraalCompiler.compile(new GraalCompiler.Request<>(graph,
+                    SubstrateBackend.compileRuntimeGraph(new GraalCompiler.Request<>(graph,
                                     method,
                                     providers,
                                     backend,

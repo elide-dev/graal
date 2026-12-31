@@ -693,7 +693,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             this.hasDeoptSlot = Deoptimizer.usesDeoptSlotMarker(method);
 
             if (method.hasCalleeSavedRegisters()) {
-                AMD64CalleeSavedRegisters calleeSavedRegisters = AMD64CalleeSavedRegisters.singleton();
+                AMD64CalleeSavedRegisters calleeSavedRegisters = AMD64CalleeSavedRegisters.forCompilation();
                 FrameMap frameMap = ((FrameMapBuilderTool) frameMapBuilder).getFrameMap();
                 int registerSaveAreaSizeInBytes = calleeSavedRegisters.getSaveAreaSize();
                 StackSlot calleeSaveArea = frameMap.allocateStackMemory(registerSaveAreaSizeInBytes, frameMap.getTarget().wordSize);
@@ -1703,7 +1703,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
             if (method.hasCalleeSavedRegisters()) {
                 VMError.guarantee(!method.isDeoptTarget(), "Deoptimization runtime cannot fill the callee saved registers");
-                AMD64CalleeSavedRegisters.singleton().emitSave((AMD64MacroAssembler) crb.asm, crb.frameMap.totalFrameSize(), crb);
+                AMD64CalleeSavedRegisters.forCompilation().emitSave((AMD64MacroAssembler) crb.asm, crb.frameMap.totalFrameSize(), crb);
             }
             crb.recordMark(PROLOGUE_END);
         }
@@ -1782,7 +1782,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
                 if (returnKind != JavaKind.Void) {
                     returnRegister = frameMap.getRegisterConfig().getReturnRegister(returnKind);
                 }
-                AMD64CalleeSavedRegisters.singleton().emitRestore(asm, frameMap.totalFrameSize(), returnRegister, crb);
+                AMD64CalleeSavedRegisters.forCompilation().emitRestore(asm, frameMap.totalFrameSize(), returnRegister, crb);
             }
 
             if (frameMap.needsFramePointer()) {
@@ -2877,6 +2877,9 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             case EntryStub -> new DeoptEntryStubContext(method, callingConvention);
             case ExitStub -> new DeoptExitStubContext(method, callingConvention);
             case InterpreterEnterStub -> {
+                if (!SubstrateBackend.isAOTCompilation()) {
+                    throw VMError.shouldNotReachHere("Interpreter entry stubs cannot be generated at run time");
+                }
                 assert InterpreterSupport.isEnabled();
                 yield new AMD64InterpreterStubs.InterpreterEnterStubContext(method, callingConvention);
             }
