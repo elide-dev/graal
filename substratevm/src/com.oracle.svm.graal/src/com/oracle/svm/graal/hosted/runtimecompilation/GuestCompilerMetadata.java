@@ -49,6 +49,7 @@ import com.oracle.svm.graal.meta.GuestRuntimeConfiguration;
 import com.oracle.svm.graal.meta.SubstrateField;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.graal.meta.SubstrateType;
+import com.oracle.svm.hosted.FeatureImpl.CompilationAccessImpl;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
@@ -122,6 +123,23 @@ final class GuestCompilerMetadata {
             int layer = field.hasInstalledLayerNum() ? field.getInstalledLayerNum() : MultiLayeredImageSingleton.UNUSED_LAYER_NUMBER;
             guest.invoke(update, value, JavaConstant.forInt(field.getLocation()), JavaConstant.forInt(layer), JavaConstant.forBoolean(field.isAccessed()),
                             JavaConstant.forBoolean(field.isWritten()), JavaConstant.NULL_POINTER);
+        });
+        var dispatch = guest.lookupMethod(guest.lookupType(SubstrateMethod.class), "setSubstrateDataAfterCompilation", SubstrateMethod.class, int.class);
+        GraalGraphObjectReplacer.updateMethodDispatch(hosted, methods, (method, target, index) -> {
+            VMError.guarantee(target != null, "Missing guest indirect call target for %s", method);
+            guest.invoke(dispatch, method, target, JavaConstant.forInt(index));
+        });
+    }
+
+    void registerImmutableObjects(CompilationAccessImpl access) {
+        methods.values().forEach(access::registerAsImmutable);
+        instanceFields.values().forEach(access::registerAsImmutable);
+    }
+
+    void updateAfterHeapLayout(HostedUniverse hosted) {
+        var update = guest.lookupMethod(guest.lookupType(SubstrateMethod.class), "setSubstrateDataAfterHeapLayout", int.class, int.class, int.class, int.class);
+        GraalGraphObjectReplacer.updateMethodOffsets(hosted, methods, (method, code, deopt, got, layer) -> {
+            guest.invoke(update, method, JavaConstant.forInt(code), JavaConstant.forInt(deopt), JavaConstant.forInt(got), JavaConstant.forInt(layer));
         });
     }
 
