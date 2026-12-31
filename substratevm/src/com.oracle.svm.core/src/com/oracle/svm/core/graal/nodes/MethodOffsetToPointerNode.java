@@ -28,13 +28,11 @@ import static jdk.graal.compiler.nodeinfo.NodeCycles.CYCLES_2;
 import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_2;
 
 import com.oracle.svm.core.ReservedRegisters;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
-import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
-
 import com.oracle.svm.core.meta.SubstrateMethodRefStamp;
-import com.oracle.svm.shared.util.SubstrateUtil;
+
 import jdk.graal.compiler.core.common.calc.CanonicalCondition;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeClass;
@@ -81,7 +79,7 @@ public final class MethodOffsetToPointerNode extends UnaryNode implements Conver
 
     @Override
     public Constant convert(Constant c, ConstantReflectionProvider constantReflection) {
-        if (SubstrateUtil.HOSTED && c instanceof SubstrateMethodOffsetConstant offsetConstant) {
+        if (SubstrateBackend.isAOTCompilation() && c instanceof SubstrateMethodOffsetConstant offsetConstant) {
             return offsetConstant.toMethodPointerConstant();
         }
         return null;
@@ -89,9 +87,8 @@ public final class MethodOffsetToPointerNode extends UnaryNode implements Conver
 
     @Override
     public Constant reverse(Constant c, ConstantReflectionProvider constantReflection) {
-        if (SubstrateUtil.HOSTED && c instanceof SubstrateMethodPointerConstant pointerConstant) {
-            MethodPointer pointer = pointerConstant.getMethodRef();
-            return new SubstrateMethodOffsetConstant(MethodRefSupport.createMethodOffset(pointerConstant.getMethod(), pointer.permitsRewriteToPLT()));
+        if (SubstrateBackend.isAOTCompilation() && c instanceof SubstrateMethodPointerConstant pointerConstant) {
+            return new SubstrateMethodOffsetConstant(pointerConstant.getMethod(), pointerConstant.permitsRewriteToPLT());
         }
         return null;
     }
