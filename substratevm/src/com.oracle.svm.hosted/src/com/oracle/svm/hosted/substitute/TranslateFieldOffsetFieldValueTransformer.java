@@ -55,14 +55,19 @@ public record TranslateFieldOffsetFieldValueTransformer(ResolvedJavaField origin
     }
 
     static JavaConstant translateFieldOffset(ResolvedJavaField original, JavaConstant receiver, ResolvedJavaType tclass) {
+        ResolvedJavaField target = findTargetField(original, receiver, tclass);
+        int location = ImageSingletons.lookup(ReflectionSubstitutionSupport.class).getFieldOffset(target, true);
+        VMError.guarantee(location > 0, "Location is missing for field whose offset is stored: %s.", target);
+        return JavaConstant.forLong(location);
+    }
+
+    static ResolvedJavaField findTargetField(ResolvedJavaField original, JavaConstant receiver, ResolvedJavaType tclass) {
         long searchOffset = GuestAccess.get().getProviders().getConstantReflection().readFieldValue(original, receiver).asLong();
         /* Search the declared fields for a field with a matching offset. */
         for (ResolvedJavaField f : tclass.getInstanceFields(false)) {
             long fieldOffset = f.getOffset();
             if (fieldOffset == searchOffset) {
-                int location = ImageSingletons.lookup(ReflectionSubstitutionSupport.class).getFieldOffset(f, true);
-                VMError.guarantee(location > 0, "Location is missing for field whose offset is stored: %s.", f);
-                return JavaConstant.forLong(location);
+                return f;
             }
         }
         throw shouldNotReachHere("unknown field offset class: " + tclass + ", offset = " + searchOffset);
