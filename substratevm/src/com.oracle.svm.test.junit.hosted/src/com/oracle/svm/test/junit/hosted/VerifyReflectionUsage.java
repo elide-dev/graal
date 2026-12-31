@@ -177,7 +177,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.driver.NativeImage"),
                     clazz("com.oracle.svm.graal.GraalCompilerSupport"),
                     clazz("com.oracle.svm.graal.hosted.FieldsOffsetsFeature"),
-                    clazz("com.oracle.svm.graal.hosted.GraalCompilerFeature"),
                     clazz("com.oracle.svm.graal.hosted.runtimecompilation.GraalGraphObjectReplacer"),
                     clazz("com.oracle.svm.graal.isolated.IsolateAwareConstantReflectionProvider"),
                     clazz("com.oracle.svm.graal.isolated.IsolatedSpeculationLog"),
