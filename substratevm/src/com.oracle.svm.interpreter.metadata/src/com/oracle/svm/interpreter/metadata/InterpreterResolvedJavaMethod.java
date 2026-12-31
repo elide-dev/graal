@@ -178,8 +178,9 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      */
     private final int flags;
 
+    /* AtomicReferenceFieldUpdater resolves every field type in the guest, including hosted-only fields. */
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private AnalysisMethod originalMethod;
+    private ResolvedJavaMethod originalMethod;
 
     private final InterpreterResolvedObjectType declaringClass;
     private final InterpreterUnresolvedSignature signature;
@@ -391,7 +392,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     // Only called during universe building
     @Platforms(Platform.HOSTED_ONLY.class)
-    private InterpreterResolvedJavaMethod(AnalysisMethod originalMethod, Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
+    private InterpreterResolvedJavaMethod(ResolvedJavaMethod originalMethod, Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
                     InterpreterResolvedObjectType declaringClass, InterpreterUnresolvedSignature signature, PreparedSignature preparedSignature,
                     byte[] code, ExceptionHandler[] exceptionHandlers, LineNumberTable lineNumberTable, LocalVariableTable localVariableTable,
                     ReferenceConstant<MethodRefHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
@@ -517,10 +518,27 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
                     byte[] code, ExceptionHandler[] exceptionHandlers, LineNumberTable lineNumberTable, LocalVariableTable localVariableTable,
                     ReferenceConstant<MethodRefHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
         Symbol<Name> nameSymbol = SymbolsSupport.getNames().getOrCreate(name);
-        int flags = createFlags(modifiers, declaringClass, signature.getSymbol(), isSubstitutedNative, originalMethod);
+        int flags = createFlags(modifiers, declaringClass.getSymbolicType(), signature.getSymbol(), isSubstitutedNative, originalMethod);
         PreparedSignature preparedSignature = null;
         return new InterpreterResolvedJavaMethod(originalMethod, nameSymbol, maxLocals, maxStackSize, flags, declaringClass, signature, preparedSignature, code,
                         exceptionHandlers, lineNumberTable, localVariableTable, nativeEntryPoint, vtableIndex, gotOffset, enterStubOffset, methodId);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static int buildTimeFlags(ResolvedJavaMethod method, int modifiers, boolean substitutedNative, String descriptor) {
+        return createFlags(modifiers, CremaTypeAccess.jvmciNameToType(method.getDeclaringClass().getName()), SymbolsSupport.getSignatures().getOrCreateValidSignature(descriptor),
+                        substitutedNative, method);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static InterpreterResolvedJavaMethod createInGuest(InterpreterResolvedObjectType holder, String name, String descriptor, int maxLocals, int maxStackSize, int flags,
+                    MethodRef entryPoint, byte[] code, int[] lines, int[] bcis) {
+        InterpreterUnresolvedSignature signature = CremaMethodAccess.toJVMCI(SymbolsSupport.getSignatures().getOrCreateValidSignature(descriptor), SymbolsSupport.getTypes());
+        LineNumberTable table = lines == null ? null : new LineNumberTable(lines, bcis);
+        InterpreterResolvedJavaMethod result = new InterpreterResolvedJavaMethod(null, SymbolsSupport.getNames().getOrCreate(name), maxLocals, maxStackSize, flags, holder,
+                        signature, null, code, null, table, null, null, VTBL_UNINITIALIZED, GOT_NO_ENTRY, EST_NO_ENTRY, UNKNOWN_METHOD_ID);
+        result.setNativeEntryPoint(new MethodRefHolder(entryPoint));
+        return result;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -562,9 +580,9 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    private static int createFlags(int modifiers, InterpreterResolvedObjectType declaringClass, Symbol<Signature> signatureSymbol, boolean isSubstitutedNative, ResolvedJavaMethod originalMethod) {
+    private static int createFlags(int modifiers, Symbol<Type> declaringClass, Symbol<Signature> signatureSymbol, boolean isSubstitutedNative, ResolvedJavaMethod originalMethod) {
         int newModifiers = modifiers;
-        if (ParserMethod.isDeclaredSignaturePolymorphic(declaringClass.getSymbolicType(), signatureSymbol, getOriginalModifiers(modifiers, isSubstitutedNative), JavaVersion.HOST_VERSION)) {
+        if (ParserMethod.isDeclaredSignaturePolymorphic(declaringClass, signatureSymbol, getOriginalModifiers(modifiers, isSubstitutedNative), JavaVersion.HOST_VERSION)) {
             newModifiers |= ACC_SIGNATURE_POLYMORPHIC;
         }
         if (isSubstitutedNative) {
@@ -686,7 +704,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final AnalysisMethod getOriginalMethod() {
-        return originalMethod;
+        return (AnalysisMethod) originalMethod;
     }
 
     /**

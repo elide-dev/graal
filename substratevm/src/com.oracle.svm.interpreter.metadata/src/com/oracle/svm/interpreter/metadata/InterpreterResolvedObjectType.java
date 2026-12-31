@@ -311,6 +311,17 @@ public class InterpreterResolvedObjectType extends InterpreterResolvedJavaType {
                         permittedSubclassNames(originalType));
     }
 
+    /** The isolated guest has no access to the builder's analysis types. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static InterpreterResolvedJavaType createInGuest(Class<?> javaClass, String name, int modifiers, InterpreterResolvedJavaType componentType,
+                    InterpreterResolvedObjectType superclass, InterpreterResolvedObjectType[] interfaces, String sourceFileName, String[] permittedSubclasses) {
+        if (javaClass.isPrimitive()) {
+            return InterpreterResolvedPrimitiveType.fromKind(JavaKind.fromJavaClass(javaClass));
+        }
+        return new InterpreterResolvedObjectType(null, CremaTypeAccess.jvmciNameToType(name), modifiers, componentType, superclass, interfaces, null, javaClass,
+                        sourceFileName, permittedSubclassNames(permittedSubclasses));
+    }
+
     @VisibleForSerialization
     public static InterpreterResolvedObjectType createForInterpreter(String name, int modifiers, InterpreterResolvedJavaType componentType, InterpreterResolvedObjectType superclass,
                     InterpreterResolvedObjectType[] interfaces, InterpreterConstantPool constantPool,
@@ -443,14 +454,19 @@ public class InterpreterResolvedObjectType extends InterpreterResolvedJavaType {
     private static Symbol<Name>[] permittedSubclassNames(ResolvedJavaType originalType) {
         ResolvedJavaType sourceType = OriginalClassProvider.getOriginalType(originalType);
         List<? extends JavaType> permittedSubclasses = sourceType.getPermittedSubclasses();
+        return permittedSubclasses == null ? null : permittedSubclassNames(permittedSubclasses.stream().map(JavaType::getName).toArray(String[]::new));
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static Symbol<Name>[] permittedSubclassNames(String[] permittedSubclasses) {
         if (permittedSubclasses == null) {
             return null;
         }
         @SuppressWarnings("unchecked")
-        Symbol<Name>[] result = (Symbol<Name>[]) new Symbol<?>[permittedSubclasses.size()];
+        Symbol<Name>[] result = (Symbol<Name>[]) new Symbol<?>[permittedSubclasses.length];
         for (int i = 0; i < result.length; i++) {
             // Store the class-file name so build-time and Crema-loaded sealed classes use the same symbolic representation.
-            String classFileType = permittedSubclasses.get(i).getName();
+            String classFileType = permittedSubclasses[i];
             assert classFileType.startsWith("L") && classFileType.endsWith(";") : classFileType;
             String classFileName = classFileType.substring(1, classFileType.length() - 1);
             result[i] = SymbolsSupport.getNames().getOrCreate(ByteSequence.create(classFileName));
