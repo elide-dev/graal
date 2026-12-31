@@ -48,8 +48,12 @@ public class AMD64SubstrateSuitesCreator extends AMD64SuitesCreator {
 
     @Override
     public LIRSuites createLIRSuites(OptionValues options) {
+        return createLIRSuites(options, SubstrateOptions.useFramePointerPhase());
+    }
+
+    public LIRSuites createLIRSuites(OptionValues options, boolean useFramePointerPhase) {
         LIRSuites lirSuites = super.createLIRSuites(options);
-        if (SubstrateOptions.useFramePointerPhase()) {
+        if (useFramePointerPhase) {
             // Used on Windows for unwind info for supported methods.
             // Enabled on other platforms only if explicitly requested.
             lirSuites.getPreAllocationOptimizationStage().appendPhase(new FramePointerPhase());
