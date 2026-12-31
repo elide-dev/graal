@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -42,6 +42,8 @@ import com.oracle.svm.hosted.code.SharedRuntimeConfigurationBuilder;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.options.OptionValues;
@@ -58,6 +60,12 @@ public class SubstrateGraalCompilerSetup {
             sMetaAccess = new IsolateAwareMetaAccess();
         } else {
             sMetaAccess = new SubstrateMetaAccess();
+            GuestAccess guest = GuestAccess.get();
+            if (guest.isFullyIsolated()) {
+                // The constructor registers the provider in its own VM. Runtime type lookups
+                // must use the guest's hubs, including when invoked outside the compiler.
+                JVMCIReflectionUtil.newInstance(guest.lookupType(SubstrateMetaAccess.class));
+            }
         }
     }
 
