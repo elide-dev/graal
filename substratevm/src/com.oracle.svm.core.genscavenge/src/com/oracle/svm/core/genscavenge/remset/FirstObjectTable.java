@@ -176,7 +176,7 @@ public final class FirstObjectTable {
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private static boolean doInitializeTable(Pointer table, UnsignedWord size) {
+    static boolean doInitializeTable(Pointer table, UnsignedWord size) {
         UnmanagedMemoryUtil.fill(table, size, (byte) UNINITIALIZED_ENTRY);
         return true;
     }

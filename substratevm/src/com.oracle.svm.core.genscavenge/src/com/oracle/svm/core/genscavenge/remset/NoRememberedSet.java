@@ -40,7 +40,6 @@ import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.config.ObjectLayout;
@@ -81,7 +80,7 @@ public final class NoRememberedSet implements RememberedSet {
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void setObjectStartOffsetOfUnalignedChunk(HostedByteBufferPointer chunk, UnsignedWord objectStartOffset) {
+    public void setObjectStartOffsetOfUnalignedChunk(Pointer chunk, UnsignedWord objectStartOffset) {
         assert objectStartOffset.equal(getHeaderSizeOfUnalignedChunk());
     }
 
@@ -105,13 +104,13 @@ public final class NoRememberedSet implements RememberedSet {
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void enableRememberedSetForAlignedChunk(HostedByteBufferPointer chunk, int chunkPosition, List<ImageHeapObject> objects) {
+    public void enableRememberedSetForAlignedChunk(Pointer chunk, int chunkPosition, List<ImageHeapObject> objects) {
         // Nothing to do.
     }
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void enableRememberedSetForUnalignedChunk(HostedByteBufferPointer chunk, UnsignedWord objectSize) {
+    public void enableRememberedSetForUnalignedChunk(Pointer chunk, UnsignedWord objectSize) {
         // Nothing to do.
     }
 

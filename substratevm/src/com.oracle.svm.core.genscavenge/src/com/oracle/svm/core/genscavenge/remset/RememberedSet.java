@@ -41,7 +41,6 @@ import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHeader;
 import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
 import com.oracle.svm.guest.staging.core.genscavenge.graal.GenScavengeRuntimeCalls.WriteBarrierSupport;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.meta.GuestFold;
@@ -66,7 +65,7 @@ public interface RememberedSet extends WriteBarrierSupport {
 
     /** Sets the object start offset in the unaligned chunk. */
     @Platforms(Platform.HOSTED_ONLY.class)
-    void setObjectStartOffsetOfUnalignedChunk(HostedByteBufferPointer chunk, UnsignedWord objectStartOffset);
+    void setObjectStartOffsetOfUnalignedChunk(Pointer chunk, UnsignedWord objectStartOffset);
 
     /** Sets the object start offset in the unaligned chunk. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -88,14 +87,14 @@ public interface RememberedSet extends WriteBarrierSupport {
      * adding a new chunk to the image heap or old generation.
      */
     @Platforms(Platform.HOSTED_ONLY.class)
-    void enableRememberedSetForAlignedChunk(HostedByteBufferPointer chunk, int chunkPosition, List<ImageHeapObject> objects);
+    void enableRememberedSetForAlignedChunk(Pointer chunk, int chunkPosition, List<ImageHeapObject> objects);
 
     /**
      * Enables remembered set tracking for an unaligned chunk and its objects. Must be called when
      * adding a new chunk to the image heap or old generation.
      */
     @Platforms(Platform.HOSTED_ONLY.class)
-    void enableRememberedSetForUnalignedChunk(HostedByteBufferPointer chunk, UnsignedWord objectSize);
+    void enableRememberedSetForUnalignedChunk(Pointer chunk, UnsignedWord objectSize);
 
     /**
      * Enables remembered set tracking for an aligned chunk and its objects. Must be called when
