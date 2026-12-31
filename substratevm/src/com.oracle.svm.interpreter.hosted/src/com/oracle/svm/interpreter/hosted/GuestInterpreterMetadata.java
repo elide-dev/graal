@@ -40,8 +40,11 @@ import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.meta.HostedField;
+import com.oracle.svm.hosted.meta.HostedInstanceClass;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
@@ -144,6 +147,53 @@ final class GuestInterpreterMetadata {
         JavaConstant support = GuestImageSingletonSupport.lookup(InterpreterSupport.class);
         for (JavaConstant method : methods.values()) {
             guest.invoke(setSignature, method, guest.invoke(prepare, support, method));
+        }
+    }
+
+    boolean verifyPreparedSignatures() {
+        var getSignature = guest.lookupMethod(methodType, "getPreparedSignature");
+        for (JavaConstant method : methods.values()) {
+            assert !guest.invoke(getSignature, method).isNull();
+        }
+        return true;
+    }
+
+    void finishFieldLayout(HostedUniverse universe) {
+        var setOffset = guest.lookupMethod(fieldType, "setOffset", int.class);
+        var setLayer = guest.lookupMethod(fieldType, "setInstalledLayerNum", int.class);
+        var setType = guest.lookupMethod(fieldType, "setResolvedType", InterpreterResolvedJavaType.class);
+        for (HostedField field : universe.getFields()) {
+            JavaConstant target = fields.get(field.getWrapped());
+            if (target == null) {
+                assert !field.isAccessed() : "No interpreter field for " + field;
+                continue;
+            }
+            guest.invoke(setOffset, target, JavaConstant.forInt(field.getOffset()));
+            if (field.hasInstalledLayerNum()) {
+                guest.invoke(setLayer, target, JavaConstant.forInt(field.getInstalledLayerNum()));
+            }
+            JavaConstant resolved = types.get(field.getType().getWrapped());
+            if (resolved != null) {
+                guest.invoke(setType, target, resolved);
+            }
+        }
+
+        /* Sorting must wait until all the fields in the guest have their target offsets. */
+        var setEnd = guest.lookupMethod(objectType, "setAfterFieldsOffset", int.class);
+        var sort = guest.lookupMethod(objectType, "sortDeclaredFields");
+        for (HostedType type : universe.getTypes()) {
+            if (type.isPrimitive() || type.isArray()) {
+                continue;
+            }
+            JavaConstant holder = types.get(type.getWrapped());
+            if (holder == null) {
+                assert !type.getWrapped().isReachable() : "No interpreter type for " + type;
+                continue;
+            }
+            if (type instanceof HostedInstanceClass instanceClass) {
+                guest.invoke(setEnd, holder, JavaConstant.forInt(instanceClass.getAfterFieldsOffset()));
+            }
+            guest.invoke(sort, holder);
         }
     }
 
