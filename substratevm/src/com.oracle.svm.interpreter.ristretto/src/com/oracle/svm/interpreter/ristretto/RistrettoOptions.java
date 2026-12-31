@@ -38,6 +38,7 @@ import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.ProfileReplaySupport;
@@ -267,6 +268,12 @@ public class RistrettoOptions {
 
     public static boolean useBlockingCompilation() {
         return JITXComp.getValue() || JITXBatch.getValue();
+    }
+
+    /** The isolated runtime archive excludes the compiler test harness. */
+    @Fold
+    public static boolean includeTestHooks() {
+        return !GuestAccess.get().isFullyIsolated();
     }
 
     @Fold

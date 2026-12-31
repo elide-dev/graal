@@ -358,11 +358,15 @@ public class RistrettoProfileSupport {
                 trace(RistrettoOptions.JITTraceCompilationQueuing, "[Ristretto Compile Queue]Entering state %s for %s%n",
                                 RistrettoCompileStateMachine.toString(COMPILATION_STATE_UPDATER.get(rMethod)), iMethod);
             }
-            TestingBackdoor.runBeforeCompilationRequestAllocation();
+            if (RistrettoOptions.includeTestHooks()) {
+                TestingBackdoor.runBeforeCompilationRequestAllocation();
+            }
             request = new RistrettoCompilationRequest(rMethod, RistrettoCompilationRequest.DEFAULT_TOP_TIER_COMPILATION_PRIORITY);
             rMethod.setInvocationCompilationRequest(request);
             requestPublished = true;
-            TestingBackdoor.runAfterCompilationRequestPublication();
+            if (RistrettoOptions.includeTestHooks()) {
+                TestingBackdoor.runAfterCompilationRequestPublication();
+            }
             manager = RistrettoCompilationManager.get();
         } catch (RuntimeException | Error failure) {
             if (requestPublished) {
@@ -394,7 +398,9 @@ public class RistrettoProfileSupport {
             if (COMPILATION_STATE_UPDATER.get(rMethod) != RistrettoConstants.COMPILE_STATE_SUBMITTED) {
                 return;
             } else {
-                TestingBackdoor.runWhileWaitingForInvocationRequest();
+                if (RistrettoOptions.includeTestHooks()) {
+                    TestingBackdoor.runWhileWaitingForInvocationRequest();
+                }
                 PauseNode.pause();
             }
         }
