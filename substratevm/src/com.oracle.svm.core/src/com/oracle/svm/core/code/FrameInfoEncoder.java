@@ -1339,12 +1339,7 @@ public class FrameInfoEncoder {
      * Encodes the BCI and the duringCall- and rethrowException flags into a single value.
      */
     public static long encodeBci(int bci, FrameState.StackState stackState) {
-        long result = (((long) bci + FrameInfoDecoder.ENCODED_BCI_ADDEND) << FrameInfoDecoder.ENCODED_BCI_SHIFT) |
-                        (stackState.duringCall ? FrameInfoDecoder.ENCODED_BCI_DURING_CALL_MASK : 0) |
-                        (stackState.rethrowException ? FrameInfoDecoder.ENCODED_BCI_RETHROW_EXCEPTION_MASK : 0);
-        VMError.guarantee(result >= 0, "encoded bci is stored as an unsigned value");
-        VMError.guarantee(result != FrameInfoDecoder.ENCODED_BCI_NO_CALLER, "Encoding must not return marker value");
-        return result;
+        return FrameInfoDecoder.encodeBci(bci, stackState);
     }
 
     /**
