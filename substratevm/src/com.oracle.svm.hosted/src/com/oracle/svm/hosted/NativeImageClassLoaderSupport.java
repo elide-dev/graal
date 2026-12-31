@@ -923,7 +923,7 @@ public final class NativeImageClassLoaderSupport {
         this.layerFile = layerFile;
     }
 
-    record BuilderPackageGrant(Module source, String packageName, String targetName) {
+    record BuilderPackageGrant(String sourceName, String packageName, String targetName) {
     }
 
     /**
@@ -939,12 +939,15 @@ public final class NativeImageClassLoaderSupport {
             }
             int slash = value.indexOf('/');
             int equals = value.indexOf('=');
-            Module source = ModuleLayer.boot().findModule(value.substring(0, slash)).orElse(null);
-            if (source != null) {
-                String packageName = value.substring(slash + 1, equals);
-                for (String targetName : value.substring(equals + 1).split(",")) {
-                    grants.add(new BuilderPackageGrant(source, packageName, targetName));
-                }
+            if (slash <= 0 || equals <= slash + 1 || equals == value.length() - 1) {
+                throw UserError.abort("Invalid builder package grant: %s", value);
+            }
+            // A guest staging module may be absent from a compiled generator's boot layer.
+            // Resolve the name only when comparing grants with the builder's own modules.
+            String sourceName = value.substring(0, slash);
+            String packageName = value.substring(slash + 1, equals);
+            for (String targetName : value.substring(equals + 1).split(",")) {
+                grants.add(new BuilderPackageGrant(sourceName, packageName, targetName));
             }
         }
     }

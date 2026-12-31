@@ -818,11 +818,12 @@ public class ModuleLayerFeature implements InternalFeature {
     private Map<ModulePair, Set<String>> getBuilderPackageGrants(String propertyPrefix) {
         Map<ModulePair, Set<String>> grants = new HashMap<>();
         for (var grant : NativeImageClassLoaderSupport.builderPackageGrants(propertyPrefix)) {
+            Module source = ModuleLayer.boot().findModule(grant.sourceName()).orElse(null);
             Module target = NativeImageClassLoaderSupport.ALL_UNNAMED.equals(grant.targetName())
                             ? moduleLayerFeatureUtils.allUnnamedModule
                             : ModuleLayer.boot().findModule(grant.targetName()).orElse(null);
-            if (target != null) {
-                grants.computeIfAbsent(new ModulePair(grant.source(), target), _ -> new HashSet<>()).add(grant.packageName());
+            if (source != null && target != null) {
+                grants.computeIfAbsent(new ModulePair(source, target), _ -> new HashSet<>()).add(grant.packageName());
             }
         }
         return grants;

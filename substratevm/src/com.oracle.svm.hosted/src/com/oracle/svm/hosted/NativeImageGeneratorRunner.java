@@ -411,8 +411,11 @@ public class NativeImageGeneratorRunner {
              * classes during initialization. Replay only explicit exports from guest modules to
              * classpath code. Builder and JDK internals stay private, as do these grants at run time.
              */
-            for (var grant : NativeImageClassLoaderSupport.builderPackageGrants(RuntimeBootModuleLayerOptions.ADD_EXPORTS_PROPERTY_PREFIX)) {
-                String source = grant.source().getName();
+            // The compiled runner has no JVM launcher and reserves jdk.module.*. Its driver
+            // passes the same startup exports separately from the image's AddExports option.
+            String exportPrefix = ImageInfo.inImageRuntimeCode() ? "svm.modulesupport.builderExports." : RuntimeBootModuleLayerOptions.ADD_EXPORTS_PROPERTY_PREFIX;
+            for (var grant : NativeImageClassLoaderSupport.builderPackageGrants(exportPrefix)) {
+                String source = grant.sourceName();
                 if (HostedModuleSupport.STANDARD_GUEST_MODULES.contains(source) && NativeImageClassLoaderSupport.ALL_UNNAMED.equals(grant.targetName())) {
                     addExports.add(source + "/" + grant.packageName() + "=" + grant.targetName());
                 }
