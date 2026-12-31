@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from terminus_builder import build_runner, generator_args, run_generator
 from terminus_jdk import copy_without_hotspot
 
 
@@ -47,12 +48,23 @@ def check_processor(home, compiler, work, target_home):
     run(home / "bin/java", "-cp", "output", "client.Client")
 
 
-def check(home, work, reference):
+def check(home, work, reference, without_hotspot=False):
+    def run(*command, **kwargs):
+        return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
+
     driver = home / "bin/native-image"
-    vm = [] if reference else ["-J-Dtruffle.UseFallbackRuntime=true", "-Dorg.graalvm.nativeimage.vmaccess.name=espresso"]
-    subprocess.run([driver, *vm, *javac_options()], cwd=work, check=True)
+    vm = [] if reference else ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso"]
     target_home = work / "jdk"
-    copy_without_hotspot(home, target_home)
+    if without_hotspot:
+        args = generator_args(run, driver, [*vm, *javac_options()])
+        build_runner(run, driver, args, work, runtime_class_loading=True)
+        copy_without_hotspot(home, target_home)
+        run_generator(run, home, target_home, args)
+    else:
+        if not reference:
+            vm.append("-J-Dtruffle.UseFallbackRuntime=true")
+        run(driver, *vm, *javac_options())
+        copy_without_hotspot(home, target_home)
     # Relative processor, source and output paths must resolve in the invocation directory.
     invocation = work / "invocation"
     invocation.mkdir()
@@ -65,9 +77,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--reference", action="store_true", help="Use the default shared VM for the control build")
     mode.add_argument("--hosted", action="store_true", help="Use a hosted builder with isolated Espresso VM access")
+    mode.add_argument("--without-hotspot", action="store_true", help="Bootstrap a native CE builder and use it with a JDK stripped of HotSpot")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-javac-") as tmp:
         try:
-            check(args.home.resolve(), Path(tmp), args.reference)
+            check(args.home.resolve(), Path(tmp), args.reference, args.without_hotspot)
         except subprocess.CalledProcessError as error:
             raise SystemExit(error.returncode) from None
