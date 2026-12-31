@@ -14,11 +14,13 @@ from terminus_jdk import copy_without_hotspot
 SOURCES = Path(__file__).resolve().parent / "terminus-javac"
 
 
-def javac_options():
+def javac_options(*, ristretto=False, isolated=True):
     # Match the processor-facing compiler modules of Elide's JVM tools image.
     return [
         "-Ob", "--gc=serial", "-H:+UnlockExperimentalVMOptions",
-        "-H:+RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime", "-H:+AllowJRTFileSystem",
+        "-H:+RuntimeClassLoading", "-H:+GraalJITCompileAtRuntime" if ristretto else "-H:-GraalJITCompileAtRuntime",
+        *(("-H:-RistrettoInlineAOTMethods",) if ristretto and isolated else ()),
+        "-H:+AllowJRTFileSystem",
         "-H:+RelativeCodePointers", "-H:+ForeignAPISupport", "-H:+SharedArenaSupport",
         "-H:Preserve=package=java.lang", "-H:Preserve=package=java.util", "-H:Preserve=package=java.io",
         "-H:-PreserveIncludesJNI", "-H:Preserve=module=java.compiler", "-H:Preserve=module=jdk.compiler",
@@ -30,7 +32,7 @@ def javac_options():
     ]
 
 
-def check_processor(home, compiler, work, target_home):
+def check_processor(home, compiler, work, target_home, *, ristretto=False):
     def run(*cmd, env=None):
         subprocess.run(cmd, cwd=work, check=True, timeout=90, env=env)
 
@@ -42,9 +44,22 @@ def check_processor(home, compiler, work, target_home):
     services.mkdir(parents=True)
     (services / "javax.annotation.processing.Processor").write_text("probe.Generate\n")
     run(home / "bin/jar", "--create", "--file", "processor.jar", "-C", classes, ".")
-    run(compiler, f"-Djava.home={target_home}", "-proc:full", "--processor-path", "processor.jar",
-        "-s", "generated", "-d", "output", SOURCES / "Client.java",
-        env={**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home), "PATH": "/usr/bin:/bin"})
+    jit_options = ()
+    if ristretto:
+        jit_options = ("-XX:+JITXBatch", "-XX:JITCompilerInvocationThreshold=10",
+                       "-XX:JITCompileOnly=probe.Generate.next", "-XX:+JITTraceCodeInstallations")
+    command = (compiler, f"-Djava.home={target_home}", *jit_options, "-proc:full", "--processor-path", "processor.jar",
+               "-s", "generated", "-d", "output", SOURCES / "Client.java")
+    env = {**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home), "PATH": "/usr/bin:/bin"}
+    if ristretto:
+        # Keep the trace visible on failures, including a silent fallback to interpretation.
+        result = subprocess.run(command, cwd=work, env=env, timeout=120, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(result.stdout, end="", flush=True)
+        result.check_returncode()
+        if "[Ristretto CodeMap] method=probe.Generate.next(int)" not in result.stdout:
+            raise RuntimeError("Ristretto did not install code for the runtime-loaded annotation processor")
+    else:
+        run(*command, env=env)
     if not (work / "generated/client/Generated.java").is_file():
         raise RuntimeError("javac did not generate source in the invocation directory")
     # Run the compiled classes on the reference JDK, without the processor JAR.
@@ -87,7 +102,7 @@ def generate_with_jit(run, home, target_home, args, work):
     check_builder_jit(trace)
 
 
-def check(home, work, reference, without_hotspot=False, builder_jit=False):
+def check(home, work, reference, without_hotspot=False, builder_jit=False, ristretto=False):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
@@ -95,8 +110,8 @@ def check(home, work, reference, without_hotspot=False, builder_jit=False):
     vm = [] if reference else ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso"]
     target_home = work / "jdk"
     if without_hotspot:
-        args = generator_args(run, driver, [*vm, *javac_options()])
-        build_runner(run, driver, args, work, runtime_class_loading=True, truffle_jit=builder_jit)
+        args = generator_args(run, driver, [*vm, *javac_options(ristretto=ristretto)])
+        build_runner(run, driver, args, work, runtime_class_loading=True, truffle_jit=builder_jit, ristretto=ristretto)
         copy_without_hotspot(home, target_home)
         if builder_jit:
             generate_with_jit(run, home, target_home, args, work)
@@ -105,12 +120,12 @@ def check(home, work, reference, without_hotspot=False, builder_jit=False):
     else:
         if not reference:
             vm.append("-J-Dtruffle.UseFallbackRuntime=true")
-        run(driver, *vm, *javac_options())
+        run(driver, *vm, *javac_options(ristretto=ristretto, isolated=not reference))
         copy_without_hotspot(home, target_home)
     # Relative processor, source and output paths must resolve in the invocation directory.
     invocation = work / "invocation"
     invocation.mkdir()
-    check_processor(home, work / "njavac", invocation, target_home)
+    check_processor(home, work / "njavac", invocation, target_home, ristretto=ristretto)
 
 
 if __name__ == "__main__":
@@ -121,11 +136,12 @@ if __name__ == "__main__":
     mode.add_argument("--hosted", action="store_true", help="Use a hosted builder with isolated Espresso VM access")
     mode.add_argument("--without-hotspot", action="store_true", help="Bootstrap a native CE builder and use it with a JDK stripped of HotSpot")
     parser.add_argument("--builder-jit", action="store_true", help="Check Truffle JIT compilation in the native Espresso builder")
+    parser.add_argument("--ristretto", action="store_true", help="Require Ristretto to compile a method in the dynamically loaded processor")
     args = parser.parse_args()
     if args.builder_jit and not args.without_hotspot:
         parser.error("--builder-jit requires --without-hotspot")
     with tempfile.TemporaryDirectory(prefix="terminus-javac-") as tmp:
         try:
-            check(args.home.resolve(), Path(tmp), args.reference, args.without_hotspot, args.builder_jit)
+            check(args.home.resolve(), Path(tmp), args.reference, args.without_hotspot, args.builder_jit, args.ristretto)
         except subprocess.CalledProcessError as error:
             raise SystemExit(error.returncode) from None
