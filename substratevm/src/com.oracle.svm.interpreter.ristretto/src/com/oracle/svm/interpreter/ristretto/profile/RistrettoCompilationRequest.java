@@ -169,7 +169,7 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
         SubstrateInstalledCodeImpl code;
         boolean installCode;
         try {
-            installCode = RistrettoCompilationManager.TestingBackdoor.installCode();
+            installCode = !RistrettoOptions.includeTestHooks() || RistrettoCompilationManager.TestingBackdoor.installCode();
             code = compileAndInstall(debug, compiledCode -> publishCompiledCode(compiledCode, installCode));
             if (code == null) {
                 onCompilationFailure();

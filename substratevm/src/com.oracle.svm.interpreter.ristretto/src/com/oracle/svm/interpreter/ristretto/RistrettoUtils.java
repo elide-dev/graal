@@ -714,7 +714,7 @@ public class RistrettoUtils {
                     GraphBuilderConfiguration configuration = RistrettoCompilationManager.getGraphBuilderConfiguration(options);
                     PhaseSuite<HighTierContext> graphBuilderSuite = ristrettoGraphBuilderSuite(entryBCI, replay, configuration);
                     suites = preparePrivateSuitesForRistretto(RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), options);
-                    if (TestingBackdoor.shouldRememberGraph()) {
+                    if (RistrettoOptions.includeTestHooks() && TestingBackdoor.shouldRememberGraph()) {
                         TestingBackdoor.installLastGraphThieves(suites, graph);
                     }
                     graph.getDebug().dump(DebugContext.VERY_DETAILED_LEVEL, graph, "After parsing ");

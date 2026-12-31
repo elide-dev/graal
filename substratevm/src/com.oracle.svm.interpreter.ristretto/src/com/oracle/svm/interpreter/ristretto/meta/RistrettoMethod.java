@@ -337,7 +337,9 @@ public final class RistrettoMethod extends SubstrateMethod {
             return false;
         }
         if (xComp) {
-            TestingBackdoor.runBeforeXCompCompilationClaim();
+            if (RistrettoOptions.includeTestHooks()) {
+                TestingBackdoor.runBeforeXCompCompilationClaim();
+            }
         }
         return claimInvocationEntryCompilation(state, true);
     }
