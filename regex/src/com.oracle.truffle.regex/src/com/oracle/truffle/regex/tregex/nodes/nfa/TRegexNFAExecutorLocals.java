@@ -114,6 +114,10 @@ public final class TRegexNFAExecutorLocals extends TRegexExecutorLocals {
         return curStatesLength == 0;
     }
 
+    boolean isOnlyState(int stateRecord) {
+        return curStatesLength == frameSize && curStates[0] == stateRecord;
+    }
+
     public boolean successorsEmpty() {
         return nextStatesLength == 0;
     }
