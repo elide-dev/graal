@@ -27,7 +27,6 @@ package com.oracle.svm.interpreter.hosted;
 import static jdk.graal.compiler.nodeinfo.NodeCycles.CYCLES_0;
 import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_0;
 
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -88,7 +87,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
@@ -370,12 +368,13 @@ public class InterpreterFeature implements InternalFeature {
         SubstrateCompilationDirectives.singleton().registerFrameInformationRequired(intrinsicRoot);
         SubstrateCompilationDirectives.singleton().registerFrameInformationRequired(interpreterJNIDowncallRoot);
 
-        Method leaveMethod = ReflectionUtil.lookupMethod(InterpreterStubSection.class, "leaveInterpreterStub", CFunctionPointer.class, Pointer.class, long.class, boolean.class);
-        leaveStub = metaAccess.lookupJavaMethod(leaveMethod);
+        var stubSection = metaAccess.lookupJavaType(InterpreterStubSection.class);
+        leaveStub = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, stubSection, "leaveInterpreterStub",
+                        CFunctionPointer.class, Pointer.class, long.class, boolean.class);
         accessImpl.registerAsRoot(leaveStub, true, "low level entry point");
 
-        Method nativeDowncallMethod = ReflectionUtil.lookupMethod(InterpreterStubSection.class, "leaveInterpreterForNativeDowncallStub", CFunctionPointer.class, Pointer.class, long.class, byte.class);
-        nativeDowncallStub = metaAccess.lookupJavaMethod(nativeDowncallMethod);
+        nativeDowncallStub = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, stubSection, "leaveInterpreterForNativeDowncallStub",
+                        CFunctionPointer.class, Pointer.class, long.class, byte.class);
         accessImpl.registerAsRoot(nativeDowncallStub, true, "low level native downcall entry point");
 
     }
