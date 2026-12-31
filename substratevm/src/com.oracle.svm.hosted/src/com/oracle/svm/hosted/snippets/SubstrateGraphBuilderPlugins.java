@@ -63,6 +63,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.struct.BuilderSizeOfSupport;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
+import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.nodes.LoadMethodByIndexNode;
 import com.oracle.svm.core.graal.nodes.NewPodInstanceNode;
@@ -523,10 +524,10 @@ public class SubstrateGraphBuilderPlugins {
         // The compiled generator hosts Graal as an image builder. It parses guest snippets
         // and annotations, while its own runtime still observes the ordinary ImageInfo values.
         boolean builder = NativeImageGenerator.BuilderFeature.enabled();
-        if (!builder) {
-            // Only a native generator can alternate between AOT and JIT requests. Eliminate the
-            // hosted paths before analysis, including in images that compile code at run time.
-            new Registration(plugins, SubstrateBackend.class).register(new ImageInfoPlugin("isAOTCompilation", JavaConstant.FALSE));
+        if (!builder || !RuntimeCompilation.isEnabled()) {
+            // Only a JIT-enabled generator alternates between AOT and runtime requests. Other
+            // images must eliminate the unavailable backend paths before analysis.
+            new Registration(plugins, SubstrateBackend.class).register(new ImageInfoPlugin("isAOTCompilation", JavaConstant.forBoolean(builder)));
         }
         registration = new Registration(plugins, NativeImageSupport.class);
         registration.register(new ImageInfoPlugin("inBuildtimeCode", JavaConstant.forBoolean(builder)));
