@@ -413,6 +413,11 @@ public class CremaFeature implements InternalFeature {
         if (retainedSuperConstructors != null) {
             reportSuperConstructors(accessImpl);
         }
+        GuestInterpreterMetadata guestMetadata = InterpreterHostedSupportImpl.singleton().guestMetadata();
+        if (guestMetadata != null) {
+            guestMetadata.finishFieldLayout(accessImpl.getUniverse());
+            return;
+        }
         BuildTimeInterpreterUniverse iUniverse = BuildTimeInterpreterUniverse.singleton();
 
         for (HostedType type : accessImpl.getUniverse().getTypes()) {
