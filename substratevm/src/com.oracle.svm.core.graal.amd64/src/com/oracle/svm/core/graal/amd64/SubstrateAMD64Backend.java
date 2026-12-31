@@ -2692,13 +2692,15 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         return lirGenerationResult;
     }
 
-    protected static boolean isVectorizationTarget() {
-        return ((AMD64) SubstrateTarget.getArchitecture()).getFeatures().contains(AMD64.CPUFeature.AVX);
+    // Select the encoding from the same target as the assembler. A native generator can
+    // also host a JIT backend with a wider instruction set than the application.
+    protected boolean isVectorizationTarget() {
+        return ((AMD64) getTarget().arch).getFeatures().contains(AMD64.CPUFeature.AVX);
     }
 
     protected AMD64ArithmeticLIRGenerator createArithmeticLIRGen(RegisterValue nullRegisterValue) {
         if (isVectorizationTarget()) {
-            return AMD64VectorArithmeticLIRGenerator.create(nullRegisterValue, SubstrateTarget.getArchitecture());
+            return AMD64VectorArithmeticLIRGenerator.create(nullRegisterValue, getTarget().arch);
         } else {
             return new AMD64ArithmeticLIRGenerator(nullRegisterValue);
         }
@@ -2709,7 +2711,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         AMD64MoveFactoryBase factory = new SubstrateAMD64MoveFactory(backupSlotProvider, method, createLirKindTool());
         if (isVectorizationTarget()) {
             factory = new AMD64VectorMoveFactory(factory, backupSlotProvider,
-                            AMD64Assembler.AMD64SIMDInstructionEncoding.forFeatures(((AMD64) SubstrateTarget.getArchitecture()).getFeatures()));
+                            AMD64Assembler.AMD64SIMDInstructionEncoding.forFeatures(((AMD64) getTarget().arch).getFeatures()));
         }
         return factory;
     }
