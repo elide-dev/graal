@@ -33,7 +33,6 @@ import java.util.List;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
 import com.oracle.svm.core.FutureDefaultsOptions;
@@ -60,9 +59,11 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIFieldValueTransformer;
 
 import jdk.graal.compiler.options.Option;
 import jdk.internal.util.StaticProperty;
+import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * This file contains substitutions that are required for initializing {@link FileSystemProvider} at
@@ -235,7 +236,7 @@ final class Target_sun_nio_fs_UnixFileSystem_BuildTime {
      * were JDK bugs in various JDK versions where unwanted allocations happened.
      */
     @Inject //
-    @RecomputeFieldValue(kind = Kind.Custom, declClass = NeedsReinitializationProvider.class)//
+    @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.jdk.buildtimeinit.NeedsReinitializationProvider")//
     volatile int needsReinitialization;
 
     /* Replacement injected fields that store the state at run time. */
@@ -265,7 +266,7 @@ final class Target_sun_nio_fs_UnixFileSystemProvider_BuildTime {
 final class Target_sun_nio_fs_UnixPath_BuildTime {
 }
 
-class NeedsReinitializationProvider implements FieldValueTransformer {
+class NeedsReinitializationProvider implements JVMCIFieldValueTransformer {
     static final int STATUS_NEEDS_REINITIALIZATION = 2;
     static final int STATUS_IN_REINITIALIZATION = 1;
     /*
@@ -275,8 +276,8 @@ class NeedsReinitializationProvider implements FieldValueTransformer {
     static final int STATUS_REINITIALIZED = 0;
 
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        return STATUS_NEEDS_REINITIALIZATION;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        return JavaConstant.forInt(STATUS_NEEDS_REINITIALIZATION);
     }
 }
 
@@ -380,7 +381,7 @@ final class Target_sun_nio_fs_WindowsFileSystem_BuildTime {
     private String defaultRoot;
 
     @Inject //
-    @RecomputeFieldValue(kind = Kind.Custom, declClass = NeedsReinitializationProvider.class)//
+    @RecomputeFieldValue(kind = Kind.Custom, declClassName = "com.oracle.svm.core.jdk.buildtimeinit.NeedsReinitializationProvider")//
     volatile int needsReinitialization;
 
     @Inject //

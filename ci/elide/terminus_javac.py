@@ -26,7 +26,7 @@ def javac_options():
     ]
 
 
-def check_processor(home, work, target_home):
+def check_processor(home, compiler, work, target_home):
     def run(*cmd, env=None):
         subprocess.run(cmd, cwd=work, check=True, timeout=90, env=env)
 
@@ -38,9 +38,11 @@ def check_processor(home, work, target_home):
     services.mkdir(parents=True)
     (services / "javax.annotation.processing.Processor").write_text("probe.Generate\n")
     run(home / "bin/jar", "--create", "--file", "processor.jar", "-C", classes, ".")
-    run("./njavac", f"-Djava.home={target_home}", "-proc:full", "--processor-path", "processor.jar",
+    run(compiler, f"-Djava.home={target_home}", "-proc:full", "--processor-path", "processor.jar",
         "-s", "generated", "-d", "output", SOURCES / "Client.java",
         env={**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home), "PATH": "/usr/bin:/bin"})
+    if not (work / "generated/client/Generated.java").is_file():
+        raise RuntimeError("javac did not generate source in the invocation directory")
     # Run the compiled classes on the reference JDK, without the processor JAR.
     run(home / "bin/java", "-cp", "output", "client.Client")
 
@@ -51,7 +53,10 @@ def check(home, work, reference):
     subprocess.run([driver, *vm, *javac_options()], cwd=work, check=True)
     target_home = work / "jdk"
     copy_without_hotspot(home, target_home)
-    check_processor(home, work, target_home)
+    # Relative processor, source and output paths must resolve in the invocation directory.
+    invocation = work / "invocation"
+    invocation.mkdir()
+    check_processor(home, work / "njavac", invocation, target_home)
 
 
 if __name__ == "__main__":
