@@ -74,6 +74,7 @@ import com.oracle.svm.core.MissingRegistrationSupport;
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunkRegistry;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.OptimizationLevel;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
@@ -1303,12 +1304,21 @@ public class SVMHost extends HostVM {
     }
 
     /**
-     * The runner can have a runtime compiler even when the application has none. In hosted
+     * The runner can have a runtime compiler and additional CPU features. In hosted
      * callers, keep the original fold body so its singleton queries use the active build.
      * Calls from the runner's own runtime still fold against the bootstrap configuration.
      */
     public boolean deferApplicationCompilerQuery(ResolvedJavaMethod caller, ResolvedJavaMethod target) {
-        if (!buildingNativeImageRunner || !(target.getName().equals("isEnabled") || target.getName().equals("enabled"))) {
+        if (!buildingNativeImageRunner) {
+            return false;
+        }
+        // Runtime compilation can enable additional CPU features on the runner's architecture.
+        // Hosted code must use the target selected for this image, including its register set.
+        if (target.getName().equals("singleton") || target.getName().equals("getArchitecture")) {
+            return OriginalClassProvider.getOriginalType(target.getDeclaringClass()).equals(lookupOriginalType(SubstrateTarget.class)) &&
+                            NativeImageGenerator.BuilderFeature.BuilderCalls.isHostedCaller(loader, featureType, caller);
+        }
+        if (!(target.getName().equals("isEnabled") || target.getName().equals("enabled"))) {
             return false;
         }
         // A runner without a compiler must eliminate the unsupported feature branches
