@@ -46,6 +46,7 @@ import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.guest.staging.c.CGlobalDataBasePointer;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.hosted.classinitialization.SimulateClassInitializerSupport;
 import com.oracle.svm.hosted.code.CEntryPointLiteralFeature;
@@ -147,8 +148,13 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
             }
             if (guest.lookupType(MethodRef.class).isAssignableFrom(valueType)) {
                 if (ImageInfo.inImageRuntimeCode()) {
-                    return guestAddresses.computeIfAbsent(value, key -> new PatchedWordConstant(new PatchedWordConstant.MethodAddress(MethodRefSupport.guestTarget(key)), metaAccess.getUniverse()
-                                    .lookup(valueType)));
+                    return guestAddresses.computeIfAbsent(value, key -> {
+                        ResolvedJavaMethod target = MethodRefSupport.guestTarget(key);
+                        boolean offset = valueType.equals(guest.lookupType(MethodOffset.class));
+                        VMError.guarantee(offset || valueType.equals(guest.lookupType(MethodPointer.class)));
+                        PatchedWordConstant.Symbol symbol = offset ? new PatchedWordConstant.CodeOffset(target) : new PatchedWordConstant.MethodAddress(target);
+                        return new PatchedWordConstant(symbol, metaAccess.getUniverse().lookup(valueType));
+                    });
                 }
                 return new PatchedWordConstant(MethodRefSupport.getRelocation(value), metaAccess.getUniverse().lookup(valueType));
             }

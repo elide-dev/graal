@@ -108,34 +108,29 @@ public final class MethodRefSupport {
         if (method == null) {
             return JavaConstant.NULL_POINTER;
         }
-        if (ImageInfo.inImageRuntimeCode()) {
-            VMError.guarantee(!useOffsets, "Native builder method relocations require absolute pointers");
-            return createGuestMethodPointer(method);
-        }
-        return asGuestReference(useOffsets ? createMethodOffset(method) : createMethodPointer(method));
-    }
-
-    /**
-     * Keep the initializer symbolic until the image heap requires a relocation. A native
-     * builder cannot carry a nullable machine word through the analysis object graph.
-     */
-    public static JavaConstant createGuestMethodPointer(ResolvedJavaMethod method) {
-        if (method == null) {
-            return JavaConstant.NULL_POINTER;
-        }
-        GuestAccess guest = GuestAccess.get();
         if (!ImageInfo.inImageRuntimeCode()) {
-            return asGuestReference(createMethodPointer(method));
+            return asGuestReference(useOffsets ? createMethodOffset(method) : createMethodPointer(method));
         }
+        /*
+         * Construct the word only in the guest. Its concrete type distinguishes a code offset
+         * from an absolute address even when both refer to the same compiled method.
+         */
+        GuestAccess guest = GuestAccess.get();
         VMError.guarantee(guest.isFullyIsolated() && MethodVariant.isOriginalMethod(method));
-        ResolvedJavaType type = guest.lookupType(MethodPointer.class);
+        ResolvedJavaType type = guest.lookupType(useOffsets ? MethodOffset.class : MethodPointer.class);
         ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveBoolean);
-        JavaConstant constant = guest.invoke(constructor, null, JavaConstant.forBoolean(MethodPointer.DEFAULT_PERMIT_REWRITE_TO_PLT));
+        boolean permitsRewriteToPLT = useOffsets ? MethodOffset.DEFAULT_PERMIT_REWRITE_TO_PLT : MethodPointer.DEFAULT_PERMIT_REWRITE_TO_PLT;
+        JavaConstant constant = guest.invoke(constructor, null, JavaConstant.forBoolean(permitsRewriteToPLT));
         MethodRefSupport support = singleton();
         synchronized (support) {
             support.guestTargets.put(constant, method);
         }
         return constant;
+    }
+
+    /** Initializers and native entry points require an absolute address in either dispatch mode. */
+    public static JavaConstant createGuestMethodPointer(ResolvedJavaMethod method) {
+        return createGuestMethodRef(method, false);
     }
 
     public static JavaConstant asGuestReference(MethodRef reference) {
@@ -167,7 +162,7 @@ public final class MethodRefSupport {
         MethodRefSupport support = singleton();
         synchronized (support) {
             ResolvedJavaMethod target = support.guestTargets.get(reference);
-            VMError.guarantee(target != null, "Unknown method pointer");
+            VMError.guarantee(target != null, "Unknown guest method reference");
             return target;
         }
     }

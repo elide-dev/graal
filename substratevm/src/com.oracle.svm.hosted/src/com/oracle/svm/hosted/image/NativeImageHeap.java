@@ -1034,10 +1034,14 @@ public final class NativeImageHeap implements ImageHeap {
 
     /** @see NativeImageHeapWriter#writeConstant */
     private boolean isRelocatableValue(Object value) {
-        if (ImageInfo.inImageRuntimeCode()) {
-            return value instanceof PatchedWordConstant.Symbol;
+        if (value instanceof PatchedWordConstant.Symbol) {
+            // A single image's method offsets are invariant under relocation of its code section.
+            return !(value instanceof PatchedWordConstant.CodeOffset);
         }
-        if (value instanceof PatchedWordConstant.Symbol || value instanceof RelocatedPointer) {
+        if (ImageInfo.inImageRuntimeCode()) {
+            return false;
+        }
+        if (value instanceof RelocatedPointer) {
             return true;
         }
         /*

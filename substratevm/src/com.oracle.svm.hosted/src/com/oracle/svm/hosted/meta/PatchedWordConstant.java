@@ -57,6 +57,10 @@ public class PatchedWordConstant implements JavaConstant, TypedConstant {
     public record MethodAddress(ResolvedJavaMethod method) implements Symbol {
     }
 
+    /** A displacement from the application's code base, resolved after method layout. */
+    public record CodeOffset(ResolvedJavaMethod method) implements Symbol {
+    }
+
     public record EntryPoint(JavaConstant literal) implements Symbol {
     }
 

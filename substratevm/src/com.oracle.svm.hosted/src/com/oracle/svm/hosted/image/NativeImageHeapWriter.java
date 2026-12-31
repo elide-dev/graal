@@ -259,16 +259,19 @@ public final class NativeImageHeapWriter {
 
         HostedMetaAccess metaAccess = heap.hMetaAccess;
         if (constant instanceof PatchedWordConstant pwc) {
-            if (!ImageInfo.inImageRuntimeCode() && pwc.getRelocation() instanceof MethodOffset methodOffset) {
+            if (pwc.getRelocation() instanceof PatchedWordConstant.CodeOffset offset) {
+                VMError.guarantee(!ImageLayerBuildingSupport.buildingImageLayer(), "Symbolic method offsets require a single image");
+                ResolvedJavaMethod method = offset.method();
+                HostedMethod hMethod = method instanceof HostedMethod hm ? hm : metaAccess.getUniverse().lookup(method);
+                writeMethodOffset(buffer, index, hMethod, MethodOffset.DEFAULT_PERMIT_REWRITE_TO_PLT, reason);
+            } else if (!ImageInfo.inImageRuntimeCode() && pwc.getRelocation() instanceof MethodOffset methodOffset) {
                 ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
                 HostedMethod hMethod = (method instanceof HostedMethod hm) ? hm : metaAccess.getUniverse().lookup(method);
                 if (ImageLayerBuildingSupport.buildingImageLayer() && (NativeImage.isInjectedNotCompiled(hMethod) || NativeImage.needsPriorCodeSectionRelocation(hMethod))) {
                     // Resolve to an absolute address before runtime converts it to a code-base offset.
                     addWordConstantRelocation(buffer, index, methodOffset);
                 } else {
-                    HostedMethod target = NativeImage.replaceMethodRefTargetIfNotCompiled(metaAccess, hMethod);
-                    JavaConstant con = JavaConstant.forIntegerKind(wordKind, methodRefTargetProvider.getMethodCodeAddressOffset(target, methodOffset.permitsRewriteToPLT()));
-                    write(buffer, index, con, reason);
+                    writeMethodOffset(buffer, index, hMethod, methodOffset.permitsRewriteToPLT(), reason);
                 }
             } else {
                 addWordConstantRelocation(buffer, index, prepareRelocatable(info, pwc));
@@ -295,6 +298,12 @@ public final class NativeImageHeapWriter {
             con = constant;
         }
         write(buffer, index, con, reason);
+    }
+
+    private void writeMethodOffset(RelocatableBuffer buffer, int index, HostedMethod method, boolean permitsRewriteToPLT, Object reason) {
+        HostedMethod target = NativeImage.replaceMethodRefTargetIfNotCompiled(heap.hMetaAccess, method);
+        int offset = methodRefTargetProvider.getMethodCodeAddressOffset(target, permitsRewriteToPLT);
+        write(buffer, index, JavaConstant.forIntegerKind(wordKind, offset), reason);
     }
 
     private void writeHubPointer(RelocatableBuffer buffer, int index, ObjectInfo obj) {
