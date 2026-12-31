@@ -546,7 +546,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         /*
          * Ensure all snippet types are registered as used.
          */
-        SubstrateReplacements replacements = (SubstrateReplacements) RuntimeCompilationSupport.getRuntimeConfig().getProviders().getReplacements();
+        SubstrateReplacements replacements = (SubstrateReplacements) RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getReplacements();
         for (NodeClass<?> nodeClass : replacements.getSnippetNodeClasses()) {
             config.getMetaAccess().lookupJavaType(nodeClass.getClazz()).registerAsInstantiated("All " + NodeClass.class.getName() + " classes are marked as instantiated eagerly.");
         }
@@ -698,7 +698,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
     public void beforeHeapLayout(BeforeHeapLayoutAccess a) {
         objectReplacer.registerImmutableObjects(a);
         RuntimeCompilationSupport.registerImmutableObjects(a);
-        ((SubstrateReplacements) RuntimeCompilationSupport.getRuntimeConfig().getProviders().getReplacements()).registerImmutableObjects(a);
+        ((SubstrateReplacements) RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getReplacements()).registerImmutableObjects(a);
     }
 
     @Override
