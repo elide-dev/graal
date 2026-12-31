@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -31,11 +31,15 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.util.CounterFeature;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.vm.ci.meta.JavaConstant;
 
 @AutomaticallyRegisteredFeature
 public class CodeInfoFeature implements InternalFeature {
@@ -54,7 +58,14 @@ public class CodeInfoFeature implements InternalFeature {
 
         ImageSingletons.add(ImageCodeInfo.class, new ImageCodeInfo());
         GuestImageSingletonSupport.installRuntimeInstance(ImageCodeInfo.class, ImageCodeInfo.class);
-        ImageSingletons.add(RuntimeCodeInfoHistory.class, new RuntimeCodeInfoHistory());
+        int historySize = SubstrateOptions.DiagnosticBufferSize.getValue();
+        ImageSingletons.add(RuntimeCodeInfoHistory.class, new RuntimeCodeInfoHistory(historySize));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var type = guest.lookupType(RuntimeCodeInfoHistory.class);
+            var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveInt);
+            GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, JavaConstant.forInt(historySize)));
+        }
         ImageSingletons.add(RuntimeCodeCache.class, new RuntimeCodeCache());
         GuestImageSingletonSupport.installRuntimeInstance(RuntimeCodeCache.class, RuntimeCodeCache.class);
         ImageSingletons.add(RuntimeCodeInfoMemory.class, new RuntimeCodeInfoMemory());
