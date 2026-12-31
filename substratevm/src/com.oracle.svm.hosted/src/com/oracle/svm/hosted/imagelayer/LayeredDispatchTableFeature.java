@@ -61,6 +61,7 @@ import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeCompilationAccessImpl;
+import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.code.FactoryMethod;
 import com.oracle.svm.hosted.image.NativeImage;
@@ -79,14 +80,12 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.debug.Assertions;
-import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -152,11 +151,6 @@ public class LayeredDispatchTableFeature implements InternalFeature {
      */
     final BitSet addressesToPatchInHeapRelocs = new BitSet();
 
-    /**
-     * Cache of coreModules. Set in {@link #beforeCompilation}.
-     */
-    private Set<ResolvedJavaModule> coreModules;
-
     static final int INVALID_HOSTED_METHOD_INDEX = -1;
 
     private static final String UNRESOLVED_VTABLE_ENTRY_SYMBOL = "__svm_vtableSym_";
@@ -221,7 +215,6 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     public void beforeCompilation(Feature.BeforeCompilationAccess a) {
         BeforeCompilationAccessImpl access = (BeforeCompilationAccessImpl) a;
         hUniverse = access.getUniverse();
-        installCoreGuestModules(access.getImageClassLoader().getCoreGuestModules());
     }
 
     private PriorDispatchMethod createPriorDispatchMethodInfo(int index) {
@@ -305,20 +298,14 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         return ImageSingletons.lookup(LayeredDispatchTableFeature.class);
     }
 
-    void installCoreGuestModules(Set<ResolvedJavaModule> newCoreModules) {
-        assert coreModules == null : coreModules;
-        coreModules = newCoreModules;
-    }
-
     /**
-     * Registers a virtual call target which will be added as a root in subsequent layers. Currently
-     * we filter our all calls either originating from or targeting a {@link #coreModules}.
+     * Record calls into open compiler interfaces even from the VM itself. The application
+     * layer can supply their first concrete implementation.
      */
     public void recordVirtualCallTarget(HostedMethod caller, HostedMethod callee) {
-        GuestAccess guestAccess = GuestAccess.get();
-        ResolvedJavaModule callerModule = guestAccess.getModule(OriginalClassProvider.getOriginalType(caller.getDeclaringClass()));
-        ResolvedJavaModule calleeModule = guestAccess.getModule(OriginalClassProvider.getOriginalType(callee.getDeclaringClass()));
-        if (!(coreModules.contains(callerModule) && !isFactoryMethod(caller)) && !coreModules.contains(calleeModule)) {
+        SVMHost host = hUniverse.hostVM();
+        if (host.isOpenRuntimeCompilerType(OriginalClassProvider.getOriginalType(callee.getDeclaringClass())) ||
+                        (!host.isCoreType(callee.getDeclaringClass()) && (!host.isCoreType(caller.getDeclaringClass()) || isFactoryMethod(caller)))) {
             virtualCallTargets.add(callee);
         }
     }

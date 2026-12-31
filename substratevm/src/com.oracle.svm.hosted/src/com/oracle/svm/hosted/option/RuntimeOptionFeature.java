@@ -44,6 +44,7 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.guest.staging.SubstrateGuestOptions;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag;
@@ -145,6 +146,19 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         boolean firstImage = ImageLayerBuildingSupport.firstImageBuild();
         if (firstImage) {
             registerAlwaysAvailableOptions(optionParser);
+            if (ImageLayerBuildingSupport.buildingInitialLayer() && RuntimeCompilation.isEnabled()) {
+                // The application compiler will use Graal options after the base parser is sealed.
+                for (var descriptor : optionParser.getAllRuntimeOptions().getValues()) {
+                    String owner = descriptor.getDeclaringClass().getName();
+                    if (owner.startsWith("jdk.graal.compiler.") || owner.startsWith("com.oracle.svm.graal.") ||
+                                    owner.startsWith("com.oracle.graal.compiler.") || owner.startsWith("com.oracle.graal.phases.") ||
+                                    (descriptor.getOptionKey() instanceof RuntimeOptionKey<?> key && key.shouldCopyToCompilationIsolate())) {
+                        runtimeOptionParser.addDescriptor(descriptor);
+                        var field = com.oracle.svm.shared.util.ReflectionUtil.lookupField(descriptor.getDeclaringClass(), descriptor.getFieldName());
+                        accessImpl.registerAsRead(field, "shared compiler option");
+                    }
+                }
+            }
         }
         for (var descriptor : optionParser.getAllRuntimeOptions().getValues()) {
             if (descriptor.getOptionKey() instanceof RuntimeOptionKey<?> runtimeOptionKey && runtimeOptionKey.shouldRegisterForIsolateArgumentParser()) {
@@ -222,6 +236,12 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
             /*
              * HostedOptionKey's are reached when building the NativeImage driver executable.
              */
+            return;
+        }
+
+        // Match collectOptionKeys. Private compiler options do not enter the VM option parser.
+        OptionDescriptor descriptor = optionKey.getDescriptor();
+        if (descriptor != null && !descriptor.getContainer().optionsAreDiscoverable()) {
             return;
         }
 

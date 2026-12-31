@@ -51,6 +51,7 @@ import com.oracle.svm.guest.staging.core.classinitialization.ClassInitialization
 import com.oracle.svm.core.code.FrameSourceInfo;
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.snippets.NonSnippetLowerings;
 import com.oracle.svm.core.heap.CodeReferenceMapEncoder;
 import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
@@ -61,6 +62,7 @@ import com.oracle.svm.core.heap.SmallestPossibleObject;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.core.hub.ImageReflectionMetadata;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.invoke.ResolvedMember;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.core.jdk.localization.bundles.DelayedBundle;
@@ -70,9 +72,12 @@ import com.oracle.svm.core.jni.headers.JNIFunctionPointerTypes;
 import com.oracle.svm.core.jvmstat.PerfUnit;
 import com.oracle.svm.core.jvmstat.PerfVariability;
 import com.oracle.svm.core.log.DebugLog;
+import com.oracle.svm.core.methodhandles.MethodHandleLinkInfo;
 import com.oracle.svm.core.os.RawFileOperationSupport;
+import com.oracle.svm.core.reflect.ReflectionIntrospectorImpl;
 import com.oracle.svm.core.stringformat.StringFormat;
 import com.oracle.svm.core.stringformat.StringFormatPhase;
+import com.oracle.svm.core.thread.ContinuationShadowStackAllocator;
 import com.oracle.svm.core.thread.SafepointCheckCounter;
 import com.oracle.svm.core.util.ByteArrayReader;
 import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
@@ -119,10 +124,19 @@ public class InitialLayerFeature implements InternalFeature {
          * that the base layer is usable regardless of the class inclusion policy.
          */
         var compilationSupport = LayeredCompilationSupport.singleton();
+        /* Keep the generated type switch with the initial-layer reflection implementation. */
+        compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(ReflectionIntrospectorImpl.class, "isInvocable", Executable.class), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(Unsafe.class, "getUnsafe"), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(Unsafe.class, "allocateInstance", Class.class), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(Runtime.class, "getRuntime"), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(Runtime.class, "gc"), PINNED_TO_INITIAL_LAYER);
+        /*
+         * A library initialized by the application must be recorded without calling JNI_OnLoad
+         * again. Keep the initialize=false path in the base's shared library loader even if all
+         * initial-layer callers request initialization.
+         */
+        Class<?> librarySupport = ReflectionUtil.lookupClass("com.oracle.svm.core.jdk.NativeLibrarySupport");
+        compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(librarySupport, "registerInitializedLibrary", String.class), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(Class.class, "getResource", String.class), PINNED_TO_INITIAL_LAYER);
         Class<?> runtimeOptionSupportImpl = ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.option.RuntimeOptionsSupportImpl");
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(runtimeOptionSupportImpl, "get", String.class), PINNED_TO_INITIAL_LAYER);
@@ -155,6 +169,17 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(ReferenceMapEncoder.Input.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReferenceMapEncoder.OffsetIterator.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReferenceMapIndex.class).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.hub.registry.AbstractClassRegistry$InterpreterJNIIdMaps")).registerAsReachable("Core type");
+        if (RuntimeCompilation.isEnabled()) {
+            registerRuntimeCompilerDependencies(metaAccess);
+        }
+        metaAccess.lookupJavaType(ResolvedMember.class).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(MethodHandleLinkInfo.class).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.thread.ContinuationShadowStack$SavedCarrierState")).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.thread.ContinuationShadowStack$Segments")).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(ContinuationShadowStackAllocator.Backend.class).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(ContinuationShadowStackAllocator.Budget.class).registerAsReachable("Core type");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.thread.ContinuationShadowStackAllocator$Chunk")).registerAsReachable("Core type");
         metaAccess.lookupJavaType(JNITestingBackdoor.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ClassInitializationInfo.TestingBackdoor.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(SafepointCheckCounter.TestingBackdoor.class).registerAsReachable("Core type");
@@ -171,6 +196,8 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.GenScavengeMemoryPoolMXBeans$EpsilonMemoryPoolMXBean")).registerAsReachable("Core type");
         metaAccess.lookupJavaType(Pod.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(Pod.Builder.class).registerAsInstantiated("Core type");
+        // Truffle static shapes can reference the field layout even when Pod factories are unavailable.
+        metaAccess.lookupJavaType(Pod.Field.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.jdk.AtomicFieldUpdaterAccessCheck")).registerAsReachable("Core type");
         metaAccess.lookupJavaType(OS.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapImpl$ClassListBuilderVisitor")).registerAsInstantiated("Core type");
@@ -212,6 +239,31 @@ public class InitialLayerFeature implements InternalFeature {
                 }
             }
         }
+    }
+
+    /** Closed VM dependencies of code installation and Serial GC lowering. */
+    private static void registerRuntimeCompilerDependencies(AnalysisMetaAccess metaAccess) {
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.code.AbstractRuntimeCodeInstaller$InstallCodeOperation")).registerAsInstantiated("Runtime code installation");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.code.CodeInfoTable$InvalidateInstalledCodeOperation")).registerAsInstantiated("Runtime code installation");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.SubstrateOptions$TruffleStableOptions")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.compress.OutlinedData")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.AlignedHeapChunk$AlignedHeader")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapChunk$Header")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapChunk$HeaderPadding")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapChunk$HeaderPaddingSizeProvider")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.MarkStack$Segment")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.UnalignedHeapChunk$UnalignedHeader")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.hub.DynamicHubUtils")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.hub.InteriorObjRefWalker$1")).registerAsInstantiated("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.interpreter.InterpreterEnterStub")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.interpreter.InterpreterEnterStub")).getArrayClass().registerAsInstantiated("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.graal.isolated.IsolatedObjectConstant")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.SubstrateGCOptions$OutlineWriteBarriers")).registerAsInstantiated("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.SubstrateGCOptions$OutlineWriteBarriers")).getArrayClass().registerAsInstantiated("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.SubstrateGCOptions$TLABPolicy")).registerAsInstantiated("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.SubstrateGCOptions$TLABPolicy")).getArrayClass().registerAsInstantiated("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.guest.staging.reflect.RuntimeConstantPool")).registerAsReachable("Runtime compiler dependency");
+        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.shared.util.LogUtils")).registerAsReachable("Runtime compiler dependency");
     }
 
     private static Executable getRequiredJavaMethod(ResolvedJavaMethod method) {

@@ -387,7 +387,7 @@ public class CodeInfoEncoder {
             if (methods == null) {
                 return 0;
             }
-            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            if (SubstrateUtil.HOSTED && ImageLayerBuildingSupport.buildingImageLayer()) {
                 var idTracker = MethodTableFirstIDTracker.singleton();
                 int methodTableFirstId = idTracker.startingID;
                 idTracker.nextStartingId = methodTableFirstId + methodTableEntryCount;

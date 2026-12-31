@@ -35,6 +35,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.genscavenge.AddressRangeCommittedMemoryProvider;
 import com.oracle.svm.core.graal.RuntimeCompilation;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.os.CommittedMemoryProvider;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
@@ -148,7 +149,7 @@ class AMD64MemoryMaskingAndFencingFeature implements InternalFeature {
         }
 
         // The isolate heap should be a contiguous memory region
-        VMError.guarantee(ImageSingletons.lookup(CommittedMemoryProvider.class) instanceof AddressRangeCommittedMemoryProvider);
+        VMError.guarantee(ImageLayerBuildingSupport.initialSingletonIsInstance(CommittedMemoryProvider.class, AddressRangeCommittedMemoryProvider.class));
 
         /*
          * For runtime compilation we need to register the proper lowering phase that supports the

@@ -35,6 +35,8 @@ import org.graalvm.word.UnsignedWord;
 import com.oracle.svm.guest.staging.IsolateArguments;
 import com.oracle.svm.shared.Uninterruptible;
 
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+
 import jdk.graal.compiler.api.replacements.Fold;
 
 /**
@@ -42,7 +44,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  * memory or swap space.
  */
 public interface CommittedMemoryProvider {
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     static CommittedMemoryProvider get() {
         return ImageSingletons.lookup(CommittedMemoryProvider.class);
     }

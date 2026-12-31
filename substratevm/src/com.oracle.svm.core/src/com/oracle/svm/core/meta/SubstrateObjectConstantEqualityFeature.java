@@ -37,6 +37,10 @@ import com.oracle.svm.shared.util.VMError;
 
 @AutomaticallyRegisteredFeature
 final class SubstrateObjectConstantEqualityFeature implements InternalFeature {
+    static ObjectConstantEquality hostedEquality() {
+        return new SubstrateObjectConstantEquality();
+    }
+
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
         return ImageLayerBuildingSupport.firstImageBuild();

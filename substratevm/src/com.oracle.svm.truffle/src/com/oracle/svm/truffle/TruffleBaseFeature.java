@@ -100,6 +100,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.heap.Pod;
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
 import com.oracle.svm.core.thread.ContinuationSupport;
@@ -117,12 +118,12 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.heap.PodSupport;
+import com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement;
 import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ModuleSupport;
@@ -185,7 +186,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * {@link TruffleFeature}'s dependency), then {@link TruffleRuntime} <b>must</b> be set to the
  * {@link DefaultTruffleRuntime}.
  */
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public final class TruffleBaseFeature implements InternalFeature {
 
     private static final MethodHandle VERSION_GET_COMPONENT = findVersionGetComponent();
@@ -362,6 +363,7 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     @Override
     public void onRegistration(OnRegistrationAccess access) {
+        UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer(), "Truffle is only supported in a standalone image or the final application layer.");
         ImageSingletons.add(TruffleBaseFeature.class, this);
     }
 
@@ -574,6 +576,16 @@ public final class TruffleBaseFeature implements InternalFeature {
          * this builder feature and pass them to the guest-owned PolyglotProxyFeature.
          */
         Class<?>[] proxyInterfaces = access.getImageClassLoader().findAnnotatedClasses(Optimized.class, false).toArray(Class<?>[]::new);
+        if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
+            // Only Truffle's generated classes need these loaders. Keep the storage/factory
+            // parent chain and each proxy's loader separate from the shared application loader.
+            var packages = HostedClassLoaderPackageManagement.singleton();
+            if (proxyInterfaces.length != 0) {
+                packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.polyglot.PolyglotProxyClass$GeneratedProxyClassLoader"));
+            }
+            packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders$StorageClassLoader"));
+            packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders$FactoryClassLoader"));
+        }
         invokeStaticMethod("com.oracle.truffle.polyglot.PolyglotProxyFeature", "initializeNativeImageState", List.of(Class[].class), (Object) proxyInterfaces);
         access.registerObjectReachabilityHandler(this::processInlinedField, InlinableField.class);
 
@@ -636,7 +648,7 @@ public final class TruffleBaseFeature implements InternalFeature {
         }
 
         ImageSingletons.add(NodeClassSupport.class, new NodeClassSupport());
-        if (!ImageSingletons.contains(SubstrateGraalCompilerSetup.class)) {
+        if (!ImageLayerBuildingSupport.buildingApplicationLayer() && !ImageSingletons.contains(SubstrateGraalCompilerSetup.class)) {
             ImageSingletons.add(SubstrateGraalCompilerSetup.class, new SubstrateGraalCompilerSetup());
         }
 
@@ -707,7 +719,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         BeforeAnalysisAccessImpl config = (BeforeAnalysisAccessImpl) access;
         GuestTypes guestTypes = config.getImageClassLoader().guestTypes;
 
-        if (graalGraphObjectReplacer == null) {
+        /* A layered interpreter has no compiler. Do not attach compiler metadata to base-layer hubs. */
+        if (graalGraphObjectReplacer == null && !ImageLayerBuildingSupport.buildingApplicationLayer()) {
             SubstrateWordTypes wordTypes = new SubstrateWordTypes(config.getMetaAccess(), SubstrateTarget.getWordKind());
             SubstrateRuntimeProviders substrateProviders = ImageSingletons.lookup(SubstrateGraalCompilerSetup.class).getSubstrateProviders(metaAccess, wordTypes);
             graalGraphObjectReplacer = new GraalGraphObjectReplacer(config.getUniverse(), substrateProviders, new SubstrateUniverseFactory());
@@ -817,7 +830,7 @@ public final class TruffleBaseFeature implements InternalFeature {
             registerUnsafeAccess(access, clazz.asSubclass(com.oracle.truffle.api.nodes.Node.class));
 
             AnalysisType type = access.getMetaAccess().lookupJavaType(clazz);
-            if (type.isInstantiated()) {
+            if (graalGraphObjectReplacer != null && type.isInstantiated()) {
                 graalGraphObjectReplacer.createType(type);
             }
         }
@@ -846,12 +859,16 @@ public final class TruffleBaseFeature implements InternalFeature {
     public void afterCompilation(AfterCompilationAccess access) {
         FeatureImpl.AfterCompilationAccessImpl config = (FeatureImpl.AfterCompilationAccessImpl) access;
 
-        graalGraphObjectReplacer.updateSubstrateDataAfterCompilation(config.getUniverse(), config.getProviders());
+        if (graalGraphObjectReplacer != null) {
+            graalGraphObjectReplacer.updateSubstrateDataAfterCompilation(config.getUniverse(), config.getProviders());
+        }
     }
 
     @Override
     public void beforeHeapLayout(BeforeHeapLayoutAccess access) {
-        graalGraphObjectReplacer.registerImmutableObjects(access);
+        if (graalGraphObjectReplacer != null) {
+            graalGraphObjectReplacer.registerImmutableObjects(access);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1080,6 +1097,12 @@ public final class TruffleBaseFeature implements InternalFeature {
         for (ResolvedJavaField field : config.getImageClassLoader().guestTypes.findAnnotatedFields(dynamicFieldClass.asSubclass(Annotation.class))) {
             config.registerAsUnsafeAccessed(field);
         }
+    }
+
+    private static Class<? extends ClassLoader> generatedLoaderType(String name) {
+        Class<?> type = Class.forName(Truffle.class.getModule(), name);
+        VMError.guarantee(type != null, "Missing Truffle loader %s", name);
+        return type.asSubclass(ClassLoader.class);
     }
 
     static final class StaticObjectSupport {

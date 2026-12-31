@@ -29,8 +29,8 @@ import java.lang.ref.WeakReference;
 
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.truffle.compiler.TruffleCompilerRuntime;
 
@@ -39,7 +39,8 @@ import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+// Hosted lookup only. The compiler retains the metadata for the types of its own layer.
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 public final class SubstrateKnownTruffleTypes extends KnownTruffleTypes {
 
     public final ResolvedJavaType weakReference = lookupType(WeakReference.class);

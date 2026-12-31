@@ -70,7 +70,9 @@ public final class CallTreeInfo {
         for (var method : aUniverse.getMethods()) {
             var rMethod = method.getMethodVariant(RUNTIME_COMPILED_METHOD);
             if (rMethod != null && rMethod.isReachable() && !invalidForRuntimeCompilation.containsKey(rMethod) && rMethod.getAnalyzedGraph() != null) {
-                var origInlinedMethods = Stream.concat(Stream.of(rMethod), rMethod.getAnalyzedGraph().getInlinedMethods().stream()).map(inlinedMethod -> {
+                // Restored graphs can lack inlining data, particularly when reporting an analysis error.
+                var inlinedMethods = rMethod.getAnalyzedGraph().getInlinedMethods();
+                var origInlinedMethods = Stream.concat(Stream.of(rMethod), inlinedMethods == null ? Stream.empty() : inlinedMethods.stream()).map(inlinedMethod -> {
                     AnalysisMethod orig = ((AnalysisMethod) inlinedMethod).getMethodVariant(ORIGINAL_METHOD);
                     assert orig != null;
                     return orig;

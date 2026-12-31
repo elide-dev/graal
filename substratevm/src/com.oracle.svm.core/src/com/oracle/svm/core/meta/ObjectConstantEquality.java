@@ -26,7 +26,9 @@ package com.oracle.svm.core.meta;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.truffle.nodes.ObjectLocationIdentity;
@@ -45,6 +47,10 @@ import jdk.vm.ci.meta.ConstantReflectionProvider;
 public interface ObjectConstantEquality {
     @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     static ObjectConstantEquality get() {
+        if (SubstrateUtil.HOSTED && ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            /* The graph encoder compares direct hosted constants before the image exists. */
+            return SubstrateObjectConstantEqualityFeature.hostedEquality();
+        }
         return ImageSingletons.lookup(ObjectConstantEquality.class);
     }
 

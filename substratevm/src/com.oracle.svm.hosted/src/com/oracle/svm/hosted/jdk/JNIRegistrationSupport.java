@@ -221,7 +221,7 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
         return jniRegistrationSupportSingleton.currentLayerRegisteredLibraries.contains(libname);
     }
 
-    boolean isPreviousLayerRegisteredLibrary(String libname) {
+    public boolean isPreviousLayerRegisteredLibrary(String libname) {
         return jniRegistrationSupportSingleton.prevLayerRegisteredLibraries.contains(libname);
     }
 

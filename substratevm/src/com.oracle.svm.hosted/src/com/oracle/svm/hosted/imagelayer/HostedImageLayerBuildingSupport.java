@@ -49,6 +49,7 @@ import org.graalvm.nativeimage.Platform.WINDOWS_AMD64;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.api.PointstoOptions;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
@@ -89,6 +90,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraitKind;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.TypeResult;
 
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
@@ -153,6 +155,12 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
 
     public static HostedImageLayerBuildingSupport singleton() {
         return (HostedImageLayerBuildingSupport) ImageSingletons.lookup(ImageLayerBuildingSupportProvider.class);
+    }
+
+    @Override
+    protected Class<?> initialSingletonClass(Class<?> key) {
+        var constant = (ImageHeapConstant) getSingletonLoader().loadInitialLayerOnlyImageSingleton(key);
+        return OriginalClassProvider.getJavaClass(constant.getType());
     }
 
     public SVMImageLayerSingletonLoader getSingletonLoader() {
