@@ -290,6 +290,17 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
             return new KeysArray<>(wrappers);
         }
 
+        // Descriptors supplied over the VM access boundary vary at every invocation. Keep
+        // recursive array descriptor validation out of partial evaluation.
+        @TruffleBoundary
+        private static Symbol<Type> lookupInstanceTypeSymbol(EspressoContext context, String type, Object[] arguments) throws UnsupportedTypeException {
+            ByteSequence typeBytes = ByteSequence.create(type);
+            if (!Validation.validTypeDescriptor(typeBytes, false)) {
+                throw UnsupportedTypeException.create(arguments, "Expected a valid instance type descriptor as first argument (e.g., Lfoo/Bar;)");
+            }
+            return context.getTypes().lookupValidType(typeBytes);
+        }
+
         @Specialization(guards = "LOOKUP_INSTANCE_TYPE.equals(member)")
         static Object lookupInstanceType(JVMCIInteropHelper receiver, @SuppressWarnings("unused") String member, Object[] arguments,
                         @Bind Node node,
@@ -327,12 +338,7 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
                 throw UnsupportedTypeException.create(arguments, "Expected a boolean as third argument");
             }
             EspressoContext context = EspressoContext.get(node);
-            ByteSequence typeBytes = ByteSequence.create(type);
-            if (!Validation.validTypeDescriptor(typeBytes, false)) {
-                valueError.enter(node);
-                throw UnsupportedTypeException.create(arguments, "Expected a valid instance type descriptor as first argument (e.g., Lfoo/Bar;)");
-            }
-            Symbol<Type> typeSymbol = context.getTypes().lookupValidType(typeBytes);
+            Symbol<Type> typeSymbol = lookupInstanceTypeSymbol(context, type, arguments);
             if (typeSymbol == null) {
                 return StaticObject.NULL;
             }
