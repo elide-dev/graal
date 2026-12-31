@@ -2,6 +2,8 @@ package probe;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Set;
 
 import javax.annotation.processing.AbstractProcessor;
@@ -28,6 +30,10 @@ public final class Generate extends AbstractProcessor {
         if (generated || round.processingOver()) {
             return false;
         }
+        Path processor = Path.of("processor.jar").toAbsolutePath();
+        if (!Files.isRegularFile(processor)) {
+            throw new AssertionError(processor);
+        }
         ModuleLayer boot = ModuleLayer.boot();
         if (boot.findModule("java.compiler").orElseThrow() != AbstractProcessor.class.getModule()) {
             throw new AssertionError("The processor and boot layer disagree on java.compiler");
@@ -41,7 +47,7 @@ public final class Generate extends AbstractProcessor {
             if (!name.contentEquals("client")) {
                 throw new AssertionError(name);
             }
-            try (var out = processingEnv.getFiler().createSourceFile("client.Generated", element).openWriter()) {
+            try (var out = processingEnv.getFiler().createSourceFile(name + ".Generated", element).openWriter()) {
                 out.write("package client; final class Generated { static int value() { return 42; } }");
                 generated = true;
             } catch (IOException e) {
