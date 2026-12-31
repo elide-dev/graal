@@ -27,6 +27,7 @@ package com.oracle.svm.core.interpreter;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.code.FrameInfoEncoder;
+import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.vm.ci.meta.JavaConstant;
@@ -44,6 +45,9 @@ public interface InterpreterHostedSupport {
     }
 
     InterpreterMetadata createInterpreterType(ResolvedJavaType type);
+
+    /** The analysis method referenced by the compiled JNI trampoline for this call shape. */
+    ResolvedJavaMethod getJNIUpcallWrapper(CallVariant variant, boolean nonVirtual);
 
     /**
      * Array index is the unique identifier (aka. "sourceMethodId") for a compiled method, where

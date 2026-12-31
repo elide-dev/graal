@@ -115,11 +115,11 @@ public class AArch64InterpreterStubs {
         public InterpreterEnterStubContext(SharedMethod method) {
             super(method);
             boolean useRistretto = SubstrateOptions.useRistretto();
-            InterpreterEnterStub stubType = GuestAnnotationAccess.getAnnotation(method, InterpreterEnterStub.class);
+            var stubType = GuestAnnotationAccess.getAnnotationValue(method, InterpreterEnterStub.class);
             assert stubType != null : "Missing @InterpreterEnterStub annotation on interpreter enter stub.";
             assert !useRistretto || ImageSingletons.contains(InterpreterExecutionOffsets.class) : "Missing InterpreterExecutionOffsets singleton while Ristretto is enabled.";
-            emitDirectFastPath = useRistretto && stubType.value() == InterpreterEnterStub.Kind.DIRECT;
-            emitVTableFastPath = useRistretto && stubType.value() == InterpreterEnterStub.Kind.VTABLE;
+            emitDirectFastPath = useRistretto && stubType.getEnum("value").name.equals(InterpreterEnterStub.Kind.DIRECT.name());
+            emitVTableFastPath = useRistretto && stubType.getEnum("value").name.equals(InterpreterEnterStub.Kind.VTABLE.name());
         }
 
         private static void materializeFieldAddress(AArch64MacroAssembler masm, Register base, int offset, boolean compressedBase, int compressionShift, Register addressScratch) {
@@ -354,10 +354,10 @@ public class AArch64InterpreterStubs {
 
         public InterpreterJNIUpcallStubContext(SharedMethod method) {
             super(method);
-            InterpreterJNIUpcallStub annotation = GuestAnnotationAccess.getAnnotation(method, InterpreterJNIUpcallStub.class);
+            var annotation = GuestAnnotationAccess.getAnnotationValue(method, InterpreterJNIUpcallStub.class);
             assert annotation != null : "Missing @InterpreterJNIUpcallStub annotation on JNI interpreter wrapper.";
-            callVariant = annotation.callVariant();
-            nonVirtual = annotation.nonVirtual();
+            callVariant = CallVariant.valueOf(annotation.getEnum("callVariant").name);
+            nonVirtual = annotation.getBoolean("nonVirtual");
         }
 
         @Override
