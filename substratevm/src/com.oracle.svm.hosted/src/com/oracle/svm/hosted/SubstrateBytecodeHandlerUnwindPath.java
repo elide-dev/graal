@@ -28,6 +28,8 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.function.Function;
 
+import org.graalvm.nativeimage.ImageSingletons;
+
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.graal.code.PendingExceptionStateHolder;
@@ -36,6 +38,7 @@ import com.oracle.svm.core.graal.nodes.ReadReservedRegisterFloatingNode;
 import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.hosted.thread.VMThreadLocalCollector;
 import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.core.common.memory.BarrierType;
@@ -631,8 +634,10 @@ final class SubstrateBytecodeHandlerUnwindPath {
      * Java code can execute and clears it only after the thread exits.
      */
     private static LoadVMThreadLocalNode createLoadPendingExceptionStateHolder(MetaAccessProvider metaAccess, ValueNode threadNode) {
-        VMThreadLocalInfo threadLocalInfo = PendingExceptionStateSupport.singleton().getThreadLocalInfo();
-        LoadVMThreadLocalNode holder = new LoadVMThreadLocalNode(metaAccess, threadLocalInfo, threadNode, BarrierType.NONE, MemoryOrderMode.PLAIN);
+        VMThreadLocalCollector collector = ImageSingletons.lookup(VMThreadLocalCollector.class);
+        VMThreadLocalInfo info = collector.forFastThreadLocal(PendingExceptionStateSupport.getThreadLocal());
+        GraalError.guarantee(info.offset >= 0, "Pending exception state thread-local offset is not initialized");
+        LoadVMThreadLocalNode holder = new LoadVMThreadLocalNode(collector.valueType(info, metaAccess), info, threadNode, BarrierType.NONE, MemoryOrderMode.PLAIN);
         /*
          * PendingExceptionStateSupport initializes this holder in beforeThreadRun(), before Java
          * code can execute on the thread, and clears it only after thread exit.

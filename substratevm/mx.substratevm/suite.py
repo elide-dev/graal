@@ -3904,7 +3904,9 @@ suite = {
                         "SubstrateAMD64ArrayCopySnippets",
                     ],
                     "core.graal.code" : [
-                        "ExplicitCallingConvention", "InterpreterAccessStubData", "PreparedSignature", "PreparedSignature.ArgumentAdaptation",
+                        "ExplicitCallingConvention", "InterpreterAccessStubData",
+                        "PendingExceptionStateHolder", "PendingExceptionStateSupport", "PendingExceptionStateSupport.ObjectSlotSentinel",
+                        "PreparedSignature", "PreparedSignature.ArgumentAdaptation",
                         "SubstrateCallingConvention",
                     ],
                     "core.graal.jdk" : [
