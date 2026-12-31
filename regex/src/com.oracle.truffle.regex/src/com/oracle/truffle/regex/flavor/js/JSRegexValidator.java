@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -90,11 +90,11 @@ public class JSRegexValidator implements RegexValidator {
     }
 
     /**
-     * Information about the state of the current term. It can be either null, point to a lookahead
-     * assertion node, to a lookbehind assertion node or to some other non-null node.
+     * Tracks whether the next quantifier has a target. Lookarounds need separate states to
+     * preserve their flag-dependent syntax rules and error messages.
      */
     private enum CurTermState {
-        Null,
+        NoTarget,
         LookAheadAssertion,
         LookBehindAssertion,
         Other
@@ -117,7 +117,7 @@ public class JSRegexValidator implements RegexValidator {
      */
     private void parseDryRun() throws RegexSyntaxException {
         List<RegexStackElem> syntaxStack = new ArrayList<>();
-        CurTermState curTermState = CurTermState.Null;
+        CurTermState curTermState = CurTermState.NoTarget;
         while (lexer.hasNext()) {
             Token token = lexer.next();
             switch (token.kind) {
@@ -125,6 +125,9 @@ public class JSRegexValidator implements RegexValidator {
                 case dollar:
                 case wordBoundary:
                 case nonWordBoundary:
+                case alternation:
+                    curTermState = CurTermState.NoTarget;
+                    break;
                 case backReference:
                 case literalChar:
                 case charClass:
@@ -136,7 +139,7 @@ public class JSRegexValidator implements RegexValidator {
                     break;
                 case quantifier:
                     switch (curTermState) {
-                        case Null:
+                        case NoTarget:
                             throw syntaxError(JsErrorMessages.QUANTIFIER_WITHOUT_TARGET, ErrorCode.InvalidQuantifier);
                         case LookAheadAssertion:
                             if (flags.isEitherUnicode()) {
@@ -148,24 +151,22 @@ public class JSRegexValidator implements RegexValidator {
                         case Other:
                             break;
                     }
-                    curTermState = CurTermState.Other;
-                    break;
-                case alternation:
-                    curTermState = CurTermState.Null;
+                    // The lexer already consumed a possible lazy suffix with this quantifier.
+                    curTermState = CurTermState.NoTarget;
                     break;
                 case captureGroupBegin:
                 case nonCaptureGroupBegin:
                 case inlineFlags:
                     syntaxStack.add(RegexStackElem.Group);
-                    curTermState = CurTermState.Null;
+                    curTermState = CurTermState.NoTarget;
                     break;
                 case lookAheadAssertionBegin:
                     syntaxStack.add(RegexStackElem.LookAheadAssertion);
-                    curTermState = CurTermState.Null;
+                    curTermState = CurTermState.NoTarget;
                     break;
                 case lookBehindAssertionBegin:
                     syntaxStack.add(RegexStackElem.LookBehindAssertion);
-                    curTermState = CurTermState.Null;
+                    curTermState = CurTermState.NoTarget;
                     break;
                 case groupEnd:
                     if (syntaxStack.isEmpty()) {

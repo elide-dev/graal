@@ -89,6 +89,21 @@ public class JsTests extends RegexTestBase {
     }
 
     @Test
+    public void validateQuantifierTargets() {
+        Map<String, String> validate = options(Map.of("regexDummyLang.Validate", "true"));
+        for (String flags : new String[]{"", "u", "v"}) {
+            for (String pattern : new String[]{"x**", "x+?+", "x{1,2}?*", "^+", "x$?", "\\b*", "\\B+"}) {
+                int position = pattern.length() - 1;
+                expectSyntaxError(pattern, flags, JsErrorMessages.QUANTIFIER_WITHOUT_TARGET, position);
+                expectSyntaxError(context, pattern, flags, validate, getTRegexEncoding(), JsErrorMessages.QUANTIFIER_WITHOUT_TARGET, position);
+            }
+            compileRegex(context, "^(?:x*?)+[+]?\\*+$", flags, validate, getTRegexEncoding());
+        }
+        compileRegex(context, "(?=x)*", "", validate, getTRegexEncoding());
+        expectSyntaxError(context, "(?=x)**", "", validate, getTRegexEncoding(), JsErrorMessages.QUANTIFIER_WITHOUT_TARGET, 6);
+    }
+
+    @Test
     public void nestedQuantifiers() {
         test("(x??)?", "", "x", 0, true, 0, 1, 0, 1);
         test("(x??)?", "", "x", 1, true, 1, 1, -1, -1);
