@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.core;
 
+import java.nio.ByteOrder;
 import java.util.EnumSet;
 import java.util.List;
 
@@ -75,6 +76,12 @@ public class SubstrateTarget extends TargetDescription {
     @Fold
     public static Architecture getArchitecture() {
         return singleton().arch;
+    }
+
+    /** Fold the target order without embedding a builder architecture in the image. */
+    @Fold
+    public static boolean isLittleEndian() {
+        return getArchitecture().getByteOrder() == ByteOrder.LITTLE_ENDIAN;
     }
 
     public static Stamp getWordStamp() {

@@ -27,6 +27,7 @@ package com.oracle.svm.core.deopt;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.lang.ref.WeakReference;
+import java.nio.ByteOrder;
 
 import org.graalvm.nativeimage.PinnedObject;
 import org.graalvm.nativeimage.c.function.CodePointer;
@@ -83,7 +84,7 @@ public final class DeoptimizedBaselineCompiledFrame extends DeoptimizedFrame {
                     RelockObjectData[] relockedObjects, CodePointer sourcePC, boolean rethrowException, boolean isEagerDeopt) {
         this.sourceEncodedFrameSize = sourceEncodedFrameSize;
         this.topFrame = topFrame;
-        this.targetContent = new Deoptimizer.TargetContent(targetContentSize, SubstrateTarget.getArchitecture().getByteOrder());
+        this.targetContent = new Deoptimizer.TargetContent(targetContentSize, SubstrateTarget.isLittleEndian() ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN);
         this.relockedObjects = relockedObjects;
         this.sourceInstalledCode = sourceInstalledCode == null ? null : new WeakReference<>(sourceInstalledCode);
         this.sourcePC = sourcePC;
