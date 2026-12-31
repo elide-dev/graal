@@ -26,10 +26,10 @@ package com.oracle.svm.core.reflect;
 
 import java.lang.reflect.InvocationTargetException;
 
-import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.espresso.shared.resolver.CallKind;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 
 import jdk.internal.reflect.ConstructorAccessor;
@@ -74,7 +74,7 @@ abstract class AbstractCremaConstructorAccessor extends AbstractCremaAccessor im
         if (instantiationError) {
             throw new InstantiationException(instantiatedClass.getName());
         }
-        EnsureClassInitializedNode.ensureClassInitialized(instantiatedClass);
+        KnownIntrinsics.ensureClassInitialized(instantiatedClass);
 
         Object newReference = CremaSupport.singleton().allocateInstance(DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(instantiatedClass)));
         Object[] finalArgs = new Object[args.length + 1];

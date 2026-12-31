@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.core.reflect;
 
-import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -57,7 +57,7 @@ abstract class AbstractCremaAccessor {
      * the member body.
      */
     protected void ensureDeclaringClassInitialized() {
-        EnsureClassInitializedNode.ensureClassInitialized(declaringClass);
+        KnownIntrinsics.ensureClassInitialized(declaringClass);
     }
 
     /**
