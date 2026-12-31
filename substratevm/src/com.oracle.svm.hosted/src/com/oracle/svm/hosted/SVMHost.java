@@ -1311,6 +1311,11 @@ public class SVMHost extends HostVM {
         if (!buildingNativeImageRunner || !(target.getName().equals("isEnabled") || target.getName().equals("enabled"))) {
             return false;
         }
+        // A runner without a compiler must eliminate the unsupported feature branches
+        // during its own analysis, including diagnostic thunks that reference deopt stubs.
+        if (!RuntimeCompilation.isEnabled()) {
+            return false;
+        }
         var owner = OriginalClassProvider.getOriginalType(target.getDeclaringClass());
         return (owner.equals(lookupOriginalType(RuntimeCompilation.class)) || owner.equals(lookupOriginalType(RuntimeCodeInstallation.class)) ||
                         owner.equals(lookupOriginalType(DeoptimizationSupport.class))) &&
