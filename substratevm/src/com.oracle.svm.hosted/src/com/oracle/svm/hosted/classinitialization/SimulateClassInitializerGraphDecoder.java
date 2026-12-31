@@ -567,22 +567,10 @@ public class SimulateClassInitializerGraphDecoder extends InlineBeforeAnalysisGr
             return node;
         }
 
-        /*
-         * No need to produce a ImageHeapConstant, because we know all the boxing classes are always
-         * initialized at image build time.
-         */
-        var boxedValue = switch (node.getBoxingKind()) {
-            case Byte -> Byte.valueOf((byte) value.asInt());
-            case Boolean -> Boolean.valueOf(value.asInt() != 0);
-            case Short -> Short.valueOf((short) value.asInt());
-            case Char -> Character.valueOf((char) value.asInt());
-            case Int -> Integer.valueOf(value.asInt());
-            case Long -> Long.valueOf(value.asLong());
-            case Float -> Float.valueOf(value.asFloat());
-            case Double -> Double.valueOf(value.asDouble());
-            default -> throw VMError.shouldNotReachHere("Unexpected kind", node.getBoxingKind());
-        };
-        return ConstantNode.forConstant(providers.getSnippetReflection().forObject(boxedValue), metaAccess);
+        /* Graal represents sub-int values as ints. Restore the wrapper kind before boxing in the guest. */
+        var primitive = adaptForImageHeap(value, node.getBoxingKind());
+        var boxedValue = GuestAccess.get().boxPrimitive(primitive);
+        return ConstantNode.forConstant(bb.getUniverse().lookup(boxedValue), metaAccess);
     }
 
     private ValueNode handleObjectClone(SimulateClassInitializerInlineScope countersScope, ObjectClone node) {
