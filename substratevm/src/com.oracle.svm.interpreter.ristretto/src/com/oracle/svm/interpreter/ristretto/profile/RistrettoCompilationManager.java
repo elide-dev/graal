@@ -158,11 +158,10 @@ public final class RistrettoCompilationManager {
         return COMPILATION_WATCH_DOG_EVENT_HANDLER;
     }
 
-    /**
-     * Returns the isolate tear-down hook that stops the background Ristretto compiler threads.
-     */
-    public static RuntimeSupport.Hook getProfileSupportTearDownHook() {
-        return _ -> {
+    /** Stop the compiler threads belonging to the isolate that is tearing down. */
+    public static final class ProfileSupportTearDownHook implements RuntimeSupport.Hook {
+        @Override
+        public void execute(boolean isFirstIsolate) {
             RistrettoCompilationManager manager;
             try (var _ = INITIALIZATION_MUTEX.lock()) {
                 isolateTearingDown = true;
@@ -174,7 +173,7 @@ public final class RistrettoCompilationManager {
             if (RistrettoOptions.profileReplayEnabled() && RistrettoOptions.JITTraceWarmProfiles.getValue()) {
                 Log.log().string(RistrettoWarmStart.describeStatistics()).newline();
             }
-        };
+        }
     }
 
     /** Class linking must never create compiler threads. */

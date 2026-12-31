@@ -3776,7 +3776,8 @@ suite = {
                         "Deoptimizer.InvalidatedFramesCollector", "Deoptimizer.Options", "Deoptimizer_Options_OptionDescriptors",
                         "Deoptimizer_Options_OptionDescriptors.1", "SubstrateInstalledCode",
                         "SubstrateInstalledCode.Factory", "SubstrateSpeculationLog", "SubstrateSpeculationLog.LogEntry",
-                        "SubstrateSpeculationLog.SubstrateSpeculation", "VirtualFrame",
+                        "SubstrateSpeculationLog.SubstrateSpeculation", "VectorAPIDeoptimizationSupport",
+                        "VectorAPIDeoptimizationSupport.PayloadLayout", "VirtualFrame",
                     ],
                     "core.g1.graal" : ["SubstrateG1WriteBarrierSnippets"],
                     "core.gc.shared" : [
@@ -4610,6 +4611,7 @@ suite = {
                     ],
                     "interpreter.ristretto.profile" : [
                         "RistrettoCompilationManager", "RistrettoCompilationManager.1",
+                        "RistrettoCompilationManager.ProfileSupportTearDownHook",
                         "RistrettoCompilationManager.QueueCompilerThread", "RistrettoCompilationManager.RistrettoCompilerThread",
                         "RistrettoCompilationManager.StatisticsSnapshot", "RistrettoCompilationRequest",
                         "RistrettoCompileStateMachine", "RistrettoDiagnostics", "RistrettoProfileSupport", "RistrettoProfilingInfo",
