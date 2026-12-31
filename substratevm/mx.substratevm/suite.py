@@ -3938,8 +3938,8 @@ suite = {
                     "core.graal.snippets.amd64" : ["AMD64ArithmeticSnippets", "PosixAMD64VaListSnippets"],
                     "core.graal.snippets.riscv64" : ["PosixRISCV64VaListSnippets", "RISCV64ArithmeticSnippets"],
                     "core.graal.stackvalue" : [
-                        "AbstractStackValueNode", "LateStackValueNode", "LoweredStackValueNode", "StackValueNode",
-                        "StackValueSnippets",
+                        "AbstractStackValueNode", "LateStackValueNode", "LoweredStackValueNode", "LoweredStackValueNode.StackSlotHolder",
+                        "StackValueNode", "StackValueNode.StackSlotIdentity", "StackValueSnippets",
                     ],
                     "core.graal.thread" : [
                         "AddressOfVMThreadLocalNode", "CompareAndSetVMThreadLocalNode",
@@ -4486,7 +4486,7 @@ suite = {
                         "VMThreads.SafepointBehavior", "VMThreads.StatusSupport", "VMThreads.ThreadLookup",
                         "VirtualThreadHelper", "VirtualThreadMountListener", "VirtualThreadMountListener.Listeners",
                     ],
-                    "core.threadlocal" : ["VMThreadLocalInfos", "VMThreadLocalSupport"],
+                    "core.threadlocal" : ["VMThreadLocalInfo", "VMThreadLocalInfos", "VMThreadLocalSupport"],
                     "core.util" : [
                         "ByteArrayReader", "ExitStatus", "MetricsLogUtils", "MetricsLogUtils.MemoryUnit",
                         "MetricsLogUtils.MemoryUnit.1", "MetricsLogUtils.MemoryUnit.2", "MetricsLogUtils.MemoryUnit.3",
@@ -4501,7 +4501,7 @@ suite = {
                         "WindowsSignalHandlerSupport", "WindowsSubstrateSegfaultHandler",
                         "WindowsSystemPropertiesSupport", "WindowsVMThreads", "WindowsVirtualMemoryProvider",
                     ],
-                    "graal" : ["RuntimeCPUFeatureRegion"],
+                    "graal" : ["GraalCompilerSupport", "RuntimeCPUFeatureRegion"],
                     "graal.meta" : [
                         "EncodedLineNumberTable", "SubstrateField", "SubstrateInstalledCodeImpl",
                         "SubstrateMethod", "SubstrateSignature", "SubstrateType",

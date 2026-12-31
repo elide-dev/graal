@@ -42,6 +42,7 @@ import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvaila
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.graal.GraalCompilerSupport;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
+import com.oracle.svm.hosted.FeatureImpl.CompilationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.NativeImageGenerator;
@@ -71,9 +72,10 @@ import jdk.graal.compiler.lir.LIRInstructionClass;
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class FieldsOffsetsFeature implements Feature {
 
+    private GuestGraalFields guestFields;
+
     /** Recomputes the {@code Fields.offsets} value after the image field layout is available. */
     private static final class OffsetsRecomputation implements FieldValueTransformerWithAvailability {
-        // JVMCI migration blocked by GR-72589: Migrate GraalCompilerFeature to terminus
         @Override
         public boolean isAvailable() {
             return BuildPhaseProvider.isReadyForCompilation();
@@ -91,7 +93,6 @@ public class FieldsOffsetsFeature implements Feature {
     }
 
     private static final class IterationMaskRecomputation implements FieldValueTransformerWithAvailability {
-        // JVMCI migration blocked by GR-72589: Migrate GraalCompilerFeature to terminus
         @Override
         public boolean isAvailable() {
             return BuildPhaseProvider.isReadyForCompilation();
@@ -134,6 +135,11 @@ public class FieldsOffsetsFeature implements Feature {
         // Node and LIR layouts are needed whenever the compiler runs in an image, including
         // an AOT image generator that does not install a runtime JIT.
         ImageSingletons.add(GraalCompilerSupport.class, new GraalCompilerSupport());
+        if (GuestAccess.get().isFullyIsolated()) {
+            guestFields = new GuestGraalFields();
+            guestFields.register(access);
+            return;
+        }
         ImageSingletons.add(FieldsOffsetsReplacements.class, new FieldsOffsetsReplacements());
         var offsetsField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(Fields.class), "offsets");
         var iterationMaskField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(Edges.class), "iterationMask");
@@ -216,6 +222,10 @@ public class FieldsOffsetsFeature implements Feature {
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
+        if (guestFields != null) {
+            guestFields.computeOffsets((CompilationAccessImpl) a);
+            return;
+        }
         for (FieldsOffsetsReplacement replacement : getReplacements().values()) {
             Map.Entry<long[], Long> e = replacement.fields.recomputeOffsetsAndIterationMask(a::objectFieldOffset);
             replacement.newOffsets = e.getKey();
@@ -225,6 +235,10 @@ public class FieldsOffsetsFeature implements Feature {
 
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
+        if (guestFields != null) {
+            guestFields.registerAsImmutable((CompilationAccessImpl) access);
+            return;
+        }
         // The compiled generator creates new NodeClassMaps while encoding application graphs.
         // Each map updates the cached ID on its NodeClass, even with runtime compilation disabled.
         boolean nativeBuilder = NativeImageGenerator.BuilderFeature.enabled();

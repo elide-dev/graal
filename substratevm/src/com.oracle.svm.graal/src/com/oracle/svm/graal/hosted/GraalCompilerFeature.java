@@ -81,13 +81,16 @@ public class GraalCompilerFeature implements InternalFeature {
             return;
         }
 
-        ((FeatureImpl.DuringSetupAccessImpl) c).registerClassReachabilityListener(GraalCompilerSupport::registerPhaseStatistics);
+        if (!GuestAccess.get().isFullyIsolated()) {
+            // GuestGraalFields handles phase statistics alongside guest node registration.
+            ((FeatureImpl.DuringSetupAccessImpl) c).registerClassReachabilityListener(GraalCompilerSupport::registerPhaseStatistics);
+        }
         if (ImageLayerBuildingSupport.buildingInitialLayer()) {
             // The application JIT can read fields of compiler metadata serialized in the base.
-            ((FeatureImpl.DuringSetupAccessImpl) c).registerClassReachabilityListener((a, clazz) -> {
-                if (clazz.getName().startsWith("jdk.graal.compiler.")) {
+            ((FeatureImpl.DuringSetupAccessImpl) c).getHostVM().registerTypeReachabilityListener((a, clazz) -> {
+                if (clazz.toClassName().startsWith("jdk.graal.compiler.")) {
                     var access = (FeatureImpl.DuringAnalysisAccessImpl) a;
-                    for (var field : access.getMetaAccess().lookupJavaType(clazz).getInstanceFields(false)) {
+                    for (var field : access.getUniverse().lookup(clazz).getInstanceFields(false)) {
                         access.registerAsRead((com.oracle.graal.pointsto.meta.AnalysisField) field, "shared compiler metadata");
                     }
                     access.requireAnalysisIteration();
@@ -153,5 +156,8 @@ public class GraalCompilerFeature implements InternalFeature {
 
         GraalCompilerSupport.forImageBuild().setMatchRuleRegistry(new HashMap<>());
         GraalConfiguration.runtimeInstance().populateMatchRuleRegistry(GraalCompilerSupport.forImageBuild().getMatchRuleRegistry());
+        if (GuestAccess.get().isFullyIsolated()) {
+            GuestGraalFields.initializeCompiler(GraalCompilerSupport.forImageBuild().getMatchRuleRegistry().keySet());
+        }
     }
 }
