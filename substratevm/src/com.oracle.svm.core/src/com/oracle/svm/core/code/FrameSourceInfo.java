@@ -56,7 +56,7 @@ public abstract class FrameSourceInfo {
         this.sourceClass = sourceClass;
         this.sourceMethodName = sourceMethodName;
         this.sourceLineNumber = sourceLineNumber;
-        this.encodedBci = FrameInfoEncoder.encodeBci(bci, FrameState.StackState.BeforePop);
+        this.encodedBci = FrameInfoDecoder.encodeBci(bci, FrameState.StackState.BeforePop);
         this.sourceMethodFlags = sourceMethodFlags;
     }
 
