@@ -29,14 +29,12 @@ import java.lang.invoke.MethodType;
 import java.util.Arrays;
 import java.util.Objects;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.MissingForeignRegistrationError;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.shared.util.BasedOnJDKClass;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
@@ -152,24 +150,26 @@ public final class NativeEntryPointHelper {
         }
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     abstract static class DowncallTransformer implements JVMCIFieldValueTransformer {
         @Override
         public final JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
             try {
-                CFunctionPointer pointer = createStub(ForeignFunctionsRuntime.singleton(), receiver);
-                return MethodRefSupport.asGuestReference((MethodRef) pointer);
+                // The callbacks belong to the current analysis. The guest-folded singleton
+                // would instead capture the bootstrap runtime when compiling the builder.
+                return createStub(ImageSingletons.lookup(ForeignFunctionsRuntime.class), receiver);
             } catch (MissingForeignRegistrationError e) {
                 // The heap scanner otherwise treats this LinkageError as a missing field value.
                 throw UserError.abort(e, "Missing downcall stub registration");
             }
         }
 
-        abstract CFunctionPointer createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver);
+        abstract JavaConstant createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver);
     }
 
     static final class DowncallAddressTransformer extends DowncallTransformer {
         @Override
-        CFunctionPointer createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver) {
+        JavaConstant createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver) {
             NativeEntryPointInfo info = extractNativeEntryPointInfo(receiver);
             VMError.guarantee(info != null, "Cannot extract info for NativeEntryPoint because it is not in NEP_CACHE");
             return runtime.ensureDowncallStubCreated(info);
@@ -178,7 +178,7 @@ public final class NativeEntryPointHelper {
 
     static final class DowncallInvokerAddressTransformer extends DowncallTransformer {
         @Override
-        CFunctionPointer createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver) {
+        JavaConstant createStub(ForeignFunctionsRuntime runtime, JavaConstant receiver) {
             return runtime.ensureDowncallStubInvokerCreated(readMethodType(receiver));
         }
     }

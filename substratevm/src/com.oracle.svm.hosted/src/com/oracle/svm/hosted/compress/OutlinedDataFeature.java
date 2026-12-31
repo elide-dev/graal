@@ -39,13 +39,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
-import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.objectfile.BasicProgbitsSectionImpl;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.BuildArtifacts;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.OutlinedData;
@@ -55,6 +55,7 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
@@ -135,7 +136,7 @@ public final class OutlinedDataFeature implements InternalFeature {
         if (!OutlinedData.usesSidecars()) {
             return;
         }
-        if (!ImageInfo.isExecutable() || !OutlinedData.isEnabled()) {
+        if (SubstrateOptions.isLibrary(HostedOptionValues.singleton().get()) || !OutlinedData.isEnabled()) {
             throw UserError.abort("OutlinedDataSidecars requires a non-layered Linux or macOS executable with the LIR backend, CompressHeapBlobs and OutlineHeapBlobs.");
         }
         UserError.guarantee(BlobCompressor.isEnabled(), "OutlinedDataSidecars requires the image builder's zstd compression support.");

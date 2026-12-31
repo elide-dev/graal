@@ -88,6 +88,7 @@ import jdk.graal.compiler.util.json.JsonPrintable;
 import jdk.graal.compiler.util.json.JsonWriter;
 import jdk.internal.foreign.abi.LinkerOptions;
 import jdk.internal.foreign.abi.VMStorage;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -116,10 +117,10 @@ public class ForeignFunctionsRuntime {
     private final EconomicSet<ResolvedJavaMethod> neverAccessesSharedArenaMethods = EconomicSet.create();
 
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private final Function<NativeEntryPointInfo, CFunctionPointer> ensureDowncallStubCreated;
+    private final Function<NativeEntryPointInfo, JavaConstant> ensureDowncallStubCreated;
 
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private final Function<MethodType, CFunctionPointer> ensureDowncallStubInvokerCreated;
+    private final Function<MethodType, JavaConstant> ensureDowncallStubInvokerCreated;
 
     /**
      * A thread-safe stack of currently performed link requests (i.e. creating a downcall handle or
@@ -143,8 +144,8 @@ public class ForeignFunctionsRuntime {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public ForeignFunctionsRuntime(AbiUtils abiUtils,
-                    Function<NativeEntryPointInfo, CFunctionPointer> ensureDowncallStubCreated,
-                    Function<MethodType, CFunctionPointer> ensureDowncallStubInvokerCreated, boolean linkedUpcalls) {
+                    Function<NativeEntryPointInfo, JavaConstant> ensureDowncallStubCreated,
+                    Function<MethodType, JavaConstant> ensureDowncallStubInvokerCreated, boolean linkedUpcalls) {
         this.linkedPool = linkedUpcalls ? new LinkedUpcallPool() : null;
         this.abiUtils = abiUtils;
         this.trampolineTemplate = new TrampolineTemplate(new byte[abiUtils.trampolineSize()]);
@@ -199,43 +200,8 @@ public class ForeignFunctionsRuntime {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean downcallStubExists(NativeEntryPointInfo nep) {
-        return downcallStubs.containsKey(nep);
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean downcallStubInvokerExists(MethodType methodType) {
-        return downcallStubInvokers.containsKey(methodType);
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public int getDowncallStubsCount() {
-        return downcallStubs.size();
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean upcallStubExists(JavaEntryPointInfo jep) {
-        return upcallStubs.containsKey(jep);
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
     public boolean addDowncallStubInvokerPointer(MethodType methodType, CFunctionPointer ptr) {
         return downcallStubInvokers.putIfAbsent(methodType, new FunctionPointerHolder(ptr)) == null;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public int getUpcallStubsCount() {
-        return upcallStubs.size();
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean directUpcallStubExists(DirectMethodHandleDesc desc, JavaEntryPointInfo jep, FunctionDescriptor functionDescriptor) {
-        return directUpcallStubs.containsKey(new DirectUpcallKey(desc, jep, functionDescriptor));
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public int getDirectUpcallStubsCount() {
-        return directUpcallStubs.size();
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -288,7 +254,7 @@ public class ForeignFunctionsRuntime {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    CFunctionPointer ensureDowncallStubCreated(NativeEntryPointInfo nep) {
+    JavaConstant ensureDowncallStubCreated(NativeEntryPointInfo nep) {
         return ensureDowncallStubCreated.apply(nep);
     }
 
@@ -301,7 +267,7 @@ public class ForeignFunctionsRuntime {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    CFunctionPointer ensureDowncallStubInvokerCreated(MethodType methodType) {
+    JavaConstant ensureDowncallStubInvokerCreated(MethodType methodType) {
         return ensureDowncallStubInvokerCreated.apply(methodType);
     }
 
@@ -447,7 +413,7 @@ public class ForeignFunctionsRuntime {
      * given one. The matching link request then contains the {@link FunctionDescriptor} and
      * {@link LinkerOptions} that are required to produce a helpful error message for the user.
      */
-    private MissingForeignRegistrationError reportMissingDowncall(NativeEntryPointInfo nep) {
+    public MissingForeignRegistrationError reportMissingDowncall(NativeEntryPointInfo nep) {
         LinkRequest currentLinkRequest = null;
         for (LinkRequest linkRequest : currentLinkRequests) {
             if (!Thread.currentThread().equals(linkRequest.requester)) {
@@ -466,7 +432,7 @@ public class ForeignFunctionsRuntime {
      * Similar to {@link #reportMissingDowncall(NativeEntryPointInfo)} but only matches the
      * requested {@link MethodType}.
      */
-    private MissingForeignRegistrationError reportMissingDowncall(MethodType methodType) {
+    public MissingForeignRegistrationError reportMissingDowncall(MethodType methodType) {
         LinkRequest currentLinkRequest = null;
         for (LinkRequest linkRequest : currentLinkRequests) {
             if (methodType.equals(linkRequest.functionDescriptor.toMethodType())) {

@@ -30,7 +30,6 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.VERY_FAST_
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -60,7 +59,6 @@ import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 
@@ -196,7 +194,7 @@ final class LowLevelUpcallStub extends UpcallStub implements CustomCallingConven
      */
     @Override
     public StructuredGraph buildGraph(DebugContext debug, AnalysisMethod method, HostedProviders providers, Purpose purpose) {
-        assert ExplicitCallingConvention.Util.getCallingConventionKind(method, false) == SubstrateCallingConventionKind.Custom;
+        VMError.guarantee(ExplicitCallingConvention.Util.getCallingConventionKind(method, false) == SubstrateCallingConventionKind.Custom, "Missing upcall calling convention");
         assert UninterruptibleAnnotationUtils.isUninterruptible(method);
         ForeignGraphKit kit = new ForeignGraphKit(debug, providers, method);
 
@@ -297,7 +295,9 @@ final class LowLevelUpcallStub extends UpcallStub implements CustomCallingConven
         return kit.finalizeGraph();
     }
 
-    private static final List<AnnotationValue> INJECTED_ANNOTATIONS = List.of(
+    // Annotation types belong to this stub's VM. A static list would retain the bootstrap
+    // VM's types and silently select the ordinary C argument registers for an upcall.
+    private final List<AnnotationValue> injectedAnnotations = List.of(
                     newAnnotationValue(ExplicitCallingConvention.class,
                                     "value", SubstrateCallingConventionKind.Custom),
                     newAnnotationValue(GuestAccess.elements().Uninterruptible,
@@ -306,7 +306,7 @@ final class LowLevelUpcallStub extends UpcallStub implements CustomCallingConven
 
     @Override
     public List<AnnotationValue> getInjectedAnnotations() {
-        return INJECTED_ANNOTATIONS;
+        return injectedAnnotations;
     }
 
     @Override
@@ -321,10 +321,10 @@ final class LowLevelUpcallStub extends UpcallStub implements CustomCallingConven
 
 /** In charge of high-level stuff, mainly invoking the method handle. */
 class HighLevelUpcallStub extends UpcallStub {
-    static final Method INVOKE = ReflectionUtil.lookupMethod(
-                    MethodHandle.class,
-                    "invokeWithArguments",
-                    Object[].class);
+    static AnalysisMethod invokeWithArguments(AnalysisMethod caller) {
+        GuestAccess guest = GuestAccess.get();
+        return caller.getUniverse().lookup(guest.lookupMethod(guest.lookupType(MethodHandle.class), "invokeWithArguments", Object[].class));
+    }
 
     private static MethodType computeType(JavaEntryPointInfo jep, MethodType lowTypeParam) {
         MethodType lowType = lowTypeParam;
@@ -343,7 +343,6 @@ class HighLevelUpcallStub extends UpcallStub {
     @Override
     public StructuredGraph buildGraph(DebugContext debug, AnalysisMethod method, HostedProviders providers, Purpose purpose) {
         ForeignGraphKit kit = new ForeignGraphKit(debug, providers, method);
-        MetaAccessProvider metaAccess = kit.getMetaAccess();
         FrameStateBuilder frame = kit.getFrameState();
 
         List<ValueNode> allArguments = new ArrayList<>(kit.getInitialArguments());
@@ -354,7 +353,7 @@ class HighLevelUpcallStub extends UpcallStub {
         ValueNode arguments = kit.packArguments(allArguments);
 
         frame.clearLocals();
-        InvokeWithExceptionNode returnValue = kit.createJavaCallWithException(CallTargetNode.InvokeKind.Virtual, metaAccess.lookupJavaMethod(INVOKE), mh, arguments);
+        InvokeWithExceptionNode returnValue = kit.createJavaCallWithException(CallTargetNode.InvokeKind.Virtual, invokeWithArguments(method), mh, arguments);
         kit.exceptionPart();
         /*
          * Per documentation, it is the user's responsibility to not throw exceptions from upcalls
@@ -456,8 +455,7 @@ class HighLevelDirectUpcallStub extends UpcallStub {
             allArguments = kit.boxArguments(allArguments, jep.handleType());
             ValueNode arguments = kit.packArguments(allArguments);
             frame.clearLocals();
-            MetaAccessProvider metaAccess = kit.getMetaAccess();
-            returnValue = kit.createJavaCallWithException(CallTargetNode.InvokeKind.Virtual, metaAccess.lookupJavaMethod(HighLevelUpcallStub.INVOKE), constMH, arguments);
+            returnValue = kit.createJavaCallWithException(CallTargetNode.InvokeKind.Virtual, HighLevelUpcallStub.invokeWithArguments(method), constMH, arguments);
         }
 
         kit.exceptionPart();
