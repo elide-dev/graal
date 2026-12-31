@@ -33,6 +33,8 @@ import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.shared.imagelayer.LayeredGuestFoldResolver;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
@@ -82,7 +84,7 @@ public class DeoptimizationSupport {
         return enabled() && Deoptimizer.Options.LazyDeoptimization.getValue();
     }
 
-    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
+    @GuestFold(resolver = LayeredGuestFoldResolver.INITIAL_LAYER)
     static DeoptimizationSupport get() {
         return ImageSingletons.lookup(DeoptimizationSupport.class);
     }

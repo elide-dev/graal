@@ -96,6 +96,13 @@ public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnn
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    static SubstrateType createInGuest(int kind, DynamicHub hub) {
+        SubstrateType type = new SubstrateType(JavaKind.values()[kind], hub);
+        DynamicHubUtils.setMetaType(hub, type);
+        return type;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void setRawAllInstanceFields(SubstrateField[] allInstanceFields) {
         if (allInstanceFields.length == 0) {
             /*
