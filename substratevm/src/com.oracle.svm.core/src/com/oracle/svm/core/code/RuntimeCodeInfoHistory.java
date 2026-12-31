@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -31,7 +31,6 @@ import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.core.Isolates;
-import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.code.CodeInfoAccess.HasInstalledCode;
 import com.oracle.svm.core.collections.RingBuffer;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
@@ -43,12 +42,11 @@ import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
-
-import jdk.graal.compiler.api.replacements.Fold;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 public class RuntimeCodeInfoHistory {
@@ -58,11 +56,11 @@ public class RuntimeCodeInfoHistory {
     private final RingBuffer<CodeCacheLogEntry> recentOperations;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    RuntimeCodeInfoHistory() {
-        recentOperations = new RingBuffer<>(SubstrateOptions.DiagnosticBufferSize.getValue(), CodeCacheLogEntry::new);
+    RuntimeCodeInfoHistory(int historySize) {
+        recentOperations = new RingBuffer<>(historySize, CodeCacheLogEntry::new);
     }
 
-    @Fold
+    @GuestFold
     public static RuntimeCodeInfoHistory singleton() {
         return ImageSingletons.lookup(RuntimeCodeInfoHistory.class);
     }
