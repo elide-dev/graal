@@ -370,21 +370,28 @@ The full JDK runs the compiled client without the processor JAR.
 
 #### Ristretto in an Isolated Application VM
 
-The following commands reproduce the current failure during analysis of `RistrettoCompilationRequest.openDebugContext`.
+Use the following commands to exercise the experimental Ristretto path in an isolated application VM.
 
 ```shell
 python3 ci/elide/terminus_javac.py --hosted --ristretto "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --without-hotspot --builder-jit --ristretto "$JAVA_HOME"
 ```
 
-The guest loads `RuntimeCompilationSupport`, but `RuntimeCompilationFeature` registers and configures the singleton only in the builder VM.
-The guest lookup fails before the compiler can open a debug context.
-The application needs its own runtime compiler configuration, including providers, backends, optimization suites, LIR suites, invocation plugins, and encoded snippets.
+The application VM owns its `RuntimeCompilationSupport` singleton.
+On AMD64 with the Serial or Epsilon garbage collector, `GuestRuntimeConfiguration` creates the compiler providers and backends in that VM.
+The builder specifies the order of the optimization phases selected by the features.
+The guest assembles the first-tier and top-tier optimization suites and the low-level intermediate representation (LIR) suites using its own compiler classes.
+Compiler substitutions route diagnostic output through the Native Image log so that the application heap does not retain the JVMCI runtime used during the build.
 
-In the shared VM, `GraalGraphObjectReplacer` replaces analysis providers and metadata with their run-time equivalents as the builder scans the heap.
-With an isolated guest, the builder cannot store its own analysis objects in the application heap.
-`GuestCompilerMetadata` creates snippet methods and types in the guest and keeps JVMCI handles to them in the builder.
-These handles let the builder refer to guest objects without sharing the builder's compiler configuration.
+In a shared VM, `GraalGraphObjectReplacer` replaces analysis objects as the builder scans the image heap.
+In an isolated VM, `GuestCompilerMetadata` keeps JVMCI handles to the application's types, methods, and fields.
+The builder uses these handles to supply field locations and method dispatch information after compilation and code offsets after heap layout.
+
+The native generator can produce `njavac` with Ristretto enabled and the processor can generate and compile the client.
+The client can also succeed when the compiler falls back to interpretation.
+The check therefore prints compiler exceptions and requires a `[Ristretto CodeMap]` entry for `probe.Generate.next(int)`.
+The isolated check has not yet passed this requirement.
+The guest still needs the encoded snippet object table, delayed invocation plugins, lowering rules, and foreign call bindings used by the runtime compiler.
 
 ### Check Ristretto Code Installation on Elide
 
