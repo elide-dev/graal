@@ -32,11 +32,10 @@ import static jdk.graal.compiler.duplication.phases.simulation.DuplicationDebugU
 import static jdk.graal.compiler.duplication.phases.simulation.DuplicationDebugUtil.counterReducedRegionShrinked;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
-
-import org.graalvm.collections.EconomicSet;
-import org.graalvm.collections.Equivalence;
+import java.util.function.Predicate;
 
 import jdk.graal.compiler.duplication.opt.BudgetCostModel;
 import jdk.graal.compiler.duplication.opt.OptimizationEffect;
@@ -307,7 +306,41 @@ public class NodeCostModelBasedDuplicationCostFunction implements DuplicationCos
     private NodeBitMap recomputeVisited;
     private int recomputeGraphCompressions;
 
+    /*
+     * Different incoming edges can lead to the same region. Cache only the structural costs,
+     * never the candidate-specific benefits or budget decision. Scoring is read-only between
+     * duplications. Invalidate after every rewrite and before the next simulation round.
+     */
+    private record RegionCost(FixedNode target, MergeNode merge, boolean killsBranches, int size, int usagePhis) {
+    }
+
+    private static final int REGION_CACHE_SIZE = 32;
+    private RegionCost[] regionCosts;
+
     private int recomputeCodeSize(FixedNode duplicationTarget, MergeNode merge, Accumulation result, boolean killsBranches) {
+        if (regionCosts == null) {
+            regionCosts = new RegionCost[REGION_CACHE_SIZE];
+        }
+        // Node IDs may change during graph compression. Always validate the slot by identity.
+        int slot = duplicationTarget.hashCode() & (REGION_CACHE_SIZE - 1);
+        RegionCost cached = regionCosts[slot];
+        if (cached != null && cached.target == duplicationTarget && cached.merge == merge && cached.killsBranches == killsBranches) {
+            assert verifyCachedSize(cached);
+            result.usagePhiCreationCount = cached.usagePhis;
+            return cached.size;
+        }
+        int size = computeRegionSize(duplicationTarget, merge, result, killsBranches);
+        regionCosts[slot] = new RegionCost(duplicationTarget, merge, killsBranches, size, result.usagePhiCreationCount);
+        return size;
+    }
+
+    private boolean verifyCachedSize(RegionCost cached) {
+        Accumulation check = new Accumulation();
+        int size = computeRegionSize(cached.target, cached.merge, check, cached.killsBranches);
+        return size == cached.size && check.usagePhiCreationCount == cached.usagePhis;
+    }
+
+    private int computeRegionSize(FixedNode duplicationTarget, MergeNode merge, Accumulation result, boolean killsBranches) {
         StructuredGraph graph = duplicationTarget.graph();
         if (recomputeInRegion == null || recomputeGraphCompressions != graph.getCompressions()) {
             recomputeInRegion = graph.createNodeBitMap();
@@ -334,21 +367,20 @@ public class NodeCostModelBasedDuplicationCostFunction implements DuplicationCos
                 DuplicationSimulationUtil.inRegion(inRegion, processed, visited, merge, f, true, EMPTY_CONSUMER);
             }
         }
-        EconomicSet<Node> worklist = EconomicSet.create(Equivalence.IDENTITY);
-        if (merge.stateAfter() != null) {
-            worklist.add(merge.stateAfter());
-        }
+        // The bitmap already represents the region. Avoid copying it into a second set.
+        Predicate<Node> contains = inRegion::isMarked;
         int codeSize = 0;
         for (Node rrNode : inRegion) {
-            worklist.add(rrNode);
-        }
-        for (Node rrNode : inRegion) {
-            if (!SimulationEndInfo.excludeNodeFromSize(rrNode, worklist)) {
+            if (!SimulationEndInfo.excludeNodeFromSize(rrNode, contains)) {
                 codeSize += rrNode.estimatedNodeSize().value;
             }
         }
         if (!killsBranches && splitIncluded) {
-            result.usagePhiCreationCount = DuplicationSimulationUtil.fastEstimateUsageCount(merge, worklist);
+            // The merge state participates in usage estimation, but has no code size.
+            if (merge.stateAfter() != null) {
+                inRegion.mark(merge.stateAfter());
+            }
+            result.usagePhiCreationCount = DuplicationSimulationUtil.fastEstimateUsageCount(merge, inRegion, contains);
         }
         return codeSize;
     }
@@ -409,8 +441,15 @@ public class NodeCostModelBasedDuplicationCostFunction implements DuplicationCos
         return benefit > increasedCost / costReductionFactor;
     }
 
+    void clearRegionCache() {
+        if (regionCosts != null) {
+            Arrays.fill(regionCosts, null);
+        }
+    }
+
     @Override
     public void afterDuplication(SimulationEndInfo s) {
+        clearRegionCache();
         // commit the effects on the cost model
         DebugContext debug = s.getForwardEnd().getBeginNode().getDebug();
         counterCyclesSaved.add(debug, s.getCyclesSaved());
