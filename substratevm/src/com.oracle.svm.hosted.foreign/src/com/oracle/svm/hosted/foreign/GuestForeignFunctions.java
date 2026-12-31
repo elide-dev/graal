@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.foreign;
 
-import com.oracle.svm.core.IsolateListenerSupport;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.invoke.MethodType;
@@ -33,12 +32,11 @@ import java.util.function.Function;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.IsolateListenerSupport;
 import com.oracle.svm.core.foreign.AbiUtils;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.JavaEntryPointInfo;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
-import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -96,24 +94,23 @@ final class GuestForeignFunctions {
         }
     }
 
-    static void registerUpcall(JavaEntryPointInfo info, MethodPointer pointer) {
+    static void registerUpcall(JavaEntryPointInfo info, JavaConstant pointer) {
         GuestAccess guest = GuestAccess.get();
-        if (guest.isFullyIsolated()) {
-            register(guest, "addUpcallStubPointer", JavaEntryPointInfo.class, upcallKey(guest, info), pointer);
-        }
+        register(guest, "addUpcallStubPointer", JavaEntryPointInfo.class, upcallKey(guest, info), pointer);
     }
 
-    static void registerDirectUpcall(JavaConstant descriptor, JavaEntryPointInfo info, JavaConstant nativeFd, MethodPointer pointer) {
+    static void registerDirectUpcall(JavaConstant descriptor, JavaEntryPointInfo info, JavaConstant nativeFd, JavaConstant pointer) {
         GuestAccess guest = GuestAccess.get();
-        if (guest.isFullyIsolated()) {
-            var type = guest.lookupType(ForeignFunctionsRuntime.class);
-            var add = guest.lookupMethod(type, "addDirectUpcallStubPointer", DirectMethodHandleDesc.class, JavaEntryPointInfo.class, FunctionDescriptor.class, CFunctionPointer.class);
-            JavaConstant result = guest.invoke(add, GuestImageSingletonSupport.lookup(type), descriptor, upcallKey(guest, info), nativeFd, MethodRefSupport.asGuestReference(pointer));
-            VMError.guarantee(result.asBoolean(), "Duplicate guest direct upcall for %s", descriptor);
-        }
+        var type = guest.lookupType(ForeignFunctionsRuntime.class);
+        var add = guest.lookupMethod(type, "addDirectUpcallStubPointer", DirectMethodHandleDesc.class, JavaEntryPointInfo.class, FunctionDescriptor.class, CFunctionPointer.class);
+        JavaConstant result = guest.invoke(add, GuestImageSingletonSupport.lookup(type), descriptor, upcallKey(guest, info), nativeFd, pointer);
+        VMError.guarantee(result.asBoolean(), "Duplicate guest direct upcall for %s", descriptor);
     }
 
     private static JavaConstant upcallKey(GuestAccess guest, JavaEntryPointInfo info) {
+        if (!guest.isFullyIsolated()) {
+            return guest.getSnippetReflection().forObject(info);
+        }
         var storageArray = guest.elements.jdk_internal_foreign_abi_VMStorage.getArrayClass();
         var constructor = JVMCIReflectionUtil.getDeclaredConstructor(guest.lookupType(JavaEntryPointInfo.class),
                         guest.lookupType(MethodType.class), storageArray, storageArray, guest.elements.primitiveLong);
@@ -121,7 +118,7 @@ final class GuestForeignFunctions {
                         storages(guest, info.returnAssignment()), JavaConstant.forLong(info.buffersReturn() ? info.returnBufferSize() : 0));
     }
 
-    static void registerDowncall(NativeEntryPointInfo info, MethodPointer pointer) {
+    static void registerDowncall(NativeEntryPointInfo info, JavaConstant pointer) {
         GuestAccess guest = GuestAccess.get();
         if (guest.isFullyIsolated()) {
             var storageArray = guest.elements.jdk_internal_foreign_abi_VMStorage.getArrayClass();
@@ -132,21 +129,21 @@ final class GuestForeignFunctions {
                             JavaConstant.forBoolean(info.needsReturnBuffer()), JavaConstant.forBoolean(info.capturesCallState()),
                             JavaConstant.forBoolean(!info.skipsTransition()), JavaConstant.forBoolean(info.allowHeapAccess()));
             register(guest, "addDowncallStubPointer", NativeEntryPointInfo.class, key, pointer);
+        } else {
+            register(guest, "addDowncallStubPointer", NativeEntryPointInfo.class, guest.getSnippetReflection().forObject(info), pointer);
         }
     }
 
-    static void registerInvoker(MethodType type, MethodPointer pointer) {
+    static void registerInvoker(MethodType type, JavaConstant pointer) {
         GuestAccess guest = GuestAccess.get();
-        if (guest.isFullyIsolated()) {
-            register(guest, "addDowncallStubInvokerPointer", MethodType.class, methodType(guest, type), pointer);
-        }
+        JavaConstant key = guest.isFullyIsolated() ? methodType(guest, type) : guest.getSnippetReflection().forObject(type);
+        register(guest, "addDowncallStubInvokerPointer", MethodType.class, key, pointer);
     }
 
-    private static void register(GuestAccess guest, String name, Class<?> keyType, JavaConstant key, MethodPointer pointer) {
+    private static void register(GuestAccess guest, String name, Class<?> keyType, JavaConstant key, JavaConstant pointer) {
         var type = guest.lookupType(ForeignFunctionsRuntime.class);
         var add = guest.lookupMethod(type, name, keyType, CFunctionPointer.class);
-        JavaConstant reference = MethodRefSupport.asGuestReference(pointer);
-        VMError.guarantee(guest.invoke(add, GuestImageSingletonSupport.lookup(type), key, reference).asBoolean(), "Duplicate guest stub for %s", key);
+        VMError.guarantee(guest.invoke(add, GuestImageSingletonSupport.lookup(type), key, pointer).asBoolean(), "Duplicate guest stub for %s", key);
     }
 
     static JavaConstant methodType(GuestAccess guest, MethodType type) {

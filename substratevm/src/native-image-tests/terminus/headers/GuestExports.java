@@ -28,6 +28,7 @@ package headers;
 import java.io.PrintWriter;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.ObjectHandle;
 import org.graalvm.nativeimage.ObjectHandles;
@@ -62,6 +63,9 @@ public final class GuestExports {
         public void writePreamble(PrintWriter writer) {
             if (!System.getProperty("java.vm.name").contains("Espresso")) {
                 throw new AssertionError("C header executed outside the application VM");
+            }
+            if (!ImageInfo.isSharedLibrary() || ImageInfo.isExecutable()) {
+                throw new AssertionError("Expected library build in the application VM");
             }
             writer.println("typedef uint32_t guest_token;");
         }
@@ -104,7 +108,7 @@ public final class GuestExports {
         @CHeader(Functions.class)
         @CEntryPoint(name = "guest_add")
         public static @CUnsigned int add(IsolateThread thread, @CConst CCharPointer text, @CTypedef(name = "guest_token") int token) {
-            return text.read() + token;
+            return ImageInfo.isSharedLibrary() && !ImageInfo.isExecutable() ? text.read() + token : 0;
         }
     }
 }

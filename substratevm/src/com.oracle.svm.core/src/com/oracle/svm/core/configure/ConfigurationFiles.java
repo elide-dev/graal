@@ -200,6 +200,9 @@ public final class ConfigurationFiles {
         }
     }
 
+    // Read the directories of the current application, even when the generator itself was
+    // built with configuration files (for example, the foreign calls used by zstd).
+    @Platforms(Platform.HOSTED_ONLY.class)
     public static List<Path> findConfigurationFiles(String fileName) {
         List<Path> files = new ArrayList<>();
         for (Path configDir : Options.ConfigurationFileDirectories.getValue().values()) {
