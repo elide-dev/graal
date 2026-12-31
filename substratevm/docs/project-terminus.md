@@ -309,7 +309,7 @@ The open-world dispatch check leaves this option disabled.
 
 ### Check Run-Time Class Loading with Native `javac` on Elide
 
-Use a native `javac` executable to test Crema with just-in-time (JIT) compilation disabled in the generated executable.
+Use a native `javac` executable to test Crema. By default, the generated executable runs with just-in-time (JIT) compilation disabled.
 All checks use the same compiler modules and preservation options.
 The image preserves `java.lang.invoke` for the processor's string concatenation and `java.nio.file` for its file lookups.
 The reference check uses the shared VM, and the hosted check runs the builder on HotSpot with an isolated Espresso guest.
@@ -329,8 +329,18 @@ When compiling the application, it uses the target image's layout.
 The generator's JIT keeps the CPU features selected at bootstrap.
 Enabling additional host features would change the architecture that some compiler queries use when selecting application intrinsics.
 This restriction applies only to the native generator.
-The generated `javac` still interprets dynamically loaded processors with Crema.
-The generator rejects applications that request Ristretto.
+
+Use `--ristretto` to request runtime compilation in the generated `javac`.
+This option is independent of `--builder-jit`.
+The processor computes the value used in the generated source by calling `probe.Generate.next(int)` 42 times.
+The check uses blocking compilation, sets the invocation threshold to 10, and requires a code installation record for that method.
+It then runs the compiled client to verify the result.
+
+The reference build provides the Ristretto control.
+The isolated Ristretto paths are experimental.
+The native generator and its application must agree on `GraalJITCompileAtRuntime`.
+The isolated checks disable inlining of AOT methods into runtime-compiled code because Crema builds interpreter metadata in the guest.
+They do not support requests to preserve AOT method bodies for Ristretto.
 
 During analysis, the builder selects the methods and fields to include for each reachable type.
 The guest creates the interpreter metadata using its own class mirrors and symbols.
@@ -346,6 +356,7 @@ It computes lazy values such as `user.dir` when the executable runs.
 
 ```shell
 python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --reference --ristretto "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --hosted "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --without-hotspot "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --without-hotspot --builder-jit "$JAVA_HOME"

@@ -25,6 +25,12 @@ public final class Generate extends AbstractProcessor {
         return SourceVersion.latestSupported();
     }
 
+    // Keep this call in the dynamically loaded processor. The Ristretto check sets a low
+    // invocation threshold so later iterations execute after code installation.
+    private static int next(int value) {
+        return value + 1;
+    }
+
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
         if (generated || round.processingOver()) {
@@ -48,7 +54,11 @@ public final class Generate extends AbstractProcessor {
                 throw new AssertionError(name);
             }
             try (var out = processingEnv.getFiler().createSourceFile(name + ".Generated", element).openWriter()) {
-                out.write("package client; final class Generated { static int value() { return 42; } }");
+                int value = 0;
+                for (int i = 0; i < 42; i++) {
+                    value = next(value);
+                }
+                out.write("package client; final class Generated { static int value() { return " + value + "; } }");
                 generated = true;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);

@@ -73,7 +73,7 @@ def zstd_metadata():
 OPEN_WORLD_OPTIONS = ("-H:-ClosedTypeWorld", "-H:+ClassForNameRespectsClassLoader")
 
 
-def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loading=False, truffle_jit=False):
+def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loading=False, truffle_jit=False, ristretto=False):
     module_path = args[args.index("--module-path") + 1]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
@@ -117,20 +117,26 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
     else:
         runner_options = ("-H:-RuntimeClassLoading",)
     modules = ["jdk.internal.vm.ci.espresso", "jdk.graal.compiler.espresso", "jdk.graal.compiler.espresso.vmaccess"]
-    if truffle_jit:
-        # The generator compiles Espresso guest code with Truffle. Keep the generator's own
-        # FFM handles out of Truffle's runtime compilation roots and use normal downcall stubs.
-        modules.append("org.graalvm.truffle.runtime")
+    engine_options = ()
+    if truffle_jit or ristretto:
+        # The native compiler must not look up a HotSpot host environment. Use regular
+        # downcall stubs and enable continuations for the generator's own virtual threads.
         engine_options = (
             "-H:ServiceLoaderFeatureExcludeServiceProviders=jdk.graal.compiler.truffle.hotspot.HotSpotTruffleHostEnvironmentLookup",
             "-H:-SupportCompileInIsolates", "-H:-BytecodeInterpreterTailCallThreading", "-H:-SpecializeForeignDowncalls",
             "-H:+VMContinuationsWithRuntimeCompilation", "-H:+LazyDeoptimization",
         )
+    if truffle_jit:
+        modules.append("org.graalvm.truffle.runtime")
     else:
-        engine_options = ("-J-Dtruffle.UseFallbackRuntime=true",)
-    print("Building the CE runner with " + ("Truffle JIT" if truffle_jit else "JIT disabled"), flush=True)
+        engine_options += ("-J-Dtruffle.UseFallbackRuntime=true",)
+    if ristretto and not runtime_class_loading:
+        raise ValueError("Ristretto requires runtime class loading")
+    print("Building the CE runner with " + ("Truffle JIT" if truffle_jit else "interpreted Espresso") +
+          (" and Ristretto" if ristretto else ""), flush=True)
     # GraalJITCompileAtRuntime controls Ristretto independently of Truffle compilation.
-    run(driver, "-Ob", "-H:+UnlockExperimentalVMOptions", *engine_options, "-H:-GraalJITCompileAtRuntime",
+    run(driver, "-Ob", "-H:+UnlockExperimentalVMOptions", *engine_options,
+        "-H:+GraalJITCompileAtRuntime" if ristretto else "-H:-GraalJITCompileAtRuntime",
         "-H:+RelativeCodePointers", "-H:+SharedArenaSupport",
         *runner_options,
         "--enable-url-protocols=jar", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
