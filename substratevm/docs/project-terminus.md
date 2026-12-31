@@ -309,14 +309,25 @@ The open-world dispatch check leaves this option disabled.
 
 ### Check Run-Time Class Loading with Native `javac` on Elide
 
-Use a native `javac` executable to test Crema with just-in-time (JIT) compilation disabled.
-The three checks use the same compiler modules and preservation options.
+Use a native `javac` executable to test Crema with just-in-time (JIT) compilation disabled in the generated executable.
+All checks use the same compiler modules and preservation options.
 The image preserves `java.lang.invoke` for the processor's string concatenation and `java.nio.file` for its file lookups.
 The reference check uses the shared VM, and the hosted check runs the builder on HotSpot with an isolated Espresso guest.
 The `--without-hotspot` check uses the full JDK to bootstrap a native generator and expand the driver arguments.
 It then runs the generator with a JDK copy that omits _bin/java_, _bin/javac_, and _lib/server_.
 Both the generator and the compiler use `-H:+RuntimeClassLoading`, which enables guest JVMCI.
-The generator still rejects applications that request Ristretto.
+
+Add `--builder-jit` to `--without-hotspot` to enable Truffle compilation in the generator's Espresso context.
+By default the generator interprets guest Java code.
+With `--builder-jit`, the check requires a completed Truffle compilation of a guest `java.lang` method.
+Truffle can stop compiling a call target that repeatedly deoptimizes and continue executing it in the interpreter.
+The check reports these bailouts and fails on other compilation failures.
+The generator uses the same runtime plugin filter as Ristretto to keep bootstrap analysis objects out of the executable.
+It creates a separate plugin registry for the application.
+When compiling code for the running VM, the backend uses the generator's static fields, offsets, and register layout.
+When compiling the application, it uses the target image's layout.
+The generated `javac` still interprets dynamically loaded processors with Crema.
+The generator rejects applications that request Ristretto.
 
 During analysis, the builder selects the methods and fields to include for each reachable type.
 The guest creates the interpreter metadata using its own class mirrors and symbols.
@@ -334,6 +345,7 @@ It computes lazy values such as `user.dir` when the executable runs.
 python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --hosted "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --without-hotspot "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --without-hotspot --builder-jit "$JAVA_HOME"
 ```
 
 After image generation, the check compiles an annotation processor and packages its service descriptor in a new JAR.
@@ -342,6 +354,16 @@ The compiler must discover the processor on the processor path.
 The processor resolves its JAR from the working directory and generates a source file required by the client.
 The processor checks that its `java.compiler` module is the one in the runtime boot layer and that the layer excludes Espresso's build-time VM access module.
 The full JDK runs the compiled client without the processor JAR.
+
+### Check Ristretto Code Installation on Elide
+
+Use the HotSpot-hosted CE builder to check the compiler code shared by Truffle and Ristretto on Linux AMD64.
+This separate check builds a launcher with Ristretto enabled, then compiles a new module and loads it with Crema at run time.
+It verifies the result of the computation and checks that Ristretto installed code for `probe.Payload.compute(int)`.
+
+```shell
+bash ci/elide/check-terminus-ristretto.sh "$JAVA_HOME"
+```
 
 ### Record a Heap-Blob Profile on Elide
 

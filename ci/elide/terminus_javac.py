@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from terminus_builder import build_runner, generator_args, run_generator
@@ -50,7 +51,43 @@ def check_processor(home, compiler, work, target_home):
     run(home / "bin/java", "-cp", "output", "client.Client")
 
 
-def check(home, work, reference, without_hotspot=False):
+def check_builder_jit(trace):
+    # Espresso names bytecode roots with JVM descriptors, for example Ljava/lang/String;.hashCode()I.
+    compiled = 0
+    deopt_bailouts = 0
+    with trace.open() as log:
+        for line in log:
+            if "opt done" in line and " Ljava/lang/" in line:
+                compiled += 1
+            if "opt failed" in line:
+                # Truffle stops retrying a call target that repeatedly deoptimizes. It can
+                # continue in the interpreter. Report these separately from compiler errors.
+                if "SourceStackTraceBailoutException" in line and "Deopt taken too many times" in line:
+                    deopt_bailouts += 1
+                else:
+                    raise RuntimeError(f"Unexpected Truffle compilation failure: {line.strip()}")
+    if not compiled:
+        raise RuntimeError("No Espresso guest compilation completed in the native builder")
+    print(f"Builder Truffle JIT completed {compiled} java.lang compilations, {deopt_bailouts} deoptimization bailouts overall", flush=True)
+
+
+def generate_with_jit(run, home, target_home, args, work):
+    trace = work / "compilations.log"
+    options = ("-Dpolyglot.engine.TraceCompilation=true", "-Dpolyglot.engine.CompilationFailureAction=Print",
+               f"-Dpolyglot.log.file={trace}")
+    try:
+        run_generator(run, home, target_home, args, engine_options=options)
+    except subprocess.CalledProcessError:
+        if trace.exists():
+            with trace.open() as log:
+                for line in log:
+                    if "opt failed" in line:
+                        print(line.rstrip(), file=sys.stderr)
+        raise
+    check_builder_jit(trace)
+
+
+def check(home, work, reference, without_hotspot=False, builder_jit=False):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
@@ -59,9 +96,12 @@ def check(home, work, reference, without_hotspot=False):
     target_home = work / "jdk"
     if without_hotspot:
         args = generator_args(run, driver, [*vm, *javac_options()])
-        build_runner(run, driver, args, work, runtime_class_loading=True)
+        build_runner(run, driver, args, work, runtime_class_loading=True, truffle_jit=builder_jit)
         copy_without_hotspot(home, target_home)
-        run_generator(run, home, target_home, args)
+        if builder_jit:
+            generate_with_jit(run, home, target_home, args, work)
+        else:
+            run_generator(run, home, target_home, args)
     else:
         if not reference:
             vm.append("-J-Dtruffle.UseFallbackRuntime=true")
@@ -80,9 +120,12 @@ if __name__ == "__main__":
     mode.add_argument("--reference", action="store_true", help="Use the default shared VM for the control build")
     mode.add_argument("--hosted", action="store_true", help="Use a hosted builder with isolated Espresso VM access")
     mode.add_argument("--without-hotspot", action="store_true", help="Bootstrap a native CE builder and use it with a JDK stripped of HotSpot")
+    parser.add_argument("--builder-jit", action="store_true", help="Check Truffle JIT compilation in the native Espresso builder")
     args = parser.parse_args()
+    if args.builder_jit and not args.without_hotspot:
+        parser.error("--builder-jit requires --without-hotspot")
     with tempfile.TemporaryDirectory(prefix="terminus-javac-") as tmp:
         try:
-            check(args.home.resolve(), Path(tmp), args.reference, args.without_hotspot)
+            check(args.home.resolve(), Path(tmp), args.reference, args.without_hotspot, args.builder_jit)
         except subprocess.CalledProcessError as error:
             raise SystemExit(error.returncode) from None
