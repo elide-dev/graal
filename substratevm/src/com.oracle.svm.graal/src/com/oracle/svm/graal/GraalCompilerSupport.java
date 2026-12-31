@@ -84,8 +84,8 @@ public class GraalCompilerSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void allocatePhaseStatisticsCache() {
-        GraalCompilerSupport.get().basePhaseStatistics = ImageHeapMap.create("basePhaseStatistics");
-        GraalCompilerSupport.get().lirPhaseStatistics = ImageHeapMap.create("lirPhaseStatistics");
+        GraalCompilerSupport.forImageBuild().basePhaseStatistics = ImageHeapMap.create("basePhaseStatistics");
+        GraalCompilerSupport.forImageBuild().lirPhaseStatistics = ImageHeapMap.create("lirPhaseStatistics");
     }
 
     /* Invoked once for every class that is reachable in the native image. */
@@ -95,10 +95,10 @@ public class GraalCompilerSupport {
 
         if (!Modifier.isAbstract(newlyReachableClass.getModifiers())) {
             if (BasePhase.class.isAssignableFrom(newlyReachableClass)) {
-                registerStatistics(newlyReachableClass, GraalCompilerSupport.get().basePhaseStatistics, new BasePhase.BasePhaseStatistics(newlyReachableClass), access);
+                registerStatistics(newlyReachableClass, GraalCompilerSupport.forImageBuild().basePhaseStatistics, new BasePhase.BasePhaseStatistics(newlyReachableClass), access);
 
             } else if (LIRPhase.class.isAssignableFrom(newlyReachableClass)) {
-                registerStatistics(newlyReachableClass, GraalCompilerSupport.get().lirPhaseStatistics, new LIRPhase.LIRPhaseStatistics(newlyReachableClass), access);
+                registerStatistics(newlyReachableClass, GraalCompilerSupport.forImageBuild().lirPhaseStatistics, new LIRPhase.LIRPhaseStatistics(newlyReachableClass), access);
 
             }
         }
@@ -109,6 +109,15 @@ public class GraalCompilerSupport {
 
         cache.put(phaseSubClass, newStatistics);
         access.requireAnalysisIteration();
+    }
+
+    /**
+     * Look up the application registry in a hosted caller. The native generator folds
+     * {@link #get()} to its own compiler, which may be running on other threads.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static GraalCompilerSupport forImageBuild() {
+        return ImageSingletons.lookup(GraalCompilerSupport.class);
     }
 
     public static GraalCompilerSupport get() {

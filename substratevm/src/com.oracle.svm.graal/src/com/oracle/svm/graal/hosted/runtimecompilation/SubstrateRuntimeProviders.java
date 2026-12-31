@@ -79,6 +79,6 @@ public class SubstrateRuntimeProviders {
     }
 
     public ForeignCallsProvider getForeignCallsProvider() {
-        return RuntimeCompilationSupport.getRuntimeConfig().getProviders().getForeignCalls();
+        return RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getForeignCalls();
     }
 }

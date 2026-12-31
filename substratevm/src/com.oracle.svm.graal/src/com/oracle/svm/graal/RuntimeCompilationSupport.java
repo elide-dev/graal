@@ -167,15 +167,16 @@ public class RuntimeCompilationSupport {
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setRuntimeConfig(RuntimeConfiguration runtimeConfig, Suites suites, LIRSuites lirSuites, Suites firstTierSuites, LIRSuites firstTierLirSuites,
                     InvocationPlugins invocationPlugins) {
-        get().runtimeConfig = runtimeConfig;
-        get().fullOptimizationSuites = suites;
-        get().suitesWithoutSpeculation = getWithoutSpeculative(suites);
-        get().suitesWithExplicitExceptions = getWithExplicitExceptions(suites);
-        get().lirSuites = lirSuites;
-        get().firstTierSuites = firstTierSuites;
-        get().firstTierLirSuites = firstTierLirSuites;
-        get().firstTierProviders = runtimeConfig.getBackendForNormalMethod().getProviders();
-        get().invocationPlugins = invocationPlugins;
+        RuntimeCompilationSupport support = forImageBuild();
+        support.runtimeConfig = runtimeConfig;
+        support.fullOptimizationSuites = suites;
+        support.suitesWithoutSpeculation = getWithoutSpeculative(suites);
+        support.suitesWithExplicitExceptions = getWithExplicitExceptions(suites);
+        support.lirSuites = lirSuites;
+        support.firstTierSuites = firstTierSuites;
+        support.firstTierLirSuites = firstTierLirSuites;
+        support.firstTierProviders = runtimeConfig.getBackendForNormalMethod().getProviders();
+        support.invocationPlugins = invocationPlugins;
     }
 
     private static Suites getWithoutSpeculative(Suites s) {
@@ -200,7 +201,7 @@ public class RuntimeCompilationSupport {
     @Platforms(Platform.HOSTED_ONLY.class)
     public static boolean setMethodsToCompile(DuringAnalysisAccessImpl config, SubstrateMethod[] methodsToCompile) {
         boolean result = false;
-        RuntimeCompilationSupport support = get();
+        RuntimeCompilationSupport support = forImageBuild();
         if (!Arrays.equals(support.methodsToCompile, methodsToCompile)) {
             support.methodsToCompile = methodsToCompile;
             RuntimeCompilationSupport.rescan(config, methodsToCompile);
@@ -234,7 +235,7 @@ public class RuntimeCompilationSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static boolean setGraphEncoding(FeatureAccess a, byte[] graphEncoding, Object[] graphObjects, NodeClassMap graphNodeTypes) {
-        RuntimeCompilationSupport support = get();
+        RuntimeCompilationSupport support = forImageBuild();
         if (support.graphObjects == null && graphObjects.length == 0) {
             assert graphEncoding.length == 0;
             return false;
@@ -266,7 +267,7 @@ public class RuntimeCompilationSupport {
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void setFinalGraphEncoding(byte[] graphEncoding, int[] recordStarts, Object[] graphObjects, NodeClassMap graphNodeTypes) {
         setGraphEncoding(null, graphEncoding, graphObjects, graphNodeTypes);
-        RuntimeCompilationSupport support = get();
+        RuntimeCompilationSupport support = forImageBuild();
         if (recordStarts.length > 0 && BlobCompressor.shouldCompressBlob(graphEncoding.length, HeapBlobProfile.GRAPH_ENCODINGS)) {
             CompressedBlob blob = BlobCompressor.compressAligned(graphEncoding, recordStarts, HeapBlobProfile.GRAPH_ENCODINGS);
             if (blob != null) {
@@ -316,8 +317,9 @@ public class RuntimeCompilationSupport {
                         OutlinedData.getUnavailableReason(role);
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     public static int getGraphEncodingSizeInImage() {
-        RuntimeCompilationSupport support = get();
+        RuntimeCompilationSupport support = forImageBuild();
         if (support.compressedGraphEncoding != null) {
             return support.compressedGraphEncoding.getImageHeapLength();
         }
@@ -343,13 +345,25 @@ public class RuntimeCompilationSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void registerImmutableObjects(BeforeHeapLayoutAccess access) {
-        if (get().compressedGraphEncoding != null) {
-            get().compressedGraphEncoding.registerAsImmutable(access::registerAsImmutable);
+        RuntimeCompilationSupport support = forImageBuild();
+        if (support.compressedGraphEncoding != null) {
+            support.compressedGraphEncoding.registerAsImmutable(access::registerAsImmutable);
         } else {
-            access.registerAsImmutable(get().graphEncoding);
+            access.registerAsImmutable(support.graphEncoding);
         }
-        access.registerAsImmutable(get().graphObjects);
-        access.registerAsImmutable(get().graphNodeTypes);
+        access.registerAsImmutable(support.graphObjects);
+        access.registerAsImmutable(support.graphNodeTypes);
+    }
+
+    /** Keep hosted updates separate from the native generator's live JIT configuration. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static RuntimeCompilationSupport forImageBuild() {
+        return ImageSingletons.lookup(RuntimeCompilationSupport.class);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static RuntimeConfiguration getImageBuildRuntimeConfig() {
+        return forImageBuild().runtimeConfig;
     }
 
     public static RuntimeCompilationSupport get() {
@@ -489,7 +503,8 @@ public class RuntimeCompilationSupport {
         return graph;
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     public static Function<Providers, SubstrateBackend> getRuntimeBackendProvider() {
-        return get().runtimeBackendProvider;
+        return forImageBuild().runtimeBackendProvider;
     }
 }
