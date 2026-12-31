@@ -4484,6 +4484,7 @@ suite = {
                         "CremaVerifier", "CremaVerifier.1", "FailedCallSiteLink",
                         "HeapInterpreterFrame", "HeapInterpreterFrame.Access", "Interpreter", "Interpreter.1",
                         "Interpreter.IntrinsicRoot", "Interpreter.JNIDowncallRoot", "Interpreter.Root",
+                        "Interpreter.OSRException", "Interpreter.OSRReturn",
                         "Interpreter.StaticStorage", "InterpreterDirectives", "InterpreterDirectivesSupport",
                         "InterpreterDirectivesSupportImpl", "InterpreterDirectivesSupportImpl.InterpreterOpToken",
                         "InterpreterForeignFunctionsSupportImpl",
@@ -4521,6 +4522,8 @@ suite = {
                         "LookupSwitch", "RuntimeClassHierarchyState.ConcreteMethodDependent", "TableSwitch",
                         "UnsupportedResolutionException", "WithModifiers",
                     ],
+                    # The heap frame layout and installState descriptor reference this type even without JIT.
+                    "interpreter.metadata.profile" : ["MethodProfile"],
                 },
                 "SVM_CONFIGURE" : {
                     "configure" : [

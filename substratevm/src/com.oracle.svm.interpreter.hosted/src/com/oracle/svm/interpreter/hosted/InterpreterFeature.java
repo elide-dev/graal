@@ -466,6 +466,7 @@ public class InterpreterFeature implements InternalFeature {
 
     private static void checkPreAllocatedValueInfos(NativeImageCodeCache codeCache, HostedMethod root) {
         CompilationResult interpreterRootCompilation = codeCache.compilationResultFor(root);
+        VMError.guarantee(interpreterRootCompilation != null, "Missing compiled interpreter root %s", root);
         int maxValues = 0;
         Infopoint maxValuesInfopoint = null;
         for (Infopoint infopoint : interpreterRootCompilation.getInfopoints()) {

@@ -88,6 +88,7 @@ final class InterpreterHostedSupportImpl implements InterpreterHostedSupport {
         }
     };
 
+    private final ResolvedJavaType interpreterRootType = GuestAccess.get().lookupType(Interpreter.Root.class);
     private final GuestInterpreterMetadata guestMetadata = GuestAccess.get().isFullyIsolated() ? new GuestInterpreterMetadata(cremaSubstitutions) : null;
 
     static InterpreterHostedSupportImpl singleton() {
@@ -260,12 +261,12 @@ final class InterpreterHostedSupportImpl implements InterpreterHostedSupport {
             unwrapped = wrapped.getWrapped();
         }
         return unwrapped instanceof SubstrateBytecodeHandlerStub stub && !stub.isDefaultStub() &&
-                        OriginalClassProvider.getJavaClass(stub.getDeclaringClass()) == Interpreter.Root.class;
+                        interpreterRootType.equals(OriginalClassProvider.getOriginalType(stub.getDeclaringClass()));
     }
 
     @Override
     public boolean isInterpreterBytecodeRoot(ResolvedJavaMethod method) {
-        return InterpreterSupportImpl.BYTECODE_ROOT_METHOD_NAME.equals(method.getName()) && OriginalClassProvider.getJavaClass(method.getDeclaringClass()) == Interpreter.Root.class;
+        return InterpreterSupportImpl.BYTECODE_ROOT_METHOD_NAME.equals(method.getName()) && interpreterRootType.equals(OriginalClassProvider.getOriginalType(method.getDeclaringClass()));
     }
 
     @Override
