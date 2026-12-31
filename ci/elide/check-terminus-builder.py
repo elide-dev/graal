@@ -3,9 +3,11 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -350,11 +352,25 @@ def build_runner(run, driver, args, work):
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
 
 
-def check(home, work, hosted=False, trust=False):
+def copy_without_hotspot(home, destination):
+    # Preserve Espresso's lib/svm/builder/espresso/lib/libjvm.so and the guest JDK modules.
+    excluded = {home / "bin/java", home / "bin/javac", home / "lib/server"}
+
+    def ignore(directory, names):
+        return [name for name in names if Path(directory) / name in excluded]
+
+    shutil.copytree(home, destination, symlinks=True, ignore=ignore)
+    for path in excluded:
+        if (destination / path.relative_to(home)).exists():
+            raise RuntimeError(f"Unexpected entry in the stripped JDK: {path.relative_to(home)}")
+
+
+def check(home, work, hosted=False, trust=False, without_hotspot=False):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
     driver = home / "bin/native-image"
+    target_home = work / "jdk" if without_hotspot else home
     for modular, output in ((False, "hello"), (True, "hello-module")):
         override = work / "override.jks" if trust and not modular else None
         with tempfile.TemporaryDirectory(prefix="inputs-", dir=work) as tmp:
@@ -370,6 +386,11 @@ def check(home, work, hosted=False, trust=False):
                 args = generator_args(run, driver, options)
                 if not modular:
                     build_runner(run, driver, args, work)
+                    if without_hotspot:
+                        copy_without_hotspot(home, target_home)
+                # The driver expands absolute JDK paths for both the guest and the image class path.
+                if without_hotspot:
+                    args = [arg.replace(str(home), str(target_home)) for arg in args]
                 properties = [arg for arg in args if arg.startswith((
                     "-Djava.system.class.loader=", "-Djava.util.concurrent.ForkJoinPool.common.", "-Dsvm.modulesupport.",
                     "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
@@ -378,8 +399,9 @@ def check(home, work, hosted=False, trust=False):
                 start = next(i for i, arg in enumerate(args) if arg in ("-imagecp", "-imagemp"))
                 print(f"Compiling {output} with the native runner", flush=True)
                 # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
-                run("./builder", f"-Djava.home={home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
-                    "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:])
+                run("./builder", f"-Djava.home={target_home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
+                    "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:],
+                    env={**os.environ, "JAVA_HOME": str(target_home)})
         # No input classes, JARs, resource files or build-time trust store remain on disk.
         if modular:
             run(f"./{output}", "plugin/message.txt", "com/sun/net/httpserver/HttpServer.class")
@@ -393,12 +415,15 @@ def check(home, work, hosted=False, trust=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path, help="Elide 25.7 CE JDK with the Terminus builder")
-    parser.add_argument("--hosted", action="store_true", help="Use the hosted driver with Espresso for parity")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--hosted", action="store_true", help="Use the hosted driver with Espresso for parity")
+    mode.add_argument("--without-hotspot", action="store_true",
+                      help="Run the compiled generator with a JDK copy that omits bin/java, bin/javac and lib/server")
     parser.add_argument("--trust", action="store_true", help="Also test JCE provider lookup, trust-store embedding and overrides")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-builder-") as tmp:
         try:
-            check(args.home.resolve(), Path(tmp), args.hosted, args.trust)
+            check(args.home.resolve(), Path(tmp), args.hosted, args.trust, args.without_hotspot)
         except subprocess.CalledProcessError as error:
             if error.stdout:
                 print(error.stdout)

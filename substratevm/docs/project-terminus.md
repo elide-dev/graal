@@ -47,8 +47,8 @@ Project Terminus introduces separate contexts with separate heaps:
 - The host context contains the Native Image builder classes and data structures used to perform ahead-of-time compilation.
 - The guest context contains application classes and application initialization state.
 
-The current host context is HotSpot.
-The long-term goal is to support a Native Image based host context as well.
+The default host context is HotSpot.
+On Linux AMD64, Elide also supports an experimental [compiled generator](#check-services-and-resources-on-elide) that hosts the compiler in a native executable.
 
 The target guest context is an Espresso context.
 An Espresso-backed guest context lets the host query guest types, methods, fields, constants, and data through JVMCI and related access APIs without loading every application type as a host `Class<?>`.
@@ -243,15 +243,27 @@ To embed a custom trust store, pass `-Djavax.net.ssl.trustStore=/path/to/store` 
 Espresso reads the store during image generation.
 You can select a different store at run time by passing the property to the executable.
 
-On Linux AMD64, set `JAVA_HOME` to the Elide Community Edition JDK and run this check from the repository root.
-The `--hosted` option runs the builder on the JVM with an isolated Espresso guest.
+The builder reads security properties and Java Cryptography Extension (JCE) providers from the application VM.
+It uses the guest JDK to verify providers, including providers you select with `-H:AdditionalSecurityProviders`.
+You can inspect the verification results in the security services report with `-H:+TraceSecurityServices`.
+
+On Linux AMD64, set `JAVA_HOME` to the Elide 25.7 Community Edition JDK built with the Terminus configuration.
+Run these checks from the repository root to compare the compiled generator with the JVM-hosted builder.
 
 ```shell
+python3 ci/elide/check-terminus-builder.py --without-hotspot --trust "$JAVA_HOME"
 python3 ci/elide/check-terminus-builder.py --hosted --trust "$JAVA_HOME"
 ```
 
-The check removes the input JARs and build-time trust store before running the executables.
-It checks service discovery, resource ordering across JARs, named module resources, properties and class-based resource bundles, and the run-time trust store override.
+The first check uses the full JDK to compile the test inputs, bootstrap the generator, and obtain the driver arguments.
+It runs the compiled generator against a temporary copy of the JDK that omits _bin/java_, _bin/javac_, and _lib/server_.
+The generator uses Espresso in interpreter mode, the Serial garbage collector, and the native C toolchain.
+The installed `native-image` launcher keeps its usual behavior.
+The second check runs the generator on HotSpot with the same Espresso guest configuration.
+
+Each check removes the input JARs and build-time trust store before running the executables.
+The checks cover service discovery, resource ordering across JARs, named module resources, properties and class-based resource bundles, and SunJCE lookup.
+The class path application checks one trusted issuer in the embedded store and two in the run-time override.
 
 ### Record a Heap-Blob Profile on Elide
 
