@@ -32,13 +32,9 @@ import static com.oracle.svm.core.metadata.MetadataTracer.Options.MetadataTracin
 import static com.oracle.svm.hosted.SecurityServicesFeature.Options.AdditionalSecurityProviders;
 import static com.oracle.svm.hosted.jdk.localization.LocalizationFeature.Options.AddAllCharsets;
 import static com.oracle.svm.hosted.jdk.localization.LocalizationFeature.Options.IncludeAllLocales;
-import static com.oracle.svm.hosted.reflect.ReflectionFeature.findCallerSensitiveAdapterMethod;
+import static com.oracle.svm.hosted.reflect.ReflectionFeature.hasCallerSensitiveAdapter;
 
 import java.io.Serializable;
-import java.lang.invoke.SerializedLambda;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.security.Provider;
 import java.security.Security;
@@ -52,11 +48,8 @@ import java.util.stream.Stream;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.impl.RuntimeJNIAccessSupport;
-import org.graalvm.nativeimage.impl.RuntimeProxyRegistrySupport;
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.nativeimage.impl.RuntimeResourceSupport;
-import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.ClassInclusionPolicy;
@@ -68,15 +61,20 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
 import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
+import com.oracle.svm.hosted.reflect.proxy.ProxyRegistry;
+import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.LocatableMultiOptionValue;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
-import com.oracle.svm.util.OriginalClassProvider;
+import com.oracle.svm.util.dynamicaccess.JVMCIRegistrationSupport;
 
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class PreserveOptionsSupport extends IncludeOptionsSupport {
@@ -214,56 +212,42 @@ public class PreserveOptionsSupport extends IncludeOptionsSupport {
                         .filter(classInclusionPolicy::isOriginalTypeIncluded)
                         .filter(t -> !(classesOrPackagesToIgnore.contains(JVMCIReflectionUtil.getPackageName(t)) || classesOrPackagesToIgnore.contains(t.toClassName())))
                         .sorted(PRESERVED_CLASSES_COMPARATOR)
-                        .map(OriginalClassProvider::getJavaClass)
                         .toList();
 
-        final RuntimeReflectionSupport reflection = ImageSingletons.lookup(RuntimeReflectionSupport.class);
-        final RuntimeResourceSupport<AccessCondition> resources = RuntimeResourceSupport.singleton();
-        final RuntimeProxyRegistrySupport proxy = ImageSingletons.lookup(RuntimeProxyRegistrySupport.class);
-        final RuntimeSerializationSupport<AccessCondition> serialization = RuntimeSerializationSupport.singleton();
-        final AccessCondition always = AccessCondition.unconditional();
-        final Set<String> preservedClassNames = new HashSet<>();
-
-        classesToPreserve.forEach(c -> {
-            preservedClassNames.add(c.getName());
-            registerPreservedClass(bb, reflection, resources, proxy, always, c);
+        var reflection = JVMCIRegistrationSupport.forReflection();
+        var always = AccessCondition.unconditional();
+        Set<String> preservedClassNames = new HashSet<>();
+        classesToPreserve.forEach(type -> {
+            preservedClassNames.add(type.toClassName());
+            registerPreservedClass(bb, reflection, always, type);
         });
 
         if (SubstrateOptions.JNI.getValue() && SubstrateOptions.PreserveIncludesJNI.getValue()) {
-            RuntimeJNIAccessSupport jni = ImageSingletons.lookup(RuntimeJNIAccessSupport.class);
+            var jni = JVMCIRegistrationSupport.forJNI();
             for (Class<?> primitive : new Class<?>[]{boolean.class, byte.class, char.class, short.class, int.class, long.class, float.class, double.class}) {
-                Class<?> arrayType = primitive.arrayType();
+                var arrayType = GuestAccess.get().lookupType(primitive).getArrayClass();
                 jni.register(always, true, arrayType);
-                jni.register(always, true, arrayType.arrayType());
+                jni.register(always, true, arrayType.getArrayClass());
             }
         }
 
-        bb.getHostVM().registerClassReachabilityListener((access, reachedClass) -> {
-            if (LambdaUtils.isLambdaClass(reachedClass)) {
-                String capturingClass = LambdaUtils.capturingClass(reachedClass.getName());
+        bb.getHostVM().registerTypeReachabilityListener((access, type) -> {
+            if (type != null && LambdaUtils.isLambdaType(type)) {
+                String capturingClass = LambdaUtils.capturingClass(type.toClassName());
                 if (!preservedClassNames.contains(capturingClass)) {
                     return;
                 }
-                registerPreservedClass(bb, reflection, resources, proxy, always, reachedClass);
-                registerPreservedClassHierarchyMetadata(reflection, serialization, always, reachedClass);
-                if (Serializable.class.isAssignableFrom(reachedClass)) {
-                    serialization.registerIncludingAssociatedClasses(always, true, reachedClass);
-                    serialization.register(always, true, SerializedLambda.class);
-                    serialization.registerLambdaCapturingClass(always, capturingClass);
+                registerPreservedClass(bb, reflection, always, type);
+                registerPreservedClassHierarchyMetadata(reflection, always, type);
+                if (GuestAccess.get().lookupType(Serializable.class).isAssignableFrom(type)) {
+                    SerializationFeature.registerPreservedLambda(always, type, capturingClass);
                 }
                 access.requireAnalysisIteration();
             }
         });
 
-        /*
-         * We now register super-type methods and fields in a separate pass--when all subtypes have
-         * been fully registered. We do it the opposite order to avoid crawling the hierarchy
-         * upwards multiple times when caching is implemented.
-         */
-        classesToPreserve.reversed().forEach(c -> {
-            registerPreservedClassHierarchyMetadata(reflection, serialization, always, c);
-        });
-
+        // Register inherited members only after all subtypes have been registered.
+        classesToPreserve.reversed().forEach(type -> registerPreservedClassHierarchyMetadata(reflection, always, type));
         for (String className : guestTypes.getClassNamesToPreserve()) {
             if (!classesOrPackagesToIgnore.contains(className)) {
                 reflection.registerClassLookup(always, true, className);
@@ -271,93 +255,87 @@ public class PreserveOptionsSupport extends IncludeOptionsSupport {
         }
     }
 
-    private static void registerPreservedClass(BigBang bb, RuntimeReflectionSupport reflection,
-                    RuntimeResourceSupport<AccessCondition> resources, RuntimeProxyRegistrySupport proxy,
-                    AccessCondition always, Class<?> c) {
-        registerType(bb, reflection, c);
+    private static void registerPreservedClass(BigBang bb, JVMCIRegistrationSupport.Reflection reflection, AccessCondition always, ResolvedJavaType type) {
+        var array = type.getArrayClass();
+        registerType(bb, reflection, type);
+        registerType(bb, reflection, array);
+        registerType(bb, reflection, array.getArrayClass());
 
-        /* Register array types for each type up to dimension 2 */
-        registerType(bb, reflection, c.arrayType());
-        registerType(bb, reflection, c.arrayType().arrayType());
-
-        /* Register every single-interface proxy */
-        // GR-62293 can't register proxies from named JDK modules.
-        if (!c.getModule().isNamed() && c.isInterface()) {
-            proxy.registerProxy(always, true, c);
-        }
-
-        try {
-            for (Field declaredField : c.getDeclaredFields()) {
-                reflection.register(always, false, true, declaredField);
-            }
-        } catch (LinkageError e) {
-            /* If we can't link we can not register for reflection */
+        // GR-62293: proxies from named JDK modules are unsupported.
+        if (type.isInterface() && !JVMCIReflectionUtil.getModule(type).isNamed()) {
+            ImageSingletons.lookup(ProxyRegistry.class).registerResolvedProxy(always, true, type);
         }
         if (SubstrateOptions.JNI.getValue() && SubstrateOptions.PreserveIncludesJNI.getValue()) {
-            final RuntimeJNIAccessSupport jni = ImageSingletons.lookup(RuntimeJNIAccessSupport.class);
-            jni.register(always, true, c);
-            jni.register(always, true, c.arrayType());
-            jni.register(always, true, c.arrayType().arrayType());
+            var jni = JVMCIRegistrationSupport.forJNI();
+            jni.register(always, true, type);
+            jni.register(always, true, array);
+            jni.register(always, true, array.getArrayClass());
             try {
-                for (Method declaredMethod : c.getDeclaredMethods()) {
-                    jni.register(always, true, declaredMethod);
+                for (var method : GuestClassQueries.methods(type, true)) {
+                    jni.register(always, true, method);
                 }
-                for (Constructor<?> declaredConstructor : c.getDeclaredConstructors()) {
-                    jni.register(always, true, declaredConstructor);
+                for (var constructor : GuestClassQueries.constructors(type, true)) {
+                    jni.register(always, true, constructor);
                 }
-                for (Field declaredField : c.getDeclaredFields()) {
-                    jni.register(always, false, true, declaredField);
+                for (var field : GuestClassQueries.fields(type, true)) {
+                    jni.register(always, false, true, field);
                 }
             } catch (LinkageError e) {
-                /* If we can't link we can not register for JNI and reflection */
+                // Unlinkable member signatures cannot be registered for JNI.
             }
         }
 
-        // if we register as unsafe allocated earlier there are build-time
-        // initialization errors
-        if (!(c.isArray() || c.isInterface() || c.isPrimitive() || Modifier.isAbstract(c.getModifiers()))) {
-            reflection.registerUnsafeAllocation(always, true, c);
+        // Register unsafe allocation last to avoid build-time initialization errors.
+        if (!(type.isArray() || type.isInterface() || type.isPrimitive() || Modifier.isAbstract(type.getModifiers()))) {
+            reflection.registerUnsafeAllocation(always, true, type);
         }
-
-        /* Register resource bundles */
-        if (BundleContentSubstitutedLocalizationSupport.isBundleSupported(c)) {
-            resources.addResourceBundles(always, true, c.getTypeName());
+        if (BundleContentSubstitutedLocalizationSupport.isBundleSupported(type)) {
+            RuntimeResourceSupport.singleton().addResourceBundles(always, true, type.toClassName());
         }
     }
 
-    private static void registerPreservedClassHierarchyMetadata(RuntimeReflectionSupport reflection,
-                    RuntimeSerializationSupport<AccessCondition> serialization, AccessCondition always, Class<?> c) {
+    private static void registerPreservedClassHierarchyMetadata(JVMCIRegistrationSupport.Reflection reflection, AccessCondition always, ResolvedJavaType type) {
         try {
-            reflection.register(always, false, true, c.getFields());
-            reflection.register(always, true, c.getMethods());
+            for (var field : GuestClassQueries.fields(type, false)) {
+                reflection.register(always, false, true, field);
+            }
+            for (var method : GuestClassQueries.methods(type, false)) {
+                reflection.register(always, true, method);
+            }
         } catch (LinkageError e) {
-            /* If we can't link we can not register fields and methods */
+            // Unlinkable member signatures cannot be registered for reflection.
         }
-        serialization.register(always, true, c);
+        SerializationFeature.registerPreservedType(always, type);
     }
 
     public static void registerType(BigBang bb, RuntimeReflectionSupport reflection, Class<?> c) {
-        AccessCondition always = AccessCondition.unconditional();
-        reflection.register(always, true, c);
-        try {
-            reflection.register(always, false, true, c.getDeclaredFields());
-            Method[] declaredMethods = c.getDeclaredMethods();
-            reflection.register(always, true, declaredMethods);
-            if (!SubstrateOptions.PreserveIncludesJNI.getValue() && RuntimeClassLoading.isSupported()) {
-                registerAdaptedCallerSensitiveMethods(bb, declaredMethods);
-            }
-            reflection.register(always, true, c.getDeclaredConstructors());
-        } catch (LinkageError e) {
-            /* If we can't link we can not register fields and methods */
-        }
+        registerType(bb, (JVMCIRegistrationSupport.Reflection) reflection, GuestAccess.get().lookupType(c));
     }
 
-    private static void registerAdaptedCallerSensitiveMethods(BigBang bb, Method[] declaredMethods) {
-        for (Method declaredMethod : declaredMethods) {
-            if (findCallerSensitiveAdapterMethod(declaredMethod) != null) {
-                // Reflection only preserves the caller-sensitive adapter method as an entry point
-                bb.addRootMethod(declaredMethod, false, "Preserved CallerSensitive method for which an adapter exists with Crema enabled and -PreserveIncludesJNI");
+    private static void registerType(BigBang bb, JVMCIRegistrationSupport.Reflection reflection, ResolvedJavaType type) {
+        AccessCondition always = AccessCondition.unconditional();
+        reflection.register(always, true, type);
+        try {
+            for (var field : GuestClassQueries.fields(type, true)) {
+                reflection.register(always, false, true, field);
             }
+            ResolvedJavaMethod[] declaredMethods = GuestClassQueries.methods(type, true);
+            for (var method : declaredMethods) {
+                reflection.register(always, true, method);
+            }
+            if (!SubstrateOptions.PreserveIncludesJNI.getValue() && RuntimeClassLoading.isSupported()) {
+                for (var method : declaredMethods) {
+                    if (hasCallerSensitiveAdapter(method)) {
+                        // Reflection only preserves the adapter as an entry point.
+                        bb.addRootMethod(bb.getUniverse().lookup(method), false, "Preserved CallerSensitive method for which an adapter exists with Crema enabled and -PreserveIncludesJNI");
+                    }
+                }
+            }
+            for (var constructor : GuestClassQueries.constructors(type, true)) {
+                reflection.register(always, true, constructor);
+            }
+        } catch (LinkageError e) {
+            // Unlinkable member signatures cannot be registered for reflection.
         }
     }
 }

@@ -264,6 +264,17 @@ public class SerializationFeature implements InternalFeature {
         ImageSingletons.lookup(SerializationFeature.class).serializationBuilder.register(condition, false, type);
     }
 
+    public static void registerPreservedType(AccessCondition condition, ResolvedJavaType type) {
+        ImageSingletons.lookup(SerializationFeature.class).serializationBuilder.register(condition, true, type);
+    }
+
+    public static void registerPreservedLambda(AccessCondition condition, ResolvedJavaType type, String capturingClass) {
+        SerializationBuilder builder = ImageSingletons.lookup(SerializationFeature.class).serializationBuilder;
+        builder.registerIncludingAssociatedClasses(condition, true, type);
+        builder.register(condition, true, GuestAccess.get().lookupType(SerializedLambda.class));
+        builder.registerLambdaCapturingClass(condition, capturingClass);
+    }
+
     /** Reflection metadata also describes the capture site and serialized state of a lambda. */
     public static void registerConfiguredType(AccessCondition condition, ResolvedJavaType type) {
         GuestAccess guest = GuestAccess.get();

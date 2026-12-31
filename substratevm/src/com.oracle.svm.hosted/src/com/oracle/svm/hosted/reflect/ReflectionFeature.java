@@ -197,12 +197,9 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
         return accessors.computeIfAbsent(key, this::createAccessor);
     }
 
-    public static Method findCallerSensitiveAdapterMethod(Method method) {
-        try {
-            return (Method) findCallerSensitiveAdapterMethod.invoke(null, method);
-        } catch (ReflectiveOperationException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    public static boolean hasCallerSensitiveAdapter(ResolvedJavaMethod method) {
+        GuestAccess guest = GuestAccess.get();
+        return !guest.invokeStatic(guest.lookupMethod(findCallerSensitiveAdapterMethod), guest.asExecutableConstant(method)).isNull();
     }
 
     /**
