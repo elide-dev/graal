@@ -209,13 +209,6 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         public static final HostedOptionKey<Boolean> RuntimeCompilationInlineBeforeAnalysis = new HostedOptionKey<>(true);
     }
 
-    public static final class AnyRuntimeCompilationEnabled implements BooleanSupplier {
-        @Override
-        public boolean getAsBoolean() {
-            return RuntimeCompilation.isEnabled();
-        }
-    }
-
     public static final class OnlyTruffleRuntimeCompilationEnabled implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {

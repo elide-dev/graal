@@ -181,7 +181,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.graal.isolated.IsolateAwareConstantReflectionProvider"),
                     clazz("com.oracle.svm.graal.isolated.IsolatedSpeculationLog"),
                     clazz("com.oracle.svm.graal.meta.SubstrateType"),
-                    clazz("com.oracle.svm.graal.substitutions.Target_jdk_graal_compiler_debug_DebugContext_Immutable$ClearImmutableCache"),
                     clazz("com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo"),
                     clazz("com.oracle.svm.guest.staging.core.jni.access.JNIAccessibleMember"),
                     method("com.oracle.svm.guest.staging.core.util.ArrayUtil", "doArraycopy"),
