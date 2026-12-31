@@ -291,6 +291,39 @@ The checks enable relative code pointers for both.
 The generator computes method offsets after it assigns the application code layout.
 C entry points and foreign call stubs still use absolute addresses.
 
+### Check Open-World Dispatch and Native javac on Elide
+
+Use the dispatch check to test the open hub layout independently of run-time class loading.
+It compiles two implementations of an interface and checks virtual calls, interface calls, exact types, and multidimensional interface arrays.
+
+```shell
+python3 ci/elide/check-terminus-builder.py --hosted --open-world "$JAVA_HOME"
+python3 ci/elide/check-terminus-builder.py --without-hotspot --open-world "$JAVA_HOME"
+```
+
+The application and compiled generator must agree on the type world, hub layout, and class loader settings.
+The open-world test links 128 FFM upcall slots into the generator because the isolate teardown listener can reach the upcall table.
+The application keeps its own upcall configuration.
+The compiled generator still rejects applications that request run-time class loading or Ristretto.
+
+Use a native `javac` executable to test Crema with JIT compilation disabled.
+The reference check builds the executable on the shared VM.
+The isolated check uses the same compiler modules and preservation options with Espresso VM access.
+The isolated check is a development reproducer.
+During analysis, `DynamicHubInitializer` still requests a local `DynamicHub` to install Crema metadata.
+The isolated VM owns that hub and its class mirror.
+The builder needs to create the corresponding interpreter types, fields, and methods in the guest and track them through image heap scanning.
+
+```shell
+python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --hosted "$JAVA_HOME"
+```
+
+After image generation, the check compiles an annotation processor and packages its service descriptor in a new JAR.
+It runs the native compiler with a JDK copy that omits _bin/java_, _bin/javac_, and _lib/server_.
+The processor must be discovered on the processor path and generate a source file required by the client.
+The full JDK runs the compiled client without the processor JAR.
+
 ### Record a Heap-Blob Profile on Elide
 
 Elide can record which [compressed heap blobs](../../docs/reference-manual/native-image/BuildOutput.md#glossary-compressed-heap-blobs) the executable reads.
