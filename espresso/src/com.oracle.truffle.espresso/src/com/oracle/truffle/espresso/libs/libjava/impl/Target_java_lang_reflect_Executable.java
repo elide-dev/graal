@@ -40,6 +40,7 @@ import com.oracle.truffle.espresso.vm.VM;
 @EspressoSubstitutions(group = LibJava.class)
 public final class Target_java_lang_reflect_Executable {
     @Substitution(hasReceiver = true)
+    @TruffleBoundary
     public static @JavaType(Parameter[].class) StaticObject getParameters0(@JavaType(Executable.class) StaticObject self,
                     @Inject VM vm, @Inject EspressoLanguage language,
                     @Inject Meta meta,

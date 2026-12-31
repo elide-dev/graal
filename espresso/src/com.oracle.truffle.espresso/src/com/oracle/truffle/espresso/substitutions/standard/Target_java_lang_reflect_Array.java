@@ -377,20 +377,14 @@ public final class Target_java_lang_reflect_Array {
         }
         if (e instanceof ArrayIndexOutOfBoundsException) {
             profiler.profile(3);
-            throw meta.throwExceptionWithMessage(meta.java_lang_ArrayIndexOutOfBoundsException, e.getMessage());
+            throw meta.throwExceptionWithMessage(meta.java_lang_ArrayIndexOutOfBoundsException, Meta.getMessageBoundary(e));
         }
         if (e instanceof IllegalArgumentException) {
             profiler.profile(4);
-            throw meta.throwExceptionWithMessage(meta.java_lang_IllegalArgumentException, getMessageBoundary(e));
+            throw meta.throwExceptionWithMessage(meta.java_lang_IllegalArgumentException, Meta.getMessageBoundary(e));
         }
         CompilerDirectives.transferToInterpreterAndInvalidate();
         throw EspressoError.shouldNotReachHere(e);
-    }
-
-    @TruffleBoundary
-    // Some Subclasses of IllegalArgumentException use String concatenation.
-    private static String getMessageBoundary(RuntimeException e) {
-        return e.getMessage();
     }
 
     private static void checkNonNullArray(StaticObject array, Meta meta, SubstitutionProfiler profiler) {

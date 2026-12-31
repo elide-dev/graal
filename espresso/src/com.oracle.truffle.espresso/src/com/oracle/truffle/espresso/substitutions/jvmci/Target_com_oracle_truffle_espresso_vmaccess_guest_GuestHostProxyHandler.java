@@ -73,7 +73,7 @@ public final class Target_com_oracle_truffle_espresso_vmaccess_guest_GuestHostPr
             } catch (UnsupportedMessageException e) {
                 unsupportedProfile.enter(node);
                 Meta meta = EspressoContext.get(node).getMeta();
-                throw meta.throwIllegalArgumentExceptionBoundary(e.getMessage());
+                throw meta.throwIllegalArgumentExceptionBoundary(Meta.getMessageBoundary(e));
             }
         }
     }
@@ -134,7 +134,7 @@ public final class Target_com_oracle_truffle_espresso_vmaccess_guest_GuestHostPr
                 return meta.toGuestString(nameInterop.asString(name));
             } catch (UnsupportedMessageException e) {
                 unsupportedProfile.enter(node);
-                throw meta.throwIllegalArgumentExceptionBoundary(e.getMessage());
+                throw meta.throwIllegalArgumentExceptionBoundary(Meta.getMessageBoundary(e));
             }
         }
     }
@@ -238,7 +238,7 @@ public final class Target_com_oracle_truffle_espresso_vmaccess_guest_GuestHostPr
                 }
             } catch (InteropException e) {
                 interopExceptionProfile.enter(node);
-                throw meta.throwIllegalArgumentExceptionBoundary(e.getMessage());
+                throw meta.throwIllegalArgumentExceptionBoundary(Meta.getMessageBoundary(e));
             } catch (EspressoException e) {
                 throw e;
             } catch (AbstractTruffleException ex) {

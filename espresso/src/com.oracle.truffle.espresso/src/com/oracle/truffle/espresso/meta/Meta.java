@@ -2754,6 +2754,12 @@ public final class Meta extends ContextAccessImpl
         throw throwNullPointerException();
     }
 
+    // Host exception subclasses can format their messages using arbitrary Java code.
+    @TruffleBoundary
+    public static String getMessageBoundary(Throwable exception) {
+        return exception.getMessage();
+    }
+
     @TruffleBoundary
     public EspressoException throwIllegalArgumentExceptionBoundary() {
         throw throwException(java_lang_IllegalArgumentException);
