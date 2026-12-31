@@ -134,6 +134,7 @@ import com.oracle.svm.hosted.config.ConfigurationParserUtils;
 import com.oracle.svm.hosted.dynamicaccess.GuestForeignDescriptors;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.HostedOptionValues;
@@ -1188,9 +1189,11 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             return;
         }
 
-        ResolvedJavaMethod checkValidState = providers.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(MemorySessionImpl.class, "checkValidStateRaw"));
-        ResolvedJavaMethod checkValidStateRawInRuntimeCompiledCode = providers.getMetaAccess().lookupJavaMethod(
-                        ReflectionUtil.lookupMethod(SubstrateForeignUtil.class, "checkValidStateRawInRuntimeCompiledCode", MemorySessionImpl.class));
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaMethod checkValidState = SubstrateGraphBuilderPlugins.lookupInCurrentUniverse(providers.getMetaAccess(),
+                        guest.lookupMethod(guest.lookupType(MemorySessionImpl.class), "checkValidStateRaw"));
+        ResolvedJavaMethod checkValidStateRawInRuntimeCompiledCode = SubstrateGraphBuilderPlugins.lookupInCurrentUniverse(providers.getMetaAccess(),
+                        guest.lookupMethod(guest.lookupType(SubstrateForeignUtil.class), "checkValidStateRawInRuntimeCompiledCode", MemorySessionImpl.class));
         plugins.appendNodePlugin(new ForeignHostedSupport.RuntimeInvokePlugin(new NodePlugin() {
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args) {
