@@ -299,6 +299,7 @@ public class CodeInfoEncoder {
         public record Member(ResolvedJavaMethod method, String name, String signature, int flags) {
         }
 
+        final boolean imageCode;
         public final FrequencyEncoder<JavaConstant> objectConstants;
         private final FrequencyEncoder<ResolvedJavaType> classes;
         private ResolvedJavaType[] encodedClasses;
@@ -320,6 +321,7 @@ public class CodeInfoEncoder {
         private Member[] encodedMethods;
 
         public Encoders(boolean imageCode, Consumer<ResolvedJavaType> classVerifier, boolean forceEncodeAllMethodMetadata) {
+            this.imageCode = imageCode;
             this.objectConstants = FrequencyEncoder.createEqualityEncoder();
 
             /*
@@ -1168,7 +1170,7 @@ public class CodeInfoEncoder {
     }
 
     public static boolean verifyMethod(SharedMethod method, CompilationResult compilation, int compilationOffset, int compilationSize, CodeInfo info, ConstantAccess constantAccess) {
-        CodeInfoVerifier verifier = new CodeInfoVerifier(constantAccess);
+        CodeInfoVerifier verifier = new CodeInfoVerifier(constantAccess, CodeInfoAccess.isAOTImageCode(info));
         verifier.verifyMethod(method, compilation, compilationOffset, compilationSize, info);
         return true;
     }
@@ -1182,7 +1184,10 @@ public class CodeInfoEncoder {
 class CodeInfoVerifier {
     private final ConstantAccess constantAccess;
 
-    CodeInfoVerifier(ConstantAccess constantAccess) {
+    private final boolean imageCode;
+
+    CodeInfoVerifier(ConstantAccess constantAccess, boolean imageCode) {
+        this.imageCode = imageCode;
         this.constantAccess = constantAccess;
     }
 
@@ -1309,7 +1314,7 @@ class CodeInfoVerifier {
 
         } else if (CalleeSavedRegisters.supportedByPlatform() && expectedValue instanceof RegisterValue) {
             assert actualValue.getType() == ValueType.Register : actualValue;
-            int expectedOffset = CalleeSavedRegisters.singleton().getOffsetInFrame(ValueUtil.asRegister((RegisterValue) expectedValue));
+            int expectedOffset = CalleeSavedRegisters.forCodeInfo(imageCode).getOffsetInFrame(ValueUtil.asRegister((RegisterValue) expectedValue));
             long actualOffset = actualValue.getData();
             assert expectedOffset == actualOffset : actualValue;
             assert actualOffset < 0 : "Registers are stored in callee saved area of callee frame, i.e., with negative offset";

@@ -103,7 +103,7 @@ public final class AMD64FarReturnOp extends AMD64BlockEndOp {
             calleeFrameSize += SubstrateTarget.getWordSize();
         }
         if (fromMethodWithCalleeSavedRegisters) {
-            calleeFrameSize += CalleeSavedRegisters.singleton().getSaveAreaSize();
+            calleeFrameSize += CalleeSavedRegisters.forCompilation().getSaveAreaSize();
         }
         masm.leaq(AMD64.rsp, masm.makeAddress(asRegister(sp), -calleeFrameSize));
 
@@ -116,8 +116,8 @@ public final class AMD64FarReturnOp extends AMD64BlockEndOp {
 
         /* Then restore callee saved registers and RBP adjusting the stack pointer along the way. */
         if (fromMethodWithCalleeSavedRegisters) {
-            AMD64CalleeSavedRegisters.singleton().emitRestore(masm, calleeFrameSize, asRegister(result), crb);
-            masm.incrementq(AMD64.rsp, CalleeSavedRegisters.singleton().getSaveAreaSize());
+            AMD64CalleeSavedRegisters.forCompilation().emitRestore(masm, calleeFrameSize, asRegister(result), crb);
+            masm.incrementq(AMD64.rsp, CalleeSavedRegisters.forCompilation().getSaveAreaSize());
         }
         if (fromMethodWithCalleeSavedRegisters || SubstrateOptions.PreserveFramePointer.getValue()) {
             masm.pop(AMD64.rbp);

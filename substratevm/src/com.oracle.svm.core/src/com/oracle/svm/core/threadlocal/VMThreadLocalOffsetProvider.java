@@ -25,16 +25,16 @@
 package com.oracle.svm.core.threadlocal;
 
 import org.graalvm.nativeimage.ImageSingletons;
-
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-import com.oracle.svm.shared.util.SubstrateUtil;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.core.graal.code.SubstrateBackend;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 
 public interface VMThreadLocalOffsetProvider {
 
     static int getOffset(FastThreadLocal threadLocal) {
-        if (SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER) {
+        if (SubstrateBackend.isAOTCompilation()) {
             return hostedOffset(threadLocal);
         } else {
             return VMThreadLocalInfos.getOffset(threadLocal);
