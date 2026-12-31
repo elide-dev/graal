@@ -74,6 +74,8 @@ final class GuestInterpreterStubs {
         JavaConstant guestTarget = guest.invoke(targetConstructor, null, arch, JavaConstant.forBoolean(target.isMP), JavaConstant.forInt(target.stackAlignment),
                         JavaConstant.forInt(target.implicitNullCheckLimit), features(guest, featureClass, target.getRuntimeCheckedCPUFeatures()));
 
+        // The interpreter and the runtime compiler must use the same application CPU features.
+        GuestImageSingletonSupport.add(SubstrateTarget.class, guestTarget);
         GuestImageSingletonSupport.installRuntimeInstance(ReservedRegisters.singleton().getClass(), ReservedRegisters.class);
         var configKind = guest.lookupType(ConfigKind.class);
         configKind.initialize();
