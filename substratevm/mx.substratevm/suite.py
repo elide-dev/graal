@@ -4032,6 +4032,7 @@ suite = {
                     ],
                     "core.jdk" : [
                         "BootLoaderClassPathSupport", "BootLoaderClassPathSupport.ClassFileBytes", "BootLoaderPackageAccess",
+                        "FileSystemProvidersInitializedAtBuildTime", "Target_java_util_Properties",
                         "ResourceBasedModuleReaderSupport", "RuntimeBootModuleLayerSupport", "RuntimeBootModuleLayerSupport.PatchedModuleClass",
                         "Target_jdk_internal_module_ModuleBootstrap", "Target_jdk_internal_module_ModulePatcher",
                         "Target_jdk_internal_module_ModulePatcher_PatchedModuleReader",
@@ -4122,6 +4123,11 @@ suite = {
                         "UninterruptibleUtils.ReplaceDotWithSlash", "UninterruptibleUtils.String",
                         "UnsupportedFeatureError", "UserSystemProperty", "Util_java_lang_Shutdown",
                         "Util_java_lang_reflect_Array", "VMErrorSubstitutions", "ZLib",
+                    ],
+                    "core.jdk.buildtimeinit" : [
+                        "Target_java_io_FileSystem_BuildTime", "Target_java_io_UnixFileSystem_BuildTime",
+                        "Target_sun_nio_fs_UnixFileSystem_BuildTime", "Target_sun_nio_fs_UnixFileSystemProvider_BuildTime",
+                        "Target_sun_nio_fs_UnixPath_BuildTime", "UnixFileSystemAccessors", "UserDirAccessors",
                     ],
                     "core.jdk.localization" : [
                         "BundleContentSubstitutedLocalizationSupport",
