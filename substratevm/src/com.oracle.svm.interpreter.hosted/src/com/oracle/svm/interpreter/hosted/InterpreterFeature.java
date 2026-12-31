@@ -396,6 +396,9 @@ public class InterpreterFeature implements InternalFeature {
     }
 
     private static boolean verifyPreparedSignatures() {
+        if (GuestAccess.get().isFullyIsolated()) {
+            return InterpreterHostedSupportImpl.singleton().guestMetadata().verifyPreparedSignatures();
+        }
         for (InterpreterResolvedJavaMethod interpreterMethod : BuildTimeInterpreterUniverse.singleton().getMethods()) {
             assert interpreterMethod.getPreparedSignature() != null;
         }
@@ -411,12 +414,20 @@ public class InterpreterFeature implements InternalFeature {
         HostedMethod hLeaveStub = accessImpl.getUniverse().lookup(leaveStub);
         int leaveStubLength = accessImpl.getCompilations().get(hLeaveStub).result.getTargetCodeSize();
 
-        InterpreterSupport.setLeaveStubPointer(MethodRefSupport.createMethodPointer(hLeaveStub), leaveStubLength);
-
         HostedMethod hNativeDowncallStub = accessImpl.getUniverse().lookup(nativeDowncallStub);
         int nativeDowncallStubLength = accessImpl.getCompilations().get(hNativeDowncallStub).result.getTargetCodeSize();
 
-        InterpreterSupport.setNativeDowncallStubPointer(MethodRefSupport.createMethodPointer(hNativeDowncallStub), nativeDowncallStubLength);
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var support = guest.lookupType(InterpreterSupport.class);
+            guest.invokeStatic(guest.lookupMethod(support, "setLeaveStubPointer", CFunctionPointer.class, int.class),
+                            MethodRefSupport.createGuestMethodPointer(hLeaveStub), JavaConstant.forInt(leaveStubLength));
+            guest.invokeStatic(guest.lookupMethod(support, "setNativeDowncallStubPointer", CFunctionPointer.class, int.class),
+                            MethodRefSupport.createGuestMethodPointer(hNativeDowncallStub), JavaConstant.forInt(nativeDowncallStubLength));
+        } else {
+            InterpreterSupport.setLeaveStubPointer(MethodRefSupport.createMethodPointer(hLeaveStub), leaveStubLength);
+            InterpreterSupport.setNativeDowncallStubPointer(MethodRefSupport.createMethodPointer(hNativeDowncallStub), nativeDowncallStubLength);
+        }
         /*
          * This check reads infopoint DebugInfo. Run it in afterCompilation before
          * NativeImageCodeCache clears that payload after all feature callbacks have completed.
