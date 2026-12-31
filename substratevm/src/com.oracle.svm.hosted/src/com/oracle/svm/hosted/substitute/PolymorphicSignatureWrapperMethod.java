@@ -39,12 +39,12 @@ import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.invoke.MethodHandleUtils;
-import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
 import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.AnnotatedWrapper;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -175,7 +175,7 @@ public class PolymorphicSignatureWrapperMethod implements ResolvedJavaMethod, Gr
                              */
                             boolean crema = RuntimeClassLoading.isSupported();
                             methodHandleOrMemberName = receiver;
-                            unboxMethod = lookupUnboxMethod(method, returnKind + (crema ? "UnboxCrema" : "Unbox"), MethodHandle.class);
+                            unboxMethod = lookupUnboxMethod(method, returnKind + (crema ? "UnboxCrema" : "Unbox"), GuestAccess.get().lookupType(MethodHandle.class));
                             break;
                         case "linkToVirtual":
                         case "linkToStatic":
@@ -190,12 +190,15 @@ public class PolymorphicSignatureWrapperMethod implements ResolvedJavaMethod, Gr
                                 methodHandleOrMemberName = null;
                             } else {
                                 methodHandleOrMemberName = args.getLast();
-                                unboxMethod = lookupUnboxMethod(method, returnKind + "Unbox", Target_java_lang_invoke_MemberName.class);
+                                // The compiled builder has already substituted a MemberName class literal.
+                                // Resolve the original parameter from the guest bytecode instead.
+                                var memberName = GuestAccess.get().lookupType("com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName");
+                                unboxMethod = lookupUnboxMethod(method, returnKind + "Unbox", memberName);
                             }
                             break;
                         case "linkToNative": {
                             methodHandleOrMemberName = args.getLast();
-                            unboxMethod = lookupUnboxMethod(method, returnKind + "UnboxForeign", Object.class);
+                            unboxMethod = lookupUnboxMethod(method, returnKind + "UnboxForeign", GuestAccess.get().elements.java_lang_Object);
                             break;
                         }
                         default:
@@ -217,9 +220,9 @@ public class PolymorphicSignatureWrapperMethod implements ResolvedJavaMethod, Gr
         return kit.finalizeGraph();
     }
 
-    private static AnalysisMethod lookupUnboxMethod(AnalysisMethod caller, String name, Class<?> parameterType) {
+    private static AnalysisMethod lookupUnboxMethod(AnalysisMethod caller, String name, ResolvedJavaType parameterType) {
         GuestAccess guest = GuestAccess.get();
-        return caller.getUniverse().lookup(guest.lookupMethod(guest.lookupType(MethodHandleUtils.class), name, Object.class, parameterType));
+        return caller.getUniverse().lookup(JVMCIReflectionUtil.getUniqueDeclaredMethod(guest.lookupType(MethodHandleUtils.class), name, guest.elements.java_lang_Object, parameterType));
     }
 
     /**
