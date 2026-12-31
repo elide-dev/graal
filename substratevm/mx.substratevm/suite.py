@@ -3600,7 +3600,7 @@ suite = {
                 "NATIVE_IMAGE_BASE" : {
                     "util" : [
                         "GlobUtils", "GlobUtils.GlobToken", "GlobUtils.GlobToken.Kind",
-                        "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
+                        "GuestAnnotationAccess", "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
                     ],
                 },
                 "SVM" : {
@@ -3764,10 +3764,10 @@ suite = {
                         "RuntimeCPUFeatureCheck", "RuntimeCPUFeatureCheckImpl", "RuntimeCPUFeatureCheckInitializer",
                     ],
                     "core.deopt" : [
-                        "BaselineCompiledVirtualFrame", "DeoptEntryInfopoint", "DeoptReturnStack", "DeoptState",
+                        "BaselineCompiledVirtualFrame", "DeoptEntryInfopoint", "DeoptReturnStack", "DeoptState", "DeoptState.1",
                         "DeoptimizationCounters", "DeoptimizationCounters.Options", "DeoptimizationRuntime", "DeoptimizationSlotPacking",
                         "DeoptimizationSlotPacking.1", "DeoptimizationSupport", "DeoptimizedBaselineCompiledFrame",
-                        "DeoptimizedFrame", "DeoptimizedFrame.ConstantEntry", "DeoptimizedFrame.DeoptTargetTier",
+                        "DeoptimizedFrame", "DeoptimizedFrame.1", "DeoptimizedFrame.ConstantEntry", "DeoptimizedFrame.DeoptTargetTier",
                         "DeoptimizedFrame.EightByteConstantEntry", "DeoptimizedFrame.Entry", "DeoptimizedFrame.FourByteConstantEntry",
                         "DeoptimizedFrame.ObjectConstantEntry", "DeoptimizedFrame.RelockObjectData", "DeoptimizedFrame.ReturnAddress",
                         "DeoptimizedFrame.SavedBasePointer", "Deoptimizer", "Deoptimizer.1",
@@ -3929,7 +3929,7 @@ suite = {
                         "ShadowStackSwitchNode", "ShadowStackUnwindNode",
                         "SubstrateAtomicReadAndAddNode", "SubstrateAtomicReadAndWriteNode", "SubstrateCompareAndSwapNode",
                         "SubstrateUnsafeCompareAndExchangeNode", "SubstrateUnsafeCompareAndSwapNode",
-                        "SubstrateFieldLocationIdentity", "VaListInitializationNode", "VirtualPodNode", "WriteCodeBaseNode", "WriteCurrentVMThreadNode",
+                        "SubstrateFieldLocationIdentity", "VaListInitializationNode", "VaListNextArgNode", "VirtualPodNode", "WriteCodeBaseNode", "WriteCurrentVMThreadNode",
                         "WriteHeapBaseNode", "WriteStackPointerNode",
                     ],
                     "core.graal.riscv64" : ["RISCV64ReservedRegisters"],
@@ -4499,7 +4499,7 @@ suite = {
                         "ByteArrayReader", "ExitStatus", "MetricsLogUtils", "MetricsLogUtils.MemoryUnit",
                         "MetricsLogUtils.MemoryUnit.1", "MetricsLogUtils.MemoryUnit.2", "MetricsLogUtils.MemoryUnit.3",
                         "MetricsLogUtils.MemoryUnit.4", "MetricsLogUtils.TimeUnit", "MetricsLogUtils.TimeUnit.1",
-                        "MetricsLogUtils.TimeUnit.2", "MetricsLogUtils.TimeUnit.3", "NonmovableByteArrayReader", "PointerUtils", "Timer",
+                        "MetricsLogUtils.TimeUnit.2", "MetricsLogUtils.TimeUnit.3", "NonmovableByteArrayReader", "NonmovableByteArrayTypeReader", "PointerUtils", "Timer",
                         "UserError", "UserError.UserException",
                     ],
                     "core.util.coder" : ["ByteStream", "ByteStreamAccess", "NativeCoder", "Pack200Coder"],
