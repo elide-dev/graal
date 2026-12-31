@@ -112,6 +112,8 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
      */
     private long[] curMatchingAddresses;
     private final long[] laterMatchingAddresses;
+    private boolean skipCompactFrames;
+    private final boolean laterSkipCompactFrames;
     private int skip;
     private final InspectedFrameVisitor<T> visitor;
 
@@ -120,6 +122,9 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
     PhysicalStackFrameVisitor(ResolvedJavaMethod[] initialMethods, ResolvedJavaMethod[] matchingMethods, int initialSkip, InspectedFrameVisitor<T> visitor) {
         this.curMatchingAddresses = deoptAddresses(initialMethods);
         this.laterMatchingAddresses = deoptAddresses(matchingMethods);
+        // Compact frames and all their inlined callers have a null deoptimization address.
+        this.skipCompactFrames = !matchesDeoptAddress(Word.nullPointer(), curMatchingAddresses);
+        this.laterSkipCompactFrames = !matchesDeoptAddress(Word.nullPointer(), laterMatchingAddresses);
         this.skip = initialSkip;
         this.visitor = visitor;
     }
@@ -160,10 +165,10 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
         if (deoptimizedFrame != null) {
             virtualFrame = deoptimizedFrame.getTopFrame();
         } else {
-            if (curMatchingAddresses != null && NON_MATCHING_IPS[nonMatchingIndex(ip)] == ip.rawValue()) {
+            if (skipCompactFrames && NON_MATCHING_IPS[nonMatchingIndex(ip)] == ip.rawValue()) {
                 return true;
             }
-            info = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, ip);
+            info = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, ip, skipCompactFrames);
             if (info.getFrameInfo() == null) {
                 /*
                  * We do not have detailed information about this physical frame. It does not
@@ -207,6 +212,7 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
                         deoptInfo = null;
                     }
                     curMatchingAddresses = laterMatchingAddresses;
+                    skipCompactFrames = laterSkipCompactFrames;
                 }
             }
 

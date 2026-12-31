@@ -95,6 +95,8 @@ public class ImageCodeInfo {
      * {@code deopt} role (see {@link HostedImageCodeInfo#getFirstDeoptOnlyFrameInfoChunk}).
      */
     @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoDeoptStart;
+    /** Slices starting before this byte offset contain no deoptimization method addresses. */
+    @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoCompactEnd;
     @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoMaxSliceBytes;
     @UnknownObjectField(availability = AfterCompilation.class) Object[] objectConstants;
     @UnknownObjectField(availability = AfterCompilation.class) Class<?>[] classes;
@@ -500,7 +502,8 @@ public class ImageCodeInfo {
          * compression is only used when every slice fits into one chunk, because the decoder
          * inflates at most two chunks per read.
          */
-        public void compressFrameInfo(int maxSliceBytes, int deoptStart) {
+        public void compressFrameInfo(int maxSliceBytes, int compactEnd, int deoptStart) {
+            assert 0 <= compactEnd && compactEnd <= deoptStart;
             frameInfoDeoptStart = deoptStart;
             byte[] encodings = hostedFrameInfoEncodings;
             String kind = HeapBlobProfile.FRAME_INFORMATION;
@@ -512,6 +515,7 @@ public class ImageCodeInfo {
                 if (HeapBlobProfile.isSupported()) {
                     frameSamples = new int[1 + ((encodings.length - 1) >>> SAMPLE_SHIFT)];
                 }
+                frameInfoCompactEnd = compactEnd;
                 frameInfoMaxSliceBytes = maxSliceBytes;
                 frameInfoBlob = blob;
                 frameInfoEncodings = null;

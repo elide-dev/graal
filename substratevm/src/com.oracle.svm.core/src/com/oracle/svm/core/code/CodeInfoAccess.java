@@ -488,24 +488,36 @@ public final class CodeInfoAccess {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     static void ensureFrameInfoAvailable(CodeInfo info, long index, boolean sliceStart) {
+        prepareFrameInfo(info, index, sliceStart, false);
+    }
+
+    /**
+     * Returns false only if the caller can ignore this entire compact slice. Decide before
+     * touching either chunk of the read window, using the image that owns the shared encodings.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    static boolean prepareFrameInfo(CodeInfo info, long index, boolean sliceStart, boolean skipCompactFrames) {
         /*
          * A shared layer may serve an application layer with different compression settings.
          * In a standalone image the builder never creates compressed or outlined frame chunks
          * when compression is disabled. Fold this before analysis reaches the native decoder.
          */
         if (!CompressedBlobOptions.isEnabled() && !ImageLayerBuildingSupport.buildingImageLayer()) {
-            return;
+            return true;
         }
         CodeInfoImpl impl = cast(info);
         NonmovableArray<Integer> states = impl.getFrameInfoChunkStates();
         if (states.isNull()) {
-            return;
+            return true;
         }
         ImageCodeInfo image = ImageCodeInfo.forCodeInfo(info);
         CompressedBlob blob = image.frameInfoBlob;
         int length = blob.getUncompressedLength();
         if (index < 0 || index >= length) {
-            return;
+            return true;
+        }
+        if (skipCompactFrames && index < image.frameInfoCompactEnd) {
+            return false;
         }
         int first = blob.getChunkIndex((int) index);
         ensureFrameInfoChunk(impl, blob, states, first);
@@ -536,6 +548,7 @@ public final class CodeInfoAccess {
                 image.frameSamples[slot] = (int) index + 1;
             }
         }
+        return true;
     }
 
     /**

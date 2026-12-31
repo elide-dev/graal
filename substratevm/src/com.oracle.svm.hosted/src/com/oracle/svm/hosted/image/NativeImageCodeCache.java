@@ -778,7 +778,8 @@ public abstract class NativeImageCodeCache {
             codeInfoEncoder.getFrameInfoEncoder().setFrameProfile(BlobCompressor.profile());
         }
         codeInfoEncoder.encodeAllAndInstall(imageCodeInfo, new HostedInstantReferenceAdjuster(snippetReflection), watchdog::recordActivity);
-        imageCodeInfo.compressFrameInfo(codeInfoEncoder.getFrameInfoEncoder().getMaxSliceBytes(), codeInfoEncoder.getFrameInfoEncoder().getDeoptOnlyStart());
+        FrameInfoEncoder frameInfo = codeInfoEncoder.getFrameInfoEncoder();
+        imageCodeInfo.compressFrameInfo(frameInfo.getMaxSliceBytes(), frameInfo.getCompactEnd(), frameInfo.getDeoptOnlyStart());
         int firstDeoptOnlyChunk = imageCodeInfo.getFirstDeoptOnlyFrameInfoChunk();
         if (firstDeoptOnlyChunk >= 0) {
             /* Deoptimization-entry frames are read only when deoptimizing to AOT code. */

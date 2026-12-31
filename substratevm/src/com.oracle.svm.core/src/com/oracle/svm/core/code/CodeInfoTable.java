@@ -127,12 +127,20 @@ public class CodeInfoTable {
     }
 
     public static CodeInfoQueryResult lookupCodeInfoQueryResult(CodeInfo info, CodePointer absoluteIP) {
+        return lookupCodeInfoQueryResult(info, absoluteIP, false);
+    }
+
+    /**
+     * A stack visitor looking only for non-null deoptimization addresses may skip compact AOT
+     * frame slices. In that case the result can omit the frame chain even if source data exists.
+     */
+    public static CodeInfoQueryResult lookupCodeInfoQueryResult(CodeInfo info, CodePointer absoluteIP, boolean skipCompactFrames) {
         assert info.isNonNull();
 
         counters().lookupCodeInfoCount.inc();
         CodeInfoQueryResult result = new CodeInfoQueryResult();
         result.ip = absoluteIP;
-        CodeInfoAccess.lookupCodeInfo(info, absoluteIP, result);
+        CodeInfoDecoder.lookupCodeInfo(info, CodeInfoAccess.relativeIP(info, absoluteIP), result, FrameInfoDecoder.SubstrateConstantAccess, skipCompactFrames && CodeInfoAccess.isAOTImageCode(info));
         return result;
     }
 
