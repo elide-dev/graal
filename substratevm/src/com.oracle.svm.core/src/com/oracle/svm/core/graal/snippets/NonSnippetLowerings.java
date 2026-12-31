@@ -65,7 +65,6 @@ import com.oracle.svm.core.pltgot.GOTAccess;
 import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.memory.BarrierType;
@@ -381,7 +380,7 @@ public abstract class NonSnippetLowerings {
                     passingBegin.setNext(node);
 
                     String errorMessage;
-                    if (SubstrateUtil.HOSTED) {
+                    if (SubstrateBackend.isAOTCompilation()) {
                         errorMessage = "Invoke " + invokeKind + " of " + method.format("%H.%n(%p)%r");
                         errorMessage += System.lineSeparator() + "  declaringClass = " + declaringClass;
                         if (implementations.length == 0 || implementations.length > 10) {
@@ -414,7 +413,7 @@ public abstract class NonSnippetLowerings {
                     }
 
                     JavaKind wordKind = SubstrateTarget.getWordKind();
-                    if (SubstrateUtil.HOSTED && targetMethod.forceIndirectCall()) {
+                    if (SubstrateBackend.isAOTCompilation() && targetMethod.forceIndirectCall()) {
                         /*
                          * Lower cross layer boundary direct calls to indirect calls. First load the
                          * address offset of the text section start and then add in the offset for
@@ -447,7 +446,7 @@ public abstract class NonSnippetLowerings {
                              * be removed by a subsequent dead code elimination pass.
                              */
                             loweredCallTarget = createUnreachableCallTarget(tool, node, parameters, callTarget.returnStamp(), signature, method, callType, invokeKind);
-                        } else if (!SubstrateUtil.HOSTED && SubstrateOptions.useRistretto()) {
+                        } else if (!SubstrateBackend.isAOTCompilation() && SubstrateOptions.useRistretto()) {
                             /*
                              * The target method is not included in the image. However, a
                              * runtime-loaded variant of it is.
@@ -501,7 +500,7 @@ public abstract class NonSnippetLowerings {
                         }
                     } else {
                         CFunctionPointer rawAdrConstant = targetMethod.getAOTEntrypoint();
-                        assert !SubstrateUtil.HOSTED;
+                        assert !SubstrateBackend.isAOTCompilation();
                         if (rawAdrConstant == Word.nullPointer() && targetMethod.getImageGOTEntry() >= 0) {
                             /*
                              * Image code calls this method through its GOT entry, so its code is

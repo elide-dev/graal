@@ -28,8 +28,8 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackend.SubstrateMarkId;
-import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.common.cfg.BasicBlock;
@@ -149,7 +149,7 @@ public class FramePointerPhase extends PreAllocationOptimizationPhase {
          * stack pointer directly.
          */
         SubstrateAMD64Backend.SubstrateLIRGenerationResult result = (SubstrateAMD64Backend.SubstrateLIRGenerationResult) lirGenRes;
-        return SubstrateUtil.HOSTED && !result.getMethod().isDeoptTarget();
+        return SubstrateBackend.isAOTCompilation() && !result.getMethod().isDeoptTarget();
     }
 
     /** Returns true if any LIR instruction modifies the stack pointer, false otherwise. */

@@ -142,7 +142,7 @@ public abstract class SubstrateBackend extends Backend {
      * @param callState the frame state at the call
      */
     protected boolean isRuntimeToRuntimeCall(LIRFrameState callState) {
-        if (SubstrateUtil.HOSTED) {
+        if (isAOTCompilation()) {
             /*
              * Only a run-time compiled method can directly call another run-time compiled method.
              */
@@ -188,9 +188,17 @@ public abstract class SubstrateBackend extends Backend {
         return frameAnchor;
     }
 
+    /**
+     * Both generators compile an image whose final addresses are still unknown. The native
+     * generator runs inside an executable but emits the same relocations as the JVM-hosted one.
+     */
+    public static boolean isAOTCompilation() {
+        return SubstrateUtil.HOSTED || SubstrateUtil.NATIVE_BUILDER;
+    }
+
     /** For runtime compilations, emit only indirect calls to avoid additional patching. */
     public static boolean shouldEmitOnlyIndirectCalls() {
-        return !SubstrateUtil.HOSTED;
+        return !isAOTCompilation();
     }
 
     public static boolean shouldRandomizeRuntimeCodeOffset(ResolvedJavaMethod method) {
@@ -215,7 +223,7 @@ public abstract class SubstrateBackend extends Backend {
      * process where image code is located elsewhere and so the addresses in vtables are different.
      */
     public static LocationIdentity getVTableIdentity() {
-        return SubstrateUtil.HOSTED ? NamedLocationIdentity.FINAL_LOCATION : JIT_VTABLE_IDENTITY;
+        return isAOTCompilation() ? NamedLocationIdentity.FINAL_LOCATION : JIT_VTABLE_IDENTITY;
     }
 
     /** See {@link #shouldEmitOnlyIndirectCalls()}, {@link #getVTableIdentity()}. */
