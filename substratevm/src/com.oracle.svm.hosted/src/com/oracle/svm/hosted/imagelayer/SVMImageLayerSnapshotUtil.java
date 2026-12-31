@@ -183,8 +183,6 @@ public class SVMImageLayerSnapshotUtil {
      * the SVM core classes.
      */
     private void addSVMExternalValueFields() {
-        // Shared graphs refer to these slots by field, but guest staging is outside the builder scan.
-        externalValueFields.addAll(getStaticFinalObjectFields(OSThreadLocals.class));
         for (URI svmURI : getBuilderLocations()) {
             for (String className : imageClassLoader.guestTypes.getDiscoveredClassNames(svmURI)) {
                 try {
@@ -228,6 +226,8 @@ public class SVMImageLayerSnapshotUtil {
             Class<?> vmFeatureClass = ImageSingletons.lookup(VMFeature.class).getClass();
             GuestAccess access = GuestAccess.get();
             uris.add(access.getCodeSourceLocation(access.lookupType(VMFeature.class)).toURI());
+            // Shared graphs reference thread-local slots by field, including the ones in guest staging.
+            uris.add(access.getCodeSourceLocation(access.lookupType(OSThreadLocals.class)).toURI());
             if (vmFeatureClass != VMFeature.class) {
                 uris.add(access.getCodeSourceLocation(access.lookupType(vmFeatureClass)).toURI());
             }
