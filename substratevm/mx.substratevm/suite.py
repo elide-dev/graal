@@ -4041,6 +4041,11 @@ suite = {
                         "Target_java_lang_invoke_MemberName", "Target_java_lang_invoke_MemberName_Factory",
                     ],
                     "core.jdk" : [
+                        # Recompute offsets stored by updaters initialized in the guest.
+                        "AtomicFieldUpdaterAccessCheck",
+                        "Target_java_util_concurrent_atomic_AtomicIntegerFieldUpdater_AtomicIntegerFieldUpdaterImpl",
+                        "Target_java_util_concurrent_atomic_AtomicLongFieldUpdater_CASUpdater",
+                        "Target_java_util_concurrent_atomic_AtomicReferenceFieldUpdater_AtomicReferenceFieldUpdaterImpl",
                         "BootLoaderClassPathSupport", "BootLoaderClassPathSupport.ClassFileBytes", "BootLoaderPackageAccess",
                         "FileSystemProvidersInitializedAtBuildTime", "Target_java_util_Properties",
                         "ResourceBasedModuleReaderSupport", "RuntimeBootModuleLayerSupport", "RuntimeBootModuleLayerSupport.PatchedModuleClass",
