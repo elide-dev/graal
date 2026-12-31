@@ -43,7 +43,6 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -949,7 +948,7 @@ public final class InterpreterToVM {
     public static void ensureClassInitialized(Class<?> clazz) throws SemanticJavaException {
         assert clazz != null;
         try {
-            EnsureClassInitializedNode.ensureClassInitialized(clazz);
+            KnownIntrinsics.ensureClassInitialized(clazz);
         } catch (Error e) {
             // Only Error is expected here.
             throw SemanticJavaException.raise(e);

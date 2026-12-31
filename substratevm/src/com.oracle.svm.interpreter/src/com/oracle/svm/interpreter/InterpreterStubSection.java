@@ -714,7 +714,10 @@ public final class InterpreterStubSection {
     @Uninterruptible(reason = "Switch to interruptible code.", mayBeInlined = true, calleeMustBe = false)
     private static Object enterInterpreterStub0(InterpreterResolvedJavaMethod interpreterMethod, PreparedSignature compiledSignature, Pointer enterData, int handleCount, int handleFrameId,
                     DynamicHub dispatchHub, int dispatchIndex) {
-        TestingBackdoor.stressEnterStub();
+        // Keep test-only bytecodes out of the isolated runtime archive.
+        if (InterpreterOptions.InterpreterBackdoor.getValue()) {
+            TestingBackdoor.stressEnterStub();
+        }
         return enterInterpreterStubCore(interpreterMethod, compiledSignature, enterData, handleCount, handleFrameId, dispatchHub, dispatchIndex);
     }
 
@@ -1314,8 +1317,8 @@ public final class InterpreterStubSection {
             stressEnterStub = false;
         }
 
-        public static void stressEnterStub() {
-            if (InterpreterOptions.InterpreterBackdoor.getValue() && stressEnterStub) {
+        private static void stressEnterStub() {
+            if (stressEnterStub) {
                 Heap.getHeap().getGC().collect(GCCause.WhiteBoxTestFullGC);
             }
         }
@@ -1333,8 +1336,8 @@ public final class InterpreterStubSection {
         }
 
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public static void handleFastPathWasNotTaken() {
-            if (InterpreterOptions.InterpreterBackdoor.getValue() && checkFastPath) {
+        private static void handleFastPathWasNotTaken() {
+            if (checkFastPath) {
                 VMError.shouldNotReachHere("JIT method is available, but the fast path was not taken.");
             }
         }
@@ -1372,7 +1375,7 @@ public final class InterpreterStubSection {
          */
         CFunctionPointer entryPoint = getInstalledCodeEntryPoint(interpreterMethod);
         if (entryPoint.isNonNull()) {
-            if (callerIsCompiled) {
+            if (callerIsCompiled && InterpreterOptions.InterpreterBackdoor.getValue()) {
                 TestingBackdoor.handleFastPathWasNotTaken();
             }
             return entryPoint;
