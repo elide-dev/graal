@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -120,7 +120,8 @@ public class DeoptState {
             case Register:
                 return readConstant(sourceSp, Word.signed(valueInfo.getData()), valueInfo.getKind(), valueInfo.isCompressedReference(), sourceFrame);
             case ReservedRegister:
-                ReservedRegisters regs = ReservedRegisters.singleton();
+                // Read the application register set installed alongside its interpreter stubs.
+                ReservedRegisters regs = ImageSingletons.lookup(ReservedRegisters.class);
 
                 if (refersToRegister(valueInfo, regs.getThreadRegister())) {
                     return createWordConstant(targetThread);

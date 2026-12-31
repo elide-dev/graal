@@ -39,6 +39,7 @@ import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
 import com.oracle.svm.core.graal.code.PreparedSignature;
@@ -162,11 +163,11 @@ public final class RistrettoFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        RuntimeSupport.getRuntimeSupport().addStartupHook(new RistrettoOptionsStartupHook());
-        RuntimeSupport.getRuntimeSupport().addTearDownHook(RistrettoCompilationManager.getProfileSupportTearDownHook());
+        GuestRuntimeHooks.addStartupHook(RistrettoOptionsStartupHook.class);
+        GuestRuntimeHooks.addTearDownHook(RistrettoCompilationManager.ProfileSupportTearDownHook.class);
 
         if (RistrettoOptions.useDeoptimization()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new RistrettoCallSiteTargetAssumptionStartupHook());
+            GuestRuntimeHooks.addStartupHook(RistrettoCallSiteTargetAssumptionStartupHook.class);
             ImageSingletons.add(RistrettoDeoptimizationSupport.class, new RistrettoDeoptimizationSupport());
             GuestImageSingletonSupport.installRuntimeInstance(RistrettoDeoptimizationSupport.class, RistrettoDeoptimizationSupport.class);
         }
