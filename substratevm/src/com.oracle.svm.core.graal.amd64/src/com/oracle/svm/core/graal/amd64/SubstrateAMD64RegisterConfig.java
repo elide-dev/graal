@@ -121,14 +121,22 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
     private static final List<Register> MASK_REGISTERS = List.of(k1, k2, k3, k4, k5, k6, k7);
 
-    @SuppressWarnings("this-escape")
     public SubstrateAMD64RegisterConfig(ConfigKind config, MetaAccessProvider metaAccess, TargetDescription target, boolean useBasePointer) {
+        this(config, metaAccess, target, useBasePointer, !hasAVX512(target) && SubstrateUtil.HOSTED && RuntimeCompilation.isEnabled());
+    }
+
+    private static boolean hasAVX512(TargetDescription target) {
+        return ((AMD64) target.arch).getFeatures().contains(AMD64.CPUFeature.AVX512F);
+    }
+
+    @SuppressWarnings("this-escape")
+    public SubstrateAMD64RegisterConfig(ConfigKind config, MetaAccessProvider metaAccess, TargetDescription target, boolean useBasePointer, boolean runtimeCompilation) {
         this.configKind = config;
         this.target = target;
         this.metaAccess = metaAccess;
         this.useBasePointer = useBasePointer;
 
-        boolean haveAVX512 = ((AMD64) target.arch).getFeatures().contains(AMD64.CPUFeature.AVX512F);
+        boolean haveAVX512 = hasAVX512(target);
         ArrayList<Register> regs;
         if (haveAVX512) {
             regs = new ArrayList<>();
@@ -142,7 +150,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
         } else {
             regs = new ArrayList<>();
             regs.addAll(valueRegistersSSE);
-            if (SubstrateUtil.HOSTED && RuntimeCompilation.isEnabled()) {
+            if (runtimeCompilation) {
                 // The stub calling convention must be able to generate runtime checked code for
                 // saving and restoring mask registers.
                 regs.addAll(MASK_REGISTERS);
