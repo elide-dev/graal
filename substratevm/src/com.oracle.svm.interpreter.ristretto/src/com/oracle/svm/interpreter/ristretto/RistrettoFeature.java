@@ -64,6 +64,7 @@ import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.image.PreserveOptionsSupport;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.hosted.option.RuntimeOptionFeature;
 import com.oracle.svm.interpreter.InterpreterFrame;
 import com.oracle.svm.interpreter.InterpreterOptions;
 import com.oracle.svm.interpreter.MethodHandleLinkage;
@@ -189,6 +190,11 @@ public final class RistrettoFeature implements InternalFeature {
             // builder's BuildTimeInterpreterUniverse or its pools of preserved bytecode bodies.
             UserError.guarantee(!InterpreterOptions.RistrettoInlineAOTMethods.getValue() && RistrettoOptions.preservedBytecodeFilter() == null,
                             "Isolated Ristretto requires -H:-RistrettoInlineAOTMethods and does not support preserving AOT bytecodes for runtime compilation");
+            // Keep diagnostics selectable by name even if analysis prunes the successful
+            // installation path. The trace itself is emitted only after code publication.
+            RuntimeOptionFeature.registerOptionAsRead(access, RistrettoOptions.class, "JITTraceCodeInstallations");
+            RuntimeOptionFeature.registerOptionAsRead(access, RistrettoOptions.class, "JITTraceCompilation");
+            RuntimeOptionFeature.registerOptionAsRead(access, RistrettoOptions.class, "JITPrintExceptions");
         } else {
             preserveBytecodeSupport.beforeAnalysis(access);
         }
@@ -313,16 +319,19 @@ public final class RistrettoFeature implements InternalFeature {
             transferSize = Math.addExact(Math.addExact(transferSize, invokePreparedSize), Math.multiplyExact(2, transferLeafSize));
             // A reference access in the innermost frame can call a collector barrier slow path.
             transferSize = Math.addExact(transferSize, barrierSize);
-            var metaAccess = accessImpl.getMetaAccess();
-            var transfer = metaAccess.lookupJavaMethod(ReflectionUtil.lookupMethod(RistrettoOSRSupport.class, "transferOSR",
-                            InterpreterResolvedJavaMethod.class, InterpreterFrame.class, RistrettoInstalledCode.class));
-            var leaveStub = metaAccess.lookupJavaMethod(ReflectionUtil.lookupMethod(InterpreterStubSection.class, "leaveInterpreterStub",
-                            CFunctionPointer.class, Pointer.class, long.class, boolean.class));
-            OSRTransferStackVerifier.verify(transfer, leaveStub, transferSize, method -> {
+            // Verify the application's compiled methods. A native generator need not retain
+            // reflection metadata for its own OSR entry points.
+            GuestAccess guest = GuestAccess.get();
+            var hosted = accessImpl.getUniverse();
+            var analysis = hosted.getBigBang().getUniverse();
+            var transfer = guest.lookupMethod(guest.lookupType(RistrettoOSRSupport.class), "transferOSR",
+                            InterpreterResolvedJavaMethod.class, InterpreterFrame.class, RistrettoInstalledCode.class);
+            var leaveStub = guest.lookupMethod(guest.lookupType(InterpreterStubSection.class), "leaveInterpreterStub",
+                            CFunctionPointer.class, Pointer.class, long.class, boolean.class);
+            OSRTransferStackVerifier.verify(hosted.lookup(analysis.lookup(transfer)), hosted.lookup(analysis.lookup(leaveStub)), transferSize, method -> {
                 var compilation = compilations.get(method);
                 return compilation == null ? null : compilation.result;
             });
-            GuestAccess guest = GuestAccess.get();
             if (guest.isFullyIsolated()) {
                 guest.invoke(guest.lookupMethod(guest.lookupType(RistrettoDeoptimizationSupport.class), "initializeStackSizes", int.class), null, JavaConstant.forInt(transferSize));
             } else {
