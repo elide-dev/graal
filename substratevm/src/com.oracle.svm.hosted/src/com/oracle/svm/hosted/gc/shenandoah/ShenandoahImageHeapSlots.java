@@ -60,7 +60,7 @@ public final class ShenandoahImageHeapSlots {
         static HubLayout read(NativeImageHeap heap, ImageHeapLayoutInfo layout, ByteBuffer image, HostedClass clazz) {
             var hub = heap.aUniverse.getHeapScanner().getImageHeapConstant(clazz.getHubConstant());
             int position = Math.toIntExact(heap.getConstantInfo(hub).getOffset() - layout.getStartOffset());
-            DynamicHubOffsets offsets = DynamicHubOffsets.singleton();
+            DynamicHubOffsets offsets = DynamicHubOffsets.forHostedCompilation();
             return new HubLayout(image.get(position + offsets.getHubTypeOffset()), image.getInt(position + offsets.getReferenceMapCompressedOffsetOffset()));
         }
     }

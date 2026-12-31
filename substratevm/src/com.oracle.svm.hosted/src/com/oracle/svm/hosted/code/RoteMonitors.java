@@ -102,7 +102,7 @@ final class RoteMonitors {
         if (!(metaAccess instanceof HostedMetaAccess hosted) || ReplacementsUtil.REPLACEMENTS_ASSERTIONS_ENABLED) {
             return false;
         }
-        int offset = DynamicHubOffsets.singleton().getMonitorOffsetOffset();
+        int offset = DynamicHubOffsets.forHostedCompilation().getMonitorOffsetOffset();
         if (offset < 0) {
             return false;
         }
