@@ -539,7 +539,7 @@ final class CompilationGraphFingerprint {
                     return reject("identity-layout", null);
                 }
                 if (bindings.arrayHubAccess) {
-                    var offsets = DynamicHubOffsets.singleton();
+                    var offsets = DynamicHubOffsets.forHostedCompilation();
                     if (!RoteDynamicTypeChecks.writeOffsets(out, offsets.getHubTypeOffset(), offsets.getComponentTypeOffset())) {
                         return reject("array-hub", null);
                     }
@@ -606,7 +606,7 @@ final class CompilationGraphFingerprint {
                 int depth = type.getTypeIDDepth();
                 out.writeInt(depth);
                 if (depth >= 0) {
-                    var offsets = DynamicHubOffsets.singleton();
+                    var offsets = DynamicHubOffsets.forHostedCompilation();
                     out.writeInt(offsets.getNumClassTypesOffset());
                     out.writeInt(offsets.getOpenTypeWorldTypeCheckSlotsOffset());
                     out.writeInt(type.getTypeID());

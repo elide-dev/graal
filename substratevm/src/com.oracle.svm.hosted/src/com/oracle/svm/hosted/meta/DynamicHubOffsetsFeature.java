@@ -35,7 +35,6 @@ import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -83,7 +82,7 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
 
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
-        initializeOffsets(DynamicHubOffsets.singleton(), ((FeatureImpl.BeforeCompilationAccessImpl) a).getMetaAccess());
+        initializeOffsets(DynamicHubOffsets.forHostedCompilation(), ((FeatureImpl.BeforeCompilationAccessImpl) a).getMetaAccess());
     }
 
     private static void initializeOffsets(DynamicHubOffsets dynamicHubOffsets, MetaAccessProvider metaAccess) {
@@ -104,7 +103,7 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
             int offset = field.getOffset();
             JVMCIReflectionUtil.writeField(offsetsType, offsetField, offsets, JavaConstant.forInt(offset));
             if (guest.isFullyIsolated()) {
-                ReflectionUtil.writeField(DynamicHubOffsets.class, offsetField, dynamicHubOffsets, offset);
+                dynamicHubOffsets.setHubOffset(field.getName(), offset);
             }
         }
 
@@ -132,9 +131,7 @@ public final class DynamicHubOffsetsFeature implements InternalFeature {
         JVMCIReflectionUtil.writeField(companionOffsetsType, "additionalFlagsOffset", companionOffsets, JavaConstant.forInt(offset));
         JVMCIReflectionUtil.writeField(companionOffsetsType, "extensionOffset", companionOffsets, JavaConstant.forInt(extensionField.getOffset()));
         if (GuestAccess.get().isFullyIsolated()) {
-            Object hostedCompanion = ReflectionUtil.readField(DynamicHubOffsets.class, "companionOffsets", dynamicHubOffsets);
-            ReflectionUtil.writeField(hostedCompanion.getClass(), "additionalFlagsOffset", hostedCompanion, offset);
-            ReflectionUtil.writeField(hostedCompanion.getClass(), "extensionOffset", hostedCompanion, extensionField.getOffset());
+            dynamicHubOffsets.setCompanionOffsets(offset, extensionField.getOffset());
         }
     }
 }

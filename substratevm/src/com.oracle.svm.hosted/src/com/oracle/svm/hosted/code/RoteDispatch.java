@@ -106,7 +106,7 @@ final class RoteDispatch {
         out.writeInt(id);
         boolean hashed = SubstrateOptions.useInterfaceHashing() && id <= SubstrateOptions.interfaceHashingMaxId();
         out.writeBoolean(hashed);
-        var offsets = DynamicHubOffsets.singleton();
+        var offsets = DynamicHubOffsets.forHostedCompilation();
         if (hashed) {
             out.writeBoolean(SubstrateOptions.usePextInterfaceHashing());
             out.writeInt(offsets.getOpenTypeWorldInterfaceHashParamOffset());
