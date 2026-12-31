@@ -150,8 +150,13 @@ public final class InterpreterStubSection {
     final int vtableStubSize;
 
     public InterpreterStubSection(int vtableStubSize) {
-        this.target = SubstrateTarget.singleton();
-        this.registerConfig = SubstrateRegisterConfigFactory.singleton().newRegisterFactory(SubstrateRegisterConfig.ConfigKind.NATIVE_TO_JAVA, null, this.target, true);
+        this(vtableStubSize, SubstrateTarget.singleton(),
+                        SubstrateRegisterConfigFactory.singleton().newRegisterFactory(SubstrateRegisterConfig.ConfigKind.NATIVE_TO_JAVA, null, SubstrateTarget.singleton(), true));
+    }
+
+    public InterpreterStubSection(int vtableStubSize, SubstrateTarget target, RegisterConfig registerConfig) {
+        this.target = target;
+        this.registerConfig = registerConfig;
         this.valueKindFactory = javaKind -> LIRKind.fromJavaKind(this.target.arch, javaKind);
         this.vtableStubSize = vtableStubSize;
     }

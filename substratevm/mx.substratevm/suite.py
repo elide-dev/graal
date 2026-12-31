@@ -2338,6 +2338,7 @@ suite = {
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.aarch64",
                     "jdk.vm.ci.amd64",
                     "jdk.vm.ci.meta",
                     "jdk.vm.ci.meta.annotation",
@@ -3893,20 +3894,23 @@ suite = {
                     "core.graal.aarch64" : [
                         "AArch64InterpreterStubs", "AArch64InterpreterStubs.AArch64InterpreterAccessStubData",
                         "AArch64InterpreterStubs.InterpreterDataAArch64", "AArch64ReservedRegisters",
+                        "SubstrateAArch64RegisterConfig", "SubstrateAArch64RegisterConfig.1",
                     ],
                     "core.graal.amd64" : [
                         "AMD64InterpreterStubs", "AMD64InterpreterStubs.AMD64InterpreterAccessStubData",
                         "AMD64InterpreterStubs.InterpreterDataAMD64", "AMD64ReservedRegisters",
+                        "SubstrateAMD64RegisterConfig", "SubstrateAMD64RegisterConfig.1",
                         "SubstrateAMD64ArrayCopySnippets",
                     ],
                     "core.graal.code" : [
                         "ExplicitCallingConvention", "InterpreterAccessStubData", "PreparedSignature", "PreparedSignature.ArgumentAdaptation",
+                        "SubstrateCallingConvention",
                     ],
                     "core.graal.jdk" : [
                         "SubstrateArraycopySnippets", "SubstrateArraycopySnippets.SubstrateGenericArrayCopyCallNode",
                         "SubstrateObjectCloneSnippets",
                     ],
-                    "core.graal.meta" : ["SharedRuntimeMethod"],
+                    "core.graal.meta" : ["SharedRuntimeMethod", "SubstrateRegisterConfig", "SubstrateRegisterConfig.ConfigKind"],
                     "core.graal.nodes" : [
                         "ReadShadowStackPointerNode", "ShadowStackOffSlotNode", "ShadowStackPushBarrierNode",
                         "ShadowStackSwitchNode", "ShadowStackUnwindNode",

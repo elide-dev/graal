@@ -98,6 +98,12 @@ public final class InterpreterUnresolvedSignature implements jdk.vm.ci.meta.Sign
         }
     }
 
+    /** Resolve symbols locally from the descriptor without consulting builder-side JVMCI utilities. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static InterpreterUnresolvedSignature fromDescriptor(String descriptor) {
+        return CremaMethodAccess.toJVMCI(SymbolsSupport.getSignatures().getOrCreateValidSignature(descriptor), SymbolsSupport.getTypes());
+    }
+
     @VisibleForSerialization
     public static InterpreterUnresolvedSignature create(JavaType returnType, JavaType[] parameterTypes) {
         return create(toSymbol(returnType, parameterTypes), returnType, parameterTypes);
