@@ -381,7 +381,7 @@ public class InterpreterFeature implements InternalFeature {
     @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
         FeatureImpl.BeforeCompilationAccessImpl accessImpl = (FeatureImpl.BeforeCompilationAccessImpl) access;
-        accessImpl.registerAsImmutable(InterpreterSupport.singleton());
+        accessImpl.registerAsImmutable(GuestImageSingletonSupport.lookup(InterpreterSupport.class));
     }
 
     /**

@@ -316,6 +316,8 @@ The guest creates the interpreter metadata using its own class mirrors and symbo
 The builder maps analysis types, methods, and fields to guest objects through `JavaConstant` handles.
 `DynamicHubInitializer` publishes the guest type on the hub companion and asks the image heap scanner to revisit the companion field and declared methods.
 The builder tracks each compiled entry point separately so that the image writer can resolve its address or code offset.
+Before compilation, the builder supplies the dispatch table layout and the guest prepares calling conventions for its interpreter methods.
+The guest shares unresolved types and method signatures within a single image build.
 
 ```shell
 python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"
@@ -325,6 +327,7 @@ python3 ci/elide/terminus_javac.py --hosted "$JAVA_HOME"
 After image generation, the check compiles an annotation processor and packages its service descriptor in a new JAR.
 It runs the native compiler with a JDK copy that omits _bin/java_, _bin/javac_, and _lib/server_.
 The processor must be discovered on the processor path and generate a source file required by the client.
+The processor checks that its `java.compiler` module is the one in the runtime boot layer and that the layer excludes Espresso's build-time VM access module.
 The full JDK runs the compiled client without the processor JAR.
 
 ### Record a Heap-Blob Profile on Elide
