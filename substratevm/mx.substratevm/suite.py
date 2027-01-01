@@ -3623,7 +3623,7 @@ suite = {
                 "NATIVE_IMAGE_BASE" : {
                     "util" : [
                         "GlobUtils", "GlobUtils.GlobToken", "GlobUtils.GlobToken.Kind",
-                        "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
+                        "GuestAnnotationAccess", "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
                     ],
                 },
                 "SVM" : {
@@ -4043,6 +4043,10 @@ suite = {
                         "SafeUnsignedDivNode", "SafeUnsignedRemNode", "SafepointSnippets", "SafepointSnippets.SafepointLowering", "StackOverflowCheckImpl", "StackOverflowCheckNode",
                         "StackOverflowCheckSnippets", "StackOverflowCheckSnippets.StackOverflowCheckLowering", "SubstrateAllocationSnippets",
                         "SubstrateIntrinsics", "SubstrateIntrinsics.Any", "SubstrateTemplates", "TypeSnippets",
+                        "SubstrateSharedGraphBuilderPlugins", "SubstrateSharedGraphBuilderPlugins.IntrinsicOnlyInvocationPlugin",
+                        "SubstrateSharedGraphBuilderPlugins.1", "SubstrateSharedGraphBuilderPlugins.2", "SubstrateSharedGraphBuilderPlugins.3",
+                        "SubstrateSharedGraphBuilderPlugins.4", "SubstrateSharedGraphBuilderPlugins.5", "SubstrateSharedGraphBuilderPlugins.6",
+                        "SubstrateSharedGraphBuilderPlugins.7", "SubstrateSharedGraphBuilderPlugins.8",
                     ],
                     "core.graal.snippets.aarch64" : ["AArch64ArithmeticSnippets", "PosixAArch64VaListSnippets"],
                     "core.graal.snippets.amd64" : ["AMD64ArithmeticSnippets", "PosixAMD64VaListSnippets"],
@@ -4241,7 +4245,7 @@ suite = {
                         "Target_jdk_internal_loader_NativeLibrary",
                         "Target_jdk_internal_loader_RawNativeLibraries_RawNativeLibraryImpl",
                         "Target_jdk_internal_loader_Resource", "Target_jdk_internal_loader_URLClassPath",
-                        "Target_jdk_internal_misc_Signal", "Target_jdk_internal_misc_Signal.Constants",
+                        "Target_jdk_internal_misc_PreviewFeatures", "Target_jdk_internal_misc_Signal", "Target_jdk_internal_misc_Signal.Constants",
                         "Target_jdk_internal_misc_Unsafe_Core", "Target_jdk_internal_misc_VM",
                         "Target_jdk_internal_module_SystemModuleFinders_SystemImage_JRTDisabled",
                         "Target_jdk_internal_module_SystemModuleFinders_SystemImage_JRTEnabled",
