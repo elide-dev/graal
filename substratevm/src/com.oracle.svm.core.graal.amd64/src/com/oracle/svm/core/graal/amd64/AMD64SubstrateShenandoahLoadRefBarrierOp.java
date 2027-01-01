@@ -37,6 +37,7 @@ import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahConstants;
 import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBarrierSupport;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
+import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 
 import jdk.graal.compiler.asm.Label;
@@ -142,6 +143,11 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
      */
     static void emitStrongFilter(CompilationResultBuilder crb, AMD64MacroAssembler masm, SharedMethod method, CallingConvention convention) {
         if (!useSharedFilter()) {
+            return;
+        }
+        // A native generator running Shenandoah can emit code for a different collector.
+        var calls = (SubstrateForeignCallsProvider) crb.getForeignCalls();
+        if (!calls.hasForeignCall(ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER)) {
             return;
         }
         boolean compressed = method.equals(((SubstrateForeignCallLinkage) crb.getForeignCalls().lookupForeignCall(ShenandoahBarrierSupport.ForeignCalls.LOAD_REFERENCE_BARRIER_NARROW)).getMethod());

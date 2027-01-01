@@ -173,7 +173,7 @@ public final class HeapParameters {
 
     @Fold
     public static UnsignedWord getMinUnalignedChunkSize() {
-        return UnalignedHeapChunk.getChunkSizeForObject(HeapParameters.getLargeArrayThreshold());
+        return UnalignedHeapChunk.getChunkSizeForObject(HeapParameters.getLargeArrayThreshold(), ImageSingletons.lookup(RememberedSet.class));
     }
 
     @Fold

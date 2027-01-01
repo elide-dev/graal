@@ -1315,7 +1315,7 @@ public class SVMHost extends HostVM {
         // A Shenandoah runner has no Serial heap configuration. Serial-only code in that
         // runner belongs to the image build, so resolve its folds against the active image.
         if (NativeImageGenerator.BuilderFeature.isApplicationCollectorMethod(target) && NativeImageGenerator.BuilderFeature.isFoldImplementation(target) &&
-                        !target.getSignature().getReturnType(null).getName().equals("Lorg/graalvm/word/LocationIdentity;")) {
+                        !target.getSignature().getReturnType(null).getName().equals("Lorg/graalvm/word/LocationIdentity;") && !UninterruptibleAnnotationUtils.isUninterruptible(caller)) {
             return true;
         }
         if ((target.getName().equals("useSerialGC") || target.getName().equals("useEpsilonGC") || target.getName().equals("useShenandoahGC")) &&

@@ -73,8 +73,10 @@ public final class CollectionPolicyOptions {
     public static final RuntimeOptionKey<String> InitialCollectionPolicy = new RuntimeOptionKey<>(null,
                     CollectionPolicyOptions::validatePolicyName, CollectionPolicyOptions::validateInitialCollectionPolicy, RegisterForIsolateArgumentParser) {
         @Override
+        @Platforms(Platform.HOSTED_ONLY.class)
         public boolean shouldRegisterForIsolateArgumentParser() {
-            return useSerialGC() && super.shouldRegisterForIsolateArgumentParser();
+            // Query the active image even when the generator runs a different collector.
+            return ImageSingletons.contains(SerialGCConfiguration.class) && super.shouldRegisterForIsolateArgumentParser();
         }
     };
 

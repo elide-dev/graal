@@ -47,6 +47,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.UnsignedUtils;
+import com.oracle.svm.shared.util.VMError;
 
 /**
  * Allocates and frees the memory for aligned and unaligned heap chunks. The methods are
@@ -78,6 +79,9 @@ final class HeapChunkProvider {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public UnsignedWord getBytesInUnusedChunks() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         return numUnusedAlignedChunks.get().multiply(HeapParameters.getAlignedHeapChunkSize());
     }
 

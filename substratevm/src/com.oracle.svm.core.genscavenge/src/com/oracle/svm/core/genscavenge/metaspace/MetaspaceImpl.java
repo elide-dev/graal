@@ -67,7 +67,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public class MetaspaceImpl extends AbstractMetaspace {
-    private final Space space = new Space("Metaspace", "M", true, getAge());
+    private final Space space = new Space("Metaspace", "M", true, OldGeneration.imageHeapAge() + 1);
     private final ChunkedMetaspaceMemory memory = new ChunkedMetaspaceMemory(space);
     private final MetaspaceObjectAllocator allocator = new MetaspaceObjectAllocator(memory);
 

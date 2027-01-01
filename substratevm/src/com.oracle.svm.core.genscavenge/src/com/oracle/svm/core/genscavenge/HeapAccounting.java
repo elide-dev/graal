@@ -31,6 +31,7 @@ import org.graalvm.word.UnsignedWord;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.VMError;
 
 /**
  * Provides data for the heap monitoring. The sizes generally consider the full size of chunks (not
@@ -100,6 +101,9 @@ public final class HeapAccounting {
     @Uninterruptible(reason = "Necessary to return a reasonably consistent value (a GC can change the queried values).")
     @SuppressWarnings("static-method")
     public UnsignedWord getSurvivorUsedBytes() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         return HeapImpl.getHeapImpl().getYoungGeneration().getSurvivorChunkBytes();
     }
 
@@ -118,6 +122,9 @@ public final class HeapAccounting {
     @Uninterruptible(reason = "Necessary to return a reasonably consistent value (a GC can change the queried values).")
     @SuppressWarnings("static-method")
     public UnsignedWord getOldUsedBytes() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         return HeapImpl.getHeapImpl().getOldGeneration().getChunkBytes();
     }
 
@@ -130,6 +137,9 @@ public final class HeapAccounting {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     @SuppressWarnings("static-method")
     public UnsignedWord getBytesInUnusedChunks() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         return HeapImpl.getChunkProvider().getBytesInUnusedChunks();
     }
 

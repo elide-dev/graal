@@ -46,6 +46,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
@@ -81,6 +82,9 @@ public class TlabOptionCache {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static long getMinTlabSize() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         if (SubstrateUtil.HOSTED) {
             return Math.max(getAbsoluteMinTlabSize(), MinTLABSize.getHostedValue());
         }

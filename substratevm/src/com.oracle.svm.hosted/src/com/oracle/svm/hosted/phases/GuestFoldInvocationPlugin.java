@@ -26,6 +26,7 @@ package com.oracle.svm.hosted.phases;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.util.VMError;
@@ -49,6 +50,7 @@ public final class GuestFoldInvocationPlugin implements NodePlugin {
     public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode[] args) {
         if (!GuestAnnotationAccess.isAnnotationPresent(targetMethod, GuestFold.class) ||
                         (NativeImageGenerator.BuilderFeature.enabled() && (NativeImageGenerator.BuilderFeature.isFoldImplementation(b.getMethod()) ||
+                                        (targetMethod.hasReceiver() && !args[0].isJavaConstant() && targetMethod.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(Heap.class))) ||
                                         NativeImageGenerator.BuilderFeature.isApplicationCollectorMethod(targetMethod)))) {
             return false;
         }

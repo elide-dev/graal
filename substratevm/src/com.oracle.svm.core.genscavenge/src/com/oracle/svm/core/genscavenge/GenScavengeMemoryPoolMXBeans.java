@@ -139,6 +139,9 @@ public class GenScavengeMemoryPoolMXBeans {
         @Override
         @Uninterruptible(reason = "Prevent a GC from changing the queried heap accounting data.")
         UnsignedWord getCurrentUsage() {
+            if (!HeapImpl.isActive()) {
+                throw VMError.shouldNotReachHere("Serial heap is not active");
+            }
             return HeapImpl.getAccounting().getEdenUsedBytes();
         }
     }
@@ -183,6 +186,9 @@ public class GenScavengeMemoryPoolMXBeans {
         @Override
         @Uninterruptible(reason = "Prevent a GC from changing the queried heap accounting data.")
         UnsignedWord getCurrentUsage() {
+            if (!HeapImpl.isActive()) {
+                throw VMError.shouldNotReachHere("Serial heap is not active");
+            }
             return HeapImpl.getAccounting().getSurvivorUsedBytes();
         }
     }
@@ -227,6 +233,9 @@ public class GenScavengeMemoryPoolMXBeans {
         @Override
         @Uninterruptible(reason = "Prevent a GC from changing the queried heap accounting data.")
         UnsignedWord getCurrentUsage() {
+            if (!HeapImpl.isActive()) {
+                throw VMError.shouldNotReachHere("Serial heap is not active");
+            }
             return HeapImpl.getAccounting().getOldUsedBytes();
         }
     }
@@ -272,6 +281,9 @@ public class GenScavengeMemoryPoolMXBeans {
         @Override
         @Uninterruptible(reason = "Prevent a GC from changing the queried heap accounting data.")
         UnsignedWord getCurrentUsage() {
+            if (!HeapImpl.isActive()) {
+                throw VMError.shouldNotReachHere("Serial heap is not active");
+            }
             return HeapImpl.getAccounting().getUsedBytes();
         }
     }

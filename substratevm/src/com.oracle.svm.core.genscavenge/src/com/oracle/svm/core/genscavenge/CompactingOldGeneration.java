@@ -111,7 +111,7 @@ import com.oracle.svm.shared.util.VMError;
  */
 final class CompactingOldGeneration extends OldGeneration {
 
-    private final Space space = new Space("Old", "O", false, getAge());
+    private final Space space = new Space("Old", "O", false, imageHeapAge());
 
     private final GreyObjectsWalker toGreyObjectsWalker = new GreyObjectsWalker();
     private final PlanningVisitor planningVisitor = new PlanningVisitor(space);

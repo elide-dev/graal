@@ -162,6 +162,7 @@ import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -2461,6 +2462,13 @@ public class NativeImageGenerator {
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod target, ValueNode[] args) {
                 String name = target.getName();
+                // Hosted layout and code emission must use the target heap even when the
+                // generator itself runs a different collector. Keep runtime heap folds intact.
+                if (args.length == 0 && name.equals("getHeap") && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(Heap.class)) && isHostedCaller(b)) {
+                    var wrapper = b.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(BuilderCalls.class, "applicationHeap"));
+                    b.handleReplacedInvoke(InvokeKind.Static, wrapper, args, false);
+                    return true;
+                }
                 // Generated fold plugins pass their result to forObject. Word results in a
                 // compiled builder are already raw machine values, so materialize the constant
                 // directly, as the heap scanner would for a boxed hosted word.
@@ -2532,6 +2540,10 @@ public class NativeImageGenerator {
 
             static JavaConstant forWord(WordBase word) {
                 return JavaConstant.forIntegerKind(SubstrateTarget.getWordKind(), word.rawValue());
+            }
+
+            static Heap applicationHeap() {
+                return ImageSingletonsSupport.get().lookup(Heap.class);
             }
 
             static Object lookup(Class<?> key) {

@@ -27,6 +27,8 @@ package com.oracle.svm.core.genscavenge;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
@@ -36,6 +38,7 @@ import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.AlignedHea
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.VMError;
 
 public abstract class OldGeneration extends Generation {
     OldGeneration(String name) {
@@ -84,8 +87,16 @@ public abstract class OldGeneration extends Generation {
         return chunk;
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static int imageHeapAge() {
+        return HeapParameters.getMaxSurvivorSpaces() + 1;
+    }
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static int getAge() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         return HeapParameters.getMaxSurvivorSpaces() + 1;
     }
 }

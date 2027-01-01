@@ -62,8 +62,8 @@ final class CopyingOldGeneration extends OldGeneration {
     @Platforms(Platform.HOSTED_ONLY.class)
     CopyingOldGeneration(String name) {
         super(name);
-        this.fromSpace = new Space("Old", "O", false, getAge());
-        this.toSpace = new Space("Old To", "O", true, getAge());
+        this.fromSpace = new Space("Old", "O", false, imageHeapAge());
+        this.toSpace = new Space("Old To", "O", true, imageHeapAge());
     }
 
     @Override

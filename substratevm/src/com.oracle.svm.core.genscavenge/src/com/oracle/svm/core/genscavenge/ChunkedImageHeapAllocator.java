@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.shared.util.VMError;
@@ -157,10 +158,11 @@ class ChunkedImageHeapAllocator {
     public long allocateUnalignedChunkForObject(ImageHeapObject obj, boolean writable) {
         assert currentAlignedChunk == null;
         long objSize = obj.getSize();
-        long chunkSize = UnalignedHeapChunk.getChunkSizeForObject(Word.unsigned(objSize)).rawValue();
+        RememberedSet rememberedSet = RememberedSet.get();
+        long chunkSize = UnalignedHeapChunk.getChunkSizeForObject(Word.unsigned(objSize), rememberedSet).rawValue();
         long chunkBegin = allocateRaw(chunkSize);
         unalignedChunks.add(new UnalignedChunk(chunkBegin, chunkSize, writable, objSize));
-        return chunkBegin + UnsignedUtils.safeToInt(UnalignedHeapChunk.calculateObjectStartOffset(Word.unsigned(objSize)));
+        return chunkBegin + UnsignedUtils.safeToInt(rememberedSet.getHeaderSizeOfUnalignedChunk(Word.unsigned(objSize)));
     }
 
     public AlignedChunk maybeStartAlignedChunk() {

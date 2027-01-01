@@ -1249,6 +1249,9 @@ public final class GCImpl implements GC {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static CollectionPolicy getPolicy() {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         SubstrateUtil.guaranteeRuntimeOnly();
         return GCImpl.getGCImpl().policy;
     }

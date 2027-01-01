@@ -37,6 +37,7 @@ public class UseShenandoahGC implements BooleanSupplier {
     }
 
     @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
     public boolean getAsBoolean() {
         return SubstrateOptions.useShenandoahGC();
     }

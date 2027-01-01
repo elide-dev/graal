@@ -26,6 +26,7 @@ package com.oracle.svm.core.genscavenge;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
@@ -41,6 +42,7 @@ import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.UnsignedUtils;
+import com.oracle.svm.shared.util.VMError;
 
 /**
  * An UnalignedHeapChunk holds exactly one Object.
@@ -87,8 +89,9 @@ public final class UnalignedHeapChunk {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void initialize(Pointer chunk, UnsignedWord objectSize) {
-        UnsignedWord objectStartOffset = calculateObjectStartOffset(objectSize);
-        RememberedSet.get().setObjectStartOffsetOfUnalignedChunk(chunk, objectStartOffset);
+        RememberedSet rememberedSet = ImageSingletons.lookup(RememberedSet.class);
+        UnsignedWord objectStartOffset = rememberedSet.getHeaderSizeOfUnalignedChunk(objectSize);
+        rememberedSet.setObjectStartOffsetOfUnalignedChunk(chunk, objectStartOffset);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -113,7 +116,15 @@ public final class UnalignedHeapChunk {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static UnsignedWord getChunkSizeForObject(UnsignedWord objectSize) {
-        UnsignedWord objectStart = RememberedSet.get().getHeaderSizeOfUnalignedChunk(objectSize);
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
+        return getChunkSizeForObject(objectSize, RememberedSet.get());
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static UnsignedWord getChunkSizeForObject(UnsignedWord objectSize, RememberedSet rememberedSet) {
+        UnsignedWord objectStart = rememberedSet.getHeaderSizeOfUnalignedChunk(objectSize);
         UnsignedWord alignment = Word.unsigned(ObjectLayout.singleton().getAlignment());
         return UnsignedUtils.roundUp(objectStart.add(objectSize), alignment);
     }
@@ -137,6 +148,9 @@ public final class UnalignedHeapChunk {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static UnsignedWord calculateObjectStartOffset(UnsignedWord objectSize) {
+        if (!HeapImpl.isActive()) {
+            throw VMError.shouldNotReachHere("Serial heap is not active");
+        }
         return RememberedSet.get().getHeaderSizeOfUnalignedChunk(objectSize);
     }
 
