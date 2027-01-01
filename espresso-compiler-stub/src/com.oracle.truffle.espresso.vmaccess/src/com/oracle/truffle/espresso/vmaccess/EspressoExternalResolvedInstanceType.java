@@ -24,6 +24,7 @@ package com.oracle.truffle.espresso.vmaccess;
 
 import static com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccess.throwHostException;
 
+import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -79,7 +80,18 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     protected boolean isAssignableFrom(AbstractEspressoResolvedInstanceType other) {
-        return access.invokeJVMCIHelper("isAssignableFrom", this.getMetaObject(), ((EspressoExternalResolvedInstanceType) other).getMetaObject()).asBoolean();
+        EspressoExternalResolvedInstanceType source = (EspressoExternalResolvedInstanceType) other;
+        if (source.access == access) {
+            // The declaring class of a field is often the exact receiver type. Compare
+            // guest identities so equally named classes in distinct loaders stay distinct.
+            if (this == source || metaObject.equals(source.metaObject) || this == getJavaLangObject()) {
+                return true;
+            }
+            if (Modifier.isFinal(flags)) {
+                return false;
+            }
+        }
+        return access.invokeJVMCIHelper("isAssignableFrom", metaObject, source.metaObject).asBoolean();
     }
 
     @Override

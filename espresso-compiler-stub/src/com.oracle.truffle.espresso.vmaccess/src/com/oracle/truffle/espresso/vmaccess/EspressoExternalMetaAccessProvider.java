@@ -30,6 +30,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.polyglot.Value;
 
@@ -49,6 +50,9 @@ import jdk.vm.ci.meta.SpeculationLog;
 
 final class EspressoExternalMetaAccessProvider implements MetaAccessProvider {
     private final EspressoExternalVMAccess access;
+    // Reflection keys belong to this VMAccess only. Resolving a miss enumerates guest
+    // methods and may re-enter the provider, so keep guest calls outside map operations.
+    private final ConcurrentHashMap<Executable, ResolvedJavaMethod> resolvedMethods = new ConcurrentHashMap<>();
 
     EspressoExternalMetaAccessProvider(EspressoExternalVMAccess access) {
         this.access = access;
@@ -82,6 +86,10 @@ final class EspressoExternalMetaAccessProvider implements MetaAccessProvider {
 
     @Override
     public ResolvedJavaMethod lookupJavaMethod(Executable reflectionMethod) {
+        ResolvedJavaMethod cached = resolvedMethods.get(reflectionMethod);
+        if (cached != null) {
+            return cached;
+        }
         EspressoResolvedJavaType declaringType = lookupJavaType(reflectionMethod.getDeclaringClass());
         ResolvedJavaMethod[] methods;
         String name;
@@ -98,7 +106,8 @@ final class EspressoExternalMetaAccessProvider implements MetaAccessProvider {
         if (result == null) {
             throw new NoSuchMethodError(reflectionMethod.toString());
         }
-        return result;
+        ResolvedJavaMethod previous = resolvedMethods.putIfAbsent(reflectionMethod, result);
+        return previous == null ? result : previous;
     }
 
     private EspressoExternalSignature lookupSignature(Executable reflectionExecutable) {
