@@ -30,12 +30,10 @@ import static com.oracle.svm.shared.util.VMError.shouldNotReachHereAtRuntime;
 import java.lang.reflect.Type;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
-import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
@@ -154,17 +152,32 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
     private final MethodVariantKey methodVariantKey;
 
     /**
-     * Map from a method variant key to the corresponding method variant implementation. All method
-     * variants for a given Java method share the same map. This allows one to easily switch between
-     * different implementations when needed. When {@code methodVariantsMap} is {@code null}, then
-     * {@link #methodVariantKey} points to {@link #ORIGINAL_METHOD} and no other implementations
-     * exist for the method. This is done to reduce the memory overhead in the common case when only
-     * this one implementation is present.
+     * All variants of one Java method share this table. Keep a direct reference to the deopt
+     * target so uninterruptible frame metadata queries in a native builder never enter the map.
+     * Code layout assigns the target's offset after the variants are created.
      */
-    private volatile Map<MethodVariantKey, MethodVariant> methodVariantsMap;
+    static final class MethodVariants {
+        private final ConcurrentHashMap<MethodVariantKey, MethodVariant> methods = new ConcurrentHashMap<>();
+        private volatile HostedMethod deoptTarget;
 
-    @SuppressWarnings("rawtypes") //
-    private static final AtomicReferenceFieldUpdater<HostedMethod, Map> METHOD_VARIANTS_UPDATER = AtomicReferenceFieldUpdater.newUpdater(HostedMethod.class, Map.class, "methodVariantsMap");
+        private HostedMethod recordTarget(HostedMethod variant) {
+            if (variant.methodVariantKey == SubstrateCompilationDirectives.DEOPT_TARGET_METHOD) {
+                deoptTarget = variant;
+            }
+            return variant;
+        }
+
+        private void add(HostedMethod variant) {
+            MethodVariant previous = methods.put(variant.methodVariantKey, recordTarget(variant));
+            assert previous == null : "Overwriting method variant key";
+        }
+    }
+
+    /** The common case of a method with just its original implementation needs no table. */
+    private volatile MethodVariants methodVariants;
+
+    private static final AtomicReferenceFieldUpdater<HostedMethod, MethodVariants> METHOD_VARIANTS_UPDATER =
+                    AtomicReferenceFieldUpdater.newUpdater(HostedMethod.class, MethodVariants.class, "methodVariants");
 
     public static final HostedMethod[] EMPTY_ARRAY = new HostedMethod[0];
 
@@ -176,7 +189,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
     }
 
     private static HostedMethod create0(AnalysisMethod wrapped, HostedType holder, ResolvedSignature<HostedType> signature,
-                    ConstantPool constantPool, ExceptionHandler[] handlers, MethodVariantKey key, Map<MethodVariantKey, MethodVariant> methodVariantMap, LocalVariableTable localVariableTable) {
+                    ConstantPool constantPool, ExceptionHandler[] handlers, MethodVariantKey key, MethodVariants methodVariants, LocalVariableTable localVariableTable) {
         var generator = new HostedMethodNameFactory.NameGenerator() {
 
             @Override
@@ -204,7 +217,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
 
         HostedMethodNameFactory.MethodNameInfo names = HostedMethodNameFactory.singleton().createNames(generator, wrapped);
 
-        return new HostedMethod(wrapped, holder, signature, constantPool, handlers, names.name(), names.uniqueShortName(), localVariableTable, key, methodVariantMap);
+        return new HostedMethod(wrapped, holder, signature, constantPool, handlers, names.name(), names.uniqueShortName(), localVariableTable, key, methodVariants);
     }
 
     private static LocalVariableTable createLocalVariableTable(HostedUniverse universe, AnalysisMethod wrapped) {
@@ -232,7 +245,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
 
     private HostedMethod(AnalysisMethod wrapped, HostedType holder, ResolvedSignature<HostedType> signature, ConstantPool constantPool,
                     ExceptionHandler[] handlers, String name, String uniqueShortName, LocalVariableTable localVariableTable, MethodVariantKey methodVariantKey,
-                    Map<MethodVariantKey, MethodVariant> methodVariantsMap) {
+                    MethodVariants methodVariants) {
         this.wrapped = wrapped;
         this.holder = holder;
         this.signature = signature;
@@ -243,7 +256,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
         this.name = name;
         this.uniqueShortName = uniqueShortName;
         this.methodVariantKey = methodVariantKey;
-        this.methodVariantsMap = methodVariantsMap;
+        this.methodVariants = methodVariants;
     }
 
     @Override
@@ -341,19 +354,13 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
     @Override
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public int getImageCodeDeoptOffset() {
-        if (ImageInfo.inImageRuntimeCode()) {
-            // The native builder has no deoptimization variants. Looking up a variant in
-            // the hosted concurrent map is unsafe during uninterruptible stack walking.
-            VMError.guarantee(methodVariantsMap == null, "Unexpected native builder method variants");
+        MethodVariants variants = methodVariants;
+        HostedMethod target = variants == null ? null : variants.deoptTarget;
+        if (target == null || target.codeAddressOffset == INVALID_CODE_ADDRESS_OFFSET) {
             return 0;
         }
-        int result = 0;
-        HostedMethod deoptTarget = getMethodVariant(SubstrateCompilationDirectives.DEOPT_TARGET_METHOD);
-        if (deoptTarget != null && deoptTarget.isCodeAddressOffsetValid()) {
-            result = deoptTarget.getCodeAddressOffset();
-            assert result != 0;
-        }
-        return result;
+        assert target.codeAddressOffset != 0;
+        return target.codeAddressOffset;
     }
 
     @Override
@@ -682,11 +689,9 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
         return methodVariantKey;
     }
 
-    void setMethodVariantsMap(ConcurrentHashMap<MethodVariantKey, MethodVariant> newMethodVariantsMap) {
-        VMError.guarantee(methodVariantsMap == null, "Resetting already initialized methods variant map.");
-        if (!METHOD_VARIANTS_UPDATER.compareAndSet(this, null, newMethodVariantsMap)) {
-            throw VMError.shouldNotReachHere("unable to set methodVariantsMap");
-        }
+    void setMethodVariants(MethodVariants variants) {
+        VMError.guarantee(METHOD_VARIANTS_UPDATER.compareAndSet(this, null, variants), "Resetting already initialized method variants.");
+        variants.add(this);
     }
 
     @Override
@@ -695,19 +700,19 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
             return this;
         }
 
-        if (methodVariantsMap == null) {
-            ConcurrentHashMap<MethodVariantKey, MethodVariant> newMethodVariantsMap = new ConcurrentHashMap<>();
-            newMethodVariantsMap.put(methodVariantKey, this);
-            METHOD_VARIANTS_UPDATER.compareAndSet(this, null, newMethodVariantsMap);
+        if (methodVariants == null) {
+            MethodVariants variants = new MethodVariants();
+            variants.add(this);
+            METHOD_VARIANTS_UPDATER.compareAndSet(this, null, variants);
         }
 
-        return (HostedMethod) methodVariantsMap.computeIfAbsent(key, (k) -> {
-            HostedMethod newMethodVariant = create0(wrapped, holder, signature, constantPool, handlers, k, methodVariantsMap, localVariableTable);
+        return (HostedMethod) methodVariants.methods.computeIfAbsent(key, (k) -> {
+            HostedMethod newMethodVariant = create0(wrapped, holder, signature, constantPool, handlers, k, methodVariants, localVariableTable);
             newMethodVariant.implementations = implementations;
             newMethodVariant.computedVTableIndex = computedVTableIndex;
             newMethodVariant.indirectCallTarget = indirectCallTarget;
             newMethodVariant.indirectCallVTableIndex = indirectCallVTableIndex;
-            return newMethodVariant;
+            return methodVariants.recordTarget(newMethodVariant);
         });
     }
 
@@ -715,19 +720,19 @@ public final class HostedMethod extends HostedElement implements SharedMethod, I
     public HostedMethod getMethodVariant(MethodVariantKey key) {
         if (key == methodVariantKey) {
             return this;
-        } else if (methodVariantsMap == null) {
+        } else if (methodVariants == null) {
             return null;
         } else {
-            return (HostedMethod) methodVariantsMap.get(key);
+            return (HostedMethod) methodVariants.methods.get(key);
         }
     }
 
     @Override
     public Collection<MethodVariant> getAllMethodVariants() {
-        if (methodVariantsMap == null) {
+        if (methodVariants == null) {
             return Collections.singleton(this);
         } else {
-            return methodVariantsMap.values();
+            return methodVariants.methods.values();
         }
     }
 
