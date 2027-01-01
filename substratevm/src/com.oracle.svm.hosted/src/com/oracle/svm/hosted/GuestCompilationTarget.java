@@ -27,6 +27,8 @@ package com.oracle.svm.hosted;
 import java.util.EnumSet;
 import java.util.Set;
 
+import org.graalvm.nativeimage.ImageSingletons;
+
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateTarget;
@@ -48,7 +50,7 @@ public final class GuestCompilationTarget {
         if (GuestImageSingletonSupport.contains(SubstrateTarget.class)) {
             return GuestImageSingletonSupport.lookup(SubstrateTarget.class);
         }
-        SubstrateTarget target = SubstrateTarget.singleton();
+        SubstrateTarget target = ImageSingletons.lookup(SubstrateTarget.class);
         Class<?> featureClass;
         if (target.arch instanceof AMD64) {
             featureClass = AMD64.CPUFeature.class;
@@ -65,7 +67,7 @@ public final class GuestCompilationTarget {
                         JavaConstant.forInt(target.implicitNullCheckLimit), features(guest, featureClass, target.getRuntimeCheckedCPUFeatures()));
 
         GuestImageSingletonSupport.add(SubstrateTarget.class, guestTarget);
-        GuestImageSingletonSupport.installRuntimeInstance(ReservedRegisters.singleton().getClass(), ReservedRegisters.class);
+        GuestImageSingletonSupport.installRuntimeInstance(ImageSingletons.lookup(ReservedRegisters.class).getClass(), ReservedRegisters.class);
         return guestTarget;
     }
 
