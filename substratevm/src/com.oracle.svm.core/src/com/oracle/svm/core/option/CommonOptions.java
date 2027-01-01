@@ -65,7 +65,10 @@ public class CommonOptions {
         SubstrateOptionsParser.collectOptions(optionDescriptors, descriptor -> {
             String name = descriptor.getName();
 
+            // The driver and the initial hosted parser run before the annotation extractor exists.
+            // Checkstyle: allow direct annotation access
             if (descriptor.getDeclaringClass().getAnnotation(Platforms.class) != null) {
+                // Checkstyle: disallow direct annotation access
                 throw UserError.abort("Options must not be declared in a class that has a @%s annotation: option %s declared in %s",
                                 Platforms.class.getSimpleName(), name, descriptor.getDeclaringClass().getTypeName());
             }
