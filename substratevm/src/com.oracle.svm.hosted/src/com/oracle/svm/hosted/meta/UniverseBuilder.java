@@ -37,7 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinTask;
 
 import org.graalvm.collections.EconomicMap;
@@ -167,12 +166,10 @@ public class UniverseBuilder {
                 if (allMethods.size() == 1) {
                     origHMethod = makeMethod(aMethod);
                 } else {
-                    ConcurrentHashMap<MethodVariant.MethodVariantKey, MethodVariant> methodVariantsMap = new ConcurrentHashMap<>();
+                    var variants = new HostedMethod.MethodVariants();
                     for (MethodVariant method : aMethod.getAllMethodVariants()) {
                         HostedMethod hMethod = makeMethod((AnalysisMethod) method);
-                        hMethod.setMethodVariantsMap(methodVariantsMap);
-                        MethodVariant previous = methodVariantsMap.put(hMethod.getMethodVariantKey(), hMethod);
-                        assert previous == null : "Overwriting method variant key";
+                        hMethod.setMethodVariants(variants);
                         if (method.equals(aMethod)) {
                             origHMethod = hMethod;
                         }
