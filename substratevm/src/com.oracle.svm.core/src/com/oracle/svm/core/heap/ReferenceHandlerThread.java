@@ -155,6 +155,10 @@ public final class ReferenceHandlerThread implements Runnable {
 
     @Override
     public void run() {
+        // Runtime class loading can retain this Runnable even when the collector has no handler.
+        if (!isSupported()) {
+            throw VMError.shouldNotReachHere("Reference handler thread is not enabled");
+        }
         RecurringCallbackSupport.suspendCallbackTimer("An exception in a recurring callback must not interrupt pending reference processing because it could result in a memory leak.");
 
         this.isolateThread = CurrentIsolate.getCurrentThread();
