@@ -34,15 +34,14 @@ import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature.BeforeHeapLayoutAccess;
@@ -154,6 +153,24 @@ public class SubstrateReplacements extends ReplacementsImpl {
 
     @Platforms(Platform.HOSTED_ONLY.class)//
     private final Builder builder;
+
+    /*
+     * Analysis method IDs depend on discovery order and are preserved by SubstrateMethod.
+     * Hash on inexpensive symbolic properties instead so collisions are reproducible as well.
+     * The full method is still the key, including for overloads with the same arity.
+     */
+    private static final Equivalence SNIPPET_METHOD = new Equivalence() {
+        @Override
+        public boolean equals(Object a, Object b) {
+            return a.equals(b);
+        }
+
+        @Override
+        public int hashCode(Object key) {
+            ResolvedJavaMethod method = (ResolvedJavaMethod) key;
+            return 31 * method.getName().hashCode() + method.getSignature().getParameterCount(false);
+        }
+    };
 
     private InvocationPlugins snippetInvocationPlugins;
     private byte[] snippetEncoding;
@@ -350,7 +367,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
         }
         encoder.finishPrepare();
 
-        snippetStartOffsets = EconomicMap.create(builder.graphs.size());
+        snippetStartOffsets = EconomicMap.create(SNIPPET_METHOD, builder.graphs.size());
         for (SnippetGraph snippet : builder.graphs) {
             snippetStartOffsets.put(snippet.method(), encoder.encode(snippet.graph()));
         }
@@ -366,14 +383,17 @@ public class SubstrateReplacements extends ReplacementsImpl {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private static InvocationPlugins makeInvocationPlugins(GraphBuilderConfiguration.Plugins plugins, Builder builder, Function<Object, Object> objectReplacer) {
-        Map<ResolvedJavaMethod, InvocationPlugin> result = new HashMap<>(builder.delayedInvocationPluginMethods.size());
-        for (ResolvedJavaMethod method : builder.delayedInvocationPluginMethods) {
+        List<ResolvedJavaMethod> methods = new ArrayList<>(builder.delayedInvocationPluginMethods.size());
+        builder.delayedInvocationPluginMethods.forEach(methods::add);
+        methods.sort(Comparator.comparing(method -> method.format("%H.%n(%P)%R")));
+        EconomicMap<ResolvedJavaMethod, InvocationPlugin> result = EconomicMap.create(SNIPPET_METHOD, methods.size());
+        for (ResolvedJavaMethod method : methods) {
             ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) objectReplacer.apply(method);
             InvocationPlugin plugin = plugins.getInvocationPlugins().lookupInvocation(replacedMethod, HostedOptionValues.singleton().get());
             assert plugin != null : "expected invocation plugin for " + replacedMethod;
             result.put(replacedMethod, plugin);
         }
-        return new InvocationPlugins(result, null);
+        return new InvocationPlugins(result);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -386,7 +406,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
         for (int i = 0; i < snippetObjects.length; i++) {
             snippetObjects[i] = objectReplacer.apply(copyFrom.snippetObjects[i]);
         }
-        snippetStartOffsets = EconomicMap.create(copyFrom.snippetStartOffsets.size());
+        snippetStartOffsets = EconomicMap.create(SNIPPET_METHOD, copyFrom.snippetStartOffsets.size());
         var entries = copyFrom.snippetStartOffsets.getEntries();
         while (entries.advance()) {
             snippetStartOffsets.put((ResolvedJavaMethod) objectReplacer.apply(entries.getKey()), entries.getValue());

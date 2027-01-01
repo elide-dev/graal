@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
@@ -774,6 +775,17 @@ public class InvocationPlugins {
      */
     public InvocationPlugins() {
         this(null, null);
+    }
+
+    /**
+     * Creates a closed set of resolved plugins with no parent. The caller supplies the lookup
+     * strategy and must not modify the registrations after handing them off.
+     */
+    public InvocationPlugins(UnmodifiableEconomicMap<ResolvedJavaMethod, InvocationPlugin> resolvedPlugins) {
+        this.parent = null;
+        this.resolvedRegistrations = Objects.requireNonNull(resolvedPlugins);
+        this.deferredRegistrations = null;
+        this.registrations = null;
     }
 
     /**

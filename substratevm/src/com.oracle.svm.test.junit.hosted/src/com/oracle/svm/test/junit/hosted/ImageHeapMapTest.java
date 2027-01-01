@@ -1,0 +1,73 @@
+/*
+ * Copyright (c) 2027, 2027, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.test.junit.hosted;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.graalvm.collections.EconomicMap;
+import org.junit.Test;
+
+import com.oracle.svm.guest.staging.util.ImageHeapMap.HostedImageHeapMap;
+
+public class ImageHeapMapTest {
+    @Test
+    public void orderedSnapshotsIncludeEarlierKeysFromLaterRounds() {
+        var snapshot = EconomicMap.<Object, Object> create();
+        var hosted = new HostedImageHeapMap<String, Integer>(new ConcurrentHashMap<>(), snapshot, snapshot, Comparator.naturalOrder());
+        hosted.put("z", 1);
+        hosted.put("b", 2);
+        hosted.update();
+        assertFalse(hosted.needsUpdate());
+        hosted.putIfAbsent("a", 3);
+        hosted.put("z", 4);
+        assertTrue(hosted.needsUpdate());
+        hosted.update();
+        assertSame(snapshot, hosted.getRuntimeMap());
+        var keys = new ArrayList<>();
+        snapshot.getKeys().forEach(keys::add);
+        assertEquals(List.of("a", "b", "z"), keys);
+        assertEquals(4, snapshot.get("z"));
+    }
+
+    @Test
+    public void orderingDoesNotDefineEquality() {
+        var snapshot = EconomicMap.<Object, Object> create();
+        var hosted = new HostedImageHeapMap<String, Integer>(new ConcurrentHashMap<>(), snapshot, snapshot, String.CASE_INSENSITIVE_ORDER);
+        hosted.put("x", 1);
+        hosted.put("X", 2);
+        hosted.update();
+        assertEquals(2, snapshot.size());
+        assertEquals(1, snapshot.get("x"));
+        assertEquals(2, snapshot.get("X"));
+    }
+}

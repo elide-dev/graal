@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.guest.staging.util;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,9 +89,17 @@ public final class ImageHeapMap {
      */
     @Platforms(Platform.HOSTED_ONLY.class) //
     public static <K, V> EconomicMap<K, V> create(Equivalence strategy, String key) {
+        return create(strategy, key, null);
+    }
+
+    /**
+     * As {@link #create(Equivalence, String)}, ordering each layer's snapshot by key when a
+     * comparator is supplied. The comparator never determines key equality.
+     */
+    public static <K, V> EconomicMap<K, V> create(Equivalence strategy, String key, Comparator<? super K> order) {
         assert key != null : "The key should not be null if the map needs to be automatically layered";
         VMError.guarantee(!BuildPhaseProvider.isAnalysisFinished(), "Trying to create an ImageHeapMap after analysis.");
-        return HostedImageHeapMap.create(strategy, key, true);
+        return HostedImageHeapMap.create(strategy, key, true, order);
     }
 
     /**
@@ -114,6 +124,7 @@ public final class ImageHeapMap {
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     public static final class HostedImageHeapMap<K, V> extends EconomicMapWrap<K, V> {
+        private final Comparator<? super K> order;
         private final EconomicMap<Object, Object> currentLayerMap;
         private final EconomicMap<Object, Object> runtimeMap;
 
@@ -131,7 +142,12 @@ public final class ImageHeapMap {
          * {@code key} can be {@code null}.
          */
         public HostedImageHeapMap(Map<K, V> hostedMap, EconomicMap<Object, Object> currentLayerMap, EconomicMap<Object, Object> runtimeMap) {
+            this(hostedMap, currentLayerMap, runtimeMap, null);
+        }
+
+        public HostedImageHeapMap(Map<K, V> hostedMap, EconomicMap<Object, Object> currentLayerMap, EconomicMap<Object, Object> runtimeMap, Comparator<? super K> order) {
             super(hostedMap);
+            this.order = order;
             assert hostedMap instanceof ConcurrentMap<K, V> : "The implementation of HostedImageHeapMap assumes the wrapped map is thread-safe: " + hostedMap;
             this.currentLayerMap = currentLayerMap;
             this.runtimeMap = runtimeMap;
@@ -143,7 +159,19 @@ public final class ImageHeapMap {
 
         public void update() {
             modified = false;
-            currentLayerMap.putAll(this);
+            if (order == null) {
+                currentLayerMap.putAll(this);
+            } else {
+                /* Later analysis rounds can insert keys before earlier ones. Keep the map
+                 * object used by the scanner and the layer store, but rebuild its contents. */
+                ArrayList<K> keys = new ArrayList<>(size());
+                getKeys().forEach(keys::add);
+                keys.sort(order);
+                currentLayerMap.clear();
+                for (K key : keys) {
+                    currentLayerMap.put(key, get(key));
+                }
+            }
         }
 
         @Platforms(Platform.HOSTED_ONLY.class) //
@@ -163,6 +191,10 @@ public final class ImageHeapMap {
         }
 
         public static <K, V> HostedImageHeapMap<K, V> create(Equivalence strategy, String key, boolean isLayeredMap) {
+            return create(strategy, key, isLayeredMap, null);
+        }
+
+        private static <K, V> HostedImageHeapMap<K, V> create(Equivalence strategy, String key, boolean isLayeredMap, Comparator<? super K> order) {
             Map<K, V> hostedMap = (strategy == Equivalence.IDENTITY) ? new ConcurrentIdentityHashMap<>() : new ConcurrentHashMap<>();
             EconomicMap<Object, Object> currentLayerMap = EconomicMap.create(strategy);
             if (BuilderImageLayerBuildingSupport.buildingImageLayer() && isLayeredMap) {
@@ -171,14 +203,14 @@ public final class ImageHeapMap {
                 if (previousMap != null) {
                     throw VMError.shouldNotReachHere("The LayeredImageHeapMap with key %s was added twice", key);
                 }
-                HostedImageHeapMap<K, V> hostedImageHeapMap = new HostedImageHeapMap<>(hostedMap, currentLayerMap, runtimeMap);
+                HostedImageHeapMap<K, V> hostedImageHeapMap = new HostedImageHeapMap<>(hostedMap, currentLayerMap, runtimeMap, order);
                 LayeredHostedImageHeapMapCollector singleton = LayeredHostedImageHeapMapCollector.singleton();
                 if (BuilderImageLayerBuildingSupport.buildingExtensionLayer() && singleton.isMapKeyReachableInPreviousLayer(key)) {
                     singleton.registerPreviousLayerHostedImageHeapMap(hostedImageHeapMap);
                 }
                 return hostedImageHeapMap;
             } else {
-                return new HostedImageHeapMap<>(hostedMap, currentLayerMap, currentLayerMap);
+                return new HostedImageHeapMap<>(hostedMap, currentLayerMap, currentLayerMap, order);
             }
         }
 

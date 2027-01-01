@@ -38,6 +38,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.Receiver;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.LateRegistration;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
+import org.graalvm.collections.EconomicMap;
 import org.junit.Test;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -61,6 +62,22 @@ public class InvocationPluginsTest extends GraalCompilerTest {
         };
         invocationPlugins.register(method.getDeclaringClass(), plugin);
         assertSame(plugin, invocationPlugins.lookupInvocation(getResolvedJavaMethod("largeArity"), getInitialOptions()));
+    }
+
+    @Test
+    public void testClosedRegistrations() {
+        ResolvedJavaMethod method = getResolvedJavaMethod("largeArity");
+        InvocationPlugin plugin = new InvocationPlugin(method.getName(), getMethod("largeArity").getParameterTypes()) {
+            @Override
+            public boolean execute(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode[] args) {
+                return false;
+            }
+        };
+        var registrations = EconomicMap.<ResolvedJavaMethod, InvocationPlugin> create();
+        registrations.put(method, plugin);
+        InvocationPlugins plugins = new InvocationPlugins(registrations);
+        assertNotIsEmpty(plugins);
+        assertSame(plugin, plugins.lookupInvocation(method, getInitialOptions()));
     }
 
     @Test

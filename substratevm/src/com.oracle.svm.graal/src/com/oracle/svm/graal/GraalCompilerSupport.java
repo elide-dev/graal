@@ -26,10 +26,12 @@ package com.oracle.svm.graal;
 
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -58,6 +60,19 @@ import jdk.graal.compiler.phases.BasePhase;
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public class GraalCompilerSupport {
 
+    /* Use the name for bucket placement only. Different loaders can define the same name. */
+    private static final Equivalence PHASE_CLASS = new Equivalence() {
+        @Override
+        public boolean equals(Object a, Object b) {
+            return a == b;
+        }
+
+        @Override
+        public int hashCode(Object key) {
+            return ((Class<?>) key).getName().hashCode();
+        }
+    };
+
     public final EconomicMap<Class<?>, NodeClass<?>> nodeClasses = ImageHeapMap.create("nodeClasses");
     public final EconomicMap<Class<?>, LIRInstructionClass<?>> instructionClasses = ImageHeapMap.create("instructionClasses");
     public HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>> matchRuleRegistry;
@@ -84,8 +99,8 @@ public class GraalCompilerSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void allocatePhaseStatisticsCache() {
-        GraalCompilerSupport.get().basePhaseStatistics = ImageHeapMap.create("basePhaseStatistics");
-        GraalCompilerSupport.get().lirPhaseStatistics = ImageHeapMap.create("lirPhaseStatistics");
+        GraalCompilerSupport.get().basePhaseStatistics = ImageHeapMap.create(PHASE_CLASS, "basePhaseStatistics", Comparator.comparing(Class::getName));
+        GraalCompilerSupport.get().lirPhaseStatistics = ImageHeapMap.create(PHASE_CLASS, "lirPhaseStatistics", Comparator.comparing(Class::getName));
     }
 
     /* Invoked once for every class that is reachable in the native image. */
