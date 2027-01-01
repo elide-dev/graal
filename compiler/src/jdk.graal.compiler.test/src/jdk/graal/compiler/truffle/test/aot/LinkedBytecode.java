@@ -38,14 +38,24 @@ import com.oracle.truffle.api.bytecode.ConstantOperand;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
 import com.oracle.truffle.api.bytecode.Operation;
 import com.oracle.truffle.api.bytecode.OperationProxy;
+import com.oracle.truffle.api.bytecode.TagTreeNode;
 import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.GenerateAOT;
 import com.oracle.truffle.api.dsl.Specialization;
+import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameSlotKind;
+import com.oracle.truffle.api.instrumentation.StandardTags.ReadVariableTag;
+import com.oracle.truffle.api.instrumentation.StandardTags.RootTag;
+import com.oracle.truffle.api.instrumentation.StandardTags.StatementTag;
+import com.oracle.truffle.api.instrumentation.StandardTags.WriteVariableTag;
+import com.oracle.truffle.api.interop.NodeLibrary;
+import com.oracle.truffle.api.library.ExportLibrary;
+import com.oracle.truffle.api.library.ExportMessage;
 import com.oracle.truffle.api.nodes.DirectCallNode;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.api.source.Source;
 
 /** Two linked Bytecode DSL roots, built without executing either root. */
 final class LinkedBytecode {
@@ -71,8 +81,13 @@ final class LinkedBytecode {
     }
 
     private static LinkedLoop sum(int offset) {
-        return LinkedLoopGen.create(AOTTestLanguage.get(), BytecodeConfig.DEFAULT, b -> {
+        Source source = Source.newBuilder(AOTTestLanguage.ID, "sum", "loop").build();
+        return LinkedLoopGen.create(AOTTestLanguage.get(), BytecodeConfig.WITH_SOURCE, b -> {
             b.beginRoot();
+            b.beginSource(source);
+            b.beginSourceSection(0, 3);
+            b.beginTag(RootTag.class);
+            b.beginBlock();
             BytecodeLocal i = b.createLocal();
             BytecodeLocal sum = b.createLocal();
             b.beginStoreLocal(i);
@@ -87,12 +102,16 @@ final class LinkedBytecode {
             b.emitLoadArgument(0);
             b.endLess();
             b.beginBlock();
+            b.beginTag(StatementTag.class, WriteVariableTag.class);
             b.beginStoreLocal(sum);
             b.beginAdd();
+            b.beginTag(ReadVariableTag.class);
             b.emitLoadLocal(sum);
+            b.endTag(ReadVariableTag.class);
             b.emitLoadLocal(i);
             b.endAdd();
             b.endStoreLocal();
+            b.endTag(StatementTag.class, WriteVariableTag.class);
             b.beginStoreLocal(i);
             b.beginAdd();
             b.emitLoadLocal(i);
@@ -104,6 +123,10 @@ final class LinkedBytecode {
             b.beginReturn();
             b.emitLoadLocal(sum);
             b.endReturn();
+            b.endBlock();
+            b.endTag(RootTag.class);
+            b.endSourceSection();
+            b.endSource();
             b.endRoot();
         }).getNode(0);
     }
@@ -208,13 +231,18 @@ final class LinkedBytecode {
 
     @GenerateAOT
     @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = AOTTestLanguage.class, enableQuickening = true, enableUncachedInterpreter = true,
+                    enableTagInstrumentation = true, enableRootTagging = false, enableRootBodyTagging = false, tagTreeNodeLibrary = TestScopes.class,
                     enableTailCallHandlers = true, defaultUncachedThreshold = "16", boxingEliminationTypes = {int.class, long.class, double.class, boolean.class})
     @OperationProxy(Add.class)
     public abstract static class LinkedLoop extends RootNode implements BytecodeRootNode, BytecodeAOT.Provider {
         final Assumption types = Assumption.create();
+        Runnable onPlan;
 
         @Override
         public final void prepareBytecode(BytecodeAOT facts) {
+            if (onPlan != null) {
+                onPlan.run();
+            }
             for (var local : facts.locals()) {
                 facts.local(local, FrameSlotKind.Int, types);
             }
@@ -244,6 +272,19 @@ final class LinkedBytecode {
 
     }
 
+    @ExportLibrary(value = NodeLibrary.class, receiverType = TagTreeNode.class)
+    static final class TestScopes {
+        @ExportMessage
+        static boolean hasScope(@SuppressWarnings("unused") TagTreeNode node, @SuppressWarnings("unused") Frame frame) {
+            return true;
+        }
+
+        @ExportMessage
+        static Object getScope(TagTreeNode node, Frame frame, boolean nodeEnter) {
+            return node.createDefaultScope(frame, nodeEnter);
+        }
+    }
+
     @SuppressWarnings("truffle-inlining")
     @OperationProxy.Proxyable(allowUncached = true)
     public abstract static class Add extends Node {
@@ -251,6 +292,9 @@ final class LinkedBytecode {
 
         @Specialization
         static int add(int a, int b) {
+            if (a == Integer.MIN_VALUE) {
+                throw new AOTTestLanguage.AOTTestException("invalid sum", null);
+            }
             return a + b;
         }
 
