@@ -105,6 +105,9 @@ def check(home, work, native, processor, *, reference=False, guest_jit=False):
         *([] if reference else ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso"]),
         f"-Dtruffle.TruffleRuntime={runtime}",
         *modules, "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime",
+        # Exercise the engine distribution's external resources path as well as the default
+        # embedded mode covered by the interpreter and language probes.
+        *(["-H:+CopyLanguageResources", "-H:-IncludeLanguageResources"] if guest_jit else []),
         # The root must still compile when its callee cannot participate in partial evaluation.
         *(["-H:-SupportCompileInIsolates", "-Dprobe.checkBoundary=true",
            "-H:TruffleRuntimeCompilationExcludes=TruffleProbe.excluded"] if guest_jit else []),
