@@ -40,6 +40,7 @@ import org.graalvm.word.WordBase;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -280,7 +281,7 @@ public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnn
     public boolean isInstance(JavaConstant obj) {
         if (obj.getJavaKind() == JavaKind.Object && !obj.isNull()) {
             Class<?> objClass;
-            if (obj instanceof IsolatedObjectConstant ioc) {
+            if (SubstrateOptions.SupportCompileInIsolates.getValue() && obj instanceof IsolatedObjectConstant ioc) {
                 objClass = ioc.getObjectClass();
             } else {
                 objClass = SubstrateObjectConstant.asObject(obj).getClass();

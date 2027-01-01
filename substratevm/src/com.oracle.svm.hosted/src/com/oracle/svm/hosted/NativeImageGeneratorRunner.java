@@ -488,6 +488,7 @@ public class NativeImageGeneratorRunner {
             addExports.add("jdk.internal.vm.ci/jdk.vm.ci.code=org.graalvm.nativeimage.builder");
             // The application compiler emits JVMCI call sites and infopoints.
             addExports.add("jdk.internal.vm.ci/jdk.vm.ci.code.site=org.graalvm.nativeimage.builder");
+            addExports.add("jdk.internal.vm.ci/jdk.vm.ci.common=org.graalvm.nativeimage.builder");
             addExports.add("jdk.internal.vm.ci/jdk.vm.ci.amd64=org.graalvm.nativeimage.builder");
             addExports.add("jdk.internal.vm.ci/jdk.vm.ci.aarch64=org.graalvm.nativeimage.builder");
             addExports.add("jdk.internal.vm.ci/jdk.vm.ci.riscv64=org.graalvm.nativeimage.builder");
