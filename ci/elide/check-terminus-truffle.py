@@ -120,7 +120,10 @@ def check(home, work, native, processor, *, reference=False, guest_jit=False):
     else:
         host_options = [] if reference else ["-J-Dtruffle.UseFallbackRuntime=true"]
         run(driver, *host_options, *options)
-    output = run(work / "truffle-smoke", stdout=subprocess.PIPE, timeout=120 if guest_jit else None).stdout.strip()
+    # The default Silent action can leave the probe interpreting after the first compiler
+    # failure. Surface its cause while retaining the compiled-code and invalidation assertions.
+    diagnostics = ["-Dpolyglot.engine.CompilationFailureAction=Print"] if guest_jit else []
+    output = run(work / "truffle-smoke", *diagnostics, stdout=subprocess.PIPE, timeout=120 if guest_jit else None).stdout.strip()
     if output != expected:
         raise RuntimeError(f"Unexpected Truffle output: {output!r}")
     print(output)
