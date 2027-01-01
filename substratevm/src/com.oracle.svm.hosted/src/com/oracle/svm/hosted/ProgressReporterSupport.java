@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -72,8 +72,12 @@ public class ProgressReporterSupport {
         reporter.reportStageProgress();
     }
 
+    static boolean needsCodeBreakdown() {
+        return SubstrateOptions.BuildOutputBreakdowns.getValue() || SubstrateOptions.BuildOutputCodeBreakdownFile.getValue();
+    }
+
     public void afterCompilation(AfterCompilationAccess access) {
-        if (SubstrateOptions.BuildOutputBreakdowns.getValue()) {
+        if (needsCodeBreakdown()) {
             AfterCompilationAccessImpl accessImpl = (AfterCompilationAccessImpl) access;
             ImageSingletons.add(CodeBreakdownProvider.class, new CodeBreakdownProvider(accessImpl.getCodeCache().getCodeAreaCompilations()));
         }
