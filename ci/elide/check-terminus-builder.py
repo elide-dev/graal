@@ -10,7 +10,7 @@ import runpy
 import subprocess
 import tempfile
 
-from terminus_builder import OPEN_WORLD_OPTIONS, build_runner, generator_args, run_generator
+from terminus_builder import NATIVE_BACKENDS, OPEN_WORLD_OPTIONS, build_runner, generator_args, run_generator
 from terminus_jdk import copy_without_hotspot
 
 
@@ -272,7 +272,8 @@ def check_myna_loader(home, work, generate, inputs):
         tests(home, source, jspecify, "espresso").loader(generate)
 
 
-def check(home, work, hosted=False, trust=False, without_hotspot=False, libraries=False, foreign=False, myna_loader=None, open_world=False):
+def check(home, work, hosted=False, trust=False, without_hotspot=False, libraries=False, foreign=False, myna_loader=None, open_world=False,
+          native_backend=NATIVE_BACKENDS[0]):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
@@ -292,7 +293,7 @@ def check(home, work, hosted=False, trust=False, without_hotspot=False, librarie
             if without_hotspot:
                 copy_without_hotspot(home, target_home)
         print(f"Compiling {options[options.index('-o') + 1]} with the native runner", flush=True)
-        run_generator(run, home, target_home, args)
+        run_generator(run, home, target_home, args, native_backend=native_backend)
 
     if open_world:
         classes = work / "dispatch-classes"
@@ -334,6 +335,7 @@ if __name__ == "__main__":
     mode.add_argument("--hosted", action="store_true", help="Use the hosted driver with Espresso for parity")
     mode.add_argument("--without-hotspot", action="store_true",
                       help="Run the compiled generator with a JDK copy that omits bin/java, bin/javac and lib/server")
+    parser.add_argument("--native-backend", choices=NATIVE_BACKENDS, help="Espresso JNI backend for the native generator (default: nfi-dlmopen)")
     parser.add_argument("--open-world", action="store_true", help="Run the open-world dispatch probe instead of the default service checks")
     parser.add_argument("--trust", action="store_true", help="Also test JCE provider lookup, trust-store embedding and overrides")
     parser.add_argument("--libraries", action="store_true", help="Build static, shared and combined libraries and run C clients")
@@ -341,10 +343,13 @@ if __name__ == "__main__":
     parser.add_argument("--myna-loader", type=Path, nargs=2, metavar=("MYNA_SOURCE", "JSPECIFY_JAR"),
                         help="Check the pinned Myna dynamic loader and its build-time exports")
     args = parser.parse_args()
+    if args.hosted and args.native_backend:
+        parser.error("--native-backend requires the native generator")
     with tempfile.TemporaryDirectory(prefix="terminus-builder-") as tmp:
         try:
             check(args.home.resolve(), Path(tmp), hosted=args.hosted, trust=args.trust, without_hotspot=args.without_hotspot,
-                  libraries=args.libraries, foreign=args.foreign, myna_loader=args.myna_loader, open_world=args.open_world)
+                  libraries=args.libraries, foreign=args.foreign, myna_loader=args.myna_loader, open_world=args.open_world,
+                  native_backend=args.native_backend or NATIVE_BACKENDS[0])
         except subprocess.CalledProcessError as error:
             if error.stdout:
                 print(error.stdout)

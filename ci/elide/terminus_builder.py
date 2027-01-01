@@ -153,7 +153,12 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
 
 
-def run_generator(run, home, target_home, args, *, engine_options=()):
+NATIVE_BACKENDS = ("nfi-dlmopen", "nfi-native")
+
+
+def run_generator(run, home, target_home, args, *, engine_options=(), native_backend=NATIVE_BACKENDS[0]):
+    if native_backend not in NATIVE_BACKENDS or any(arg.startswith("-Dpolyglot.java.NativeBackend=") for arg in engine_options):
+        raise ValueError("Select one Espresso NFI backend via native_backend")
     # The driver expands absolute JDK paths for both the guest and the image class path.
     if home != target_home:
         args = [arg.replace(str(home), str(target_home)) for arg in args]
@@ -168,7 +173,8 @@ def run_generator(run, home, target_home, args, *, engine_options=()):
                if arg.startswith("--add-exports=") and "ALL-UNNAMED" in arg.rsplit("=", 1)[-1].split(",")]
     properties.extend(f"-Dsvm.modulesupport.builderExports.{index}={value}" for index, value in enumerate(exports))
     # Start with the image paths, skipping the bootstrap process's obsolete keepalive argument.
-    # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
-    run("./builder", f"-Djava.home={target_home}", *engine_options, "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
+    # Default to a separate ELF namespace. Some JNI libraries require the process libc
+    # and its thread-local state. Each invocation has its own process and Espresso VM.
+    run("./builder", f"-Djava.home={target_home}", *engine_options, f"-Dpolyglot.java.NativeBackend={native_backend}",
         "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:],
         env={**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home)})
