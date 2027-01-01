@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -38,6 +38,8 @@ import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.test.api.NativeImageBuildArgs;
+
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @NativeImageBuildArgs({
                 "--features=com.oracle.svm.graal.hosted.DeoptimizationFeature",
@@ -79,6 +81,20 @@ public class CombinedStackTraceTest {
             }
             assertEquals("testIndependentGuestLimit", trace[depth + 1].getMethodName());
         }
+    }
+
+    @NeverInline("Start the filtered walk in the test method.")
+    private static Throwable captureHostOnly() {
+        return SubstrateStackIntrospection.tryCaptureGuestAndHostFrames(KnownIntrinsics.readCallerStackPointer(), new ResolvedJavaMethod[0], _ -> {
+            throw new AssertionError("An empty filter must not match a guest frame");
+        });
+    }
+
+    @Test
+    public void testEmptyGuestFilterPreservesHostTrace() {
+        Throwable captured = captureHostOnly();
+        assertNotNull(captured);
+        assertEquals("testEmptyGuestFilterPreservesHostTrace", captured.getStackTrace()[0].getMethodName());
     }
 
     @Test

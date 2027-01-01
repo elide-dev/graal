@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -190,10 +190,16 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
 
     PhysicalStackFrameVisitor(ResolvedJavaMethod[] initialMethods, ResolvedJavaMethod[] matchingMethods, int initialSkip, InspectedFrameVisitor<T> visitor) {
         this.curMatchingAddresses = deoptAddresses(initialMethods);
-        this.laterMatchingAddresses = deoptAddresses(matchingMethods);
         // Compact frames and all their inlined callers have a null deoptimization address.
         this.skipCompactFrames = !matchesDeoptAddress(Word.nullPointer(), curMatchingAddresses);
-        this.laterSkipCompactFrames = !matchesDeoptAddress(Word.nullPointer(), laterMatchingAddresses);
+        if (initialMethods == matchingMethods) {
+            // Truffle uses the same filter throughout the walk, including combined exception capture.
+            this.laterMatchingAddresses = curMatchingAddresses;
+            this.laterSkipCompactFrames = skipCompactFrames;
+        } else {
+            this.laterMatchingAddresses = deoptAddresses(matchingMethods);
+            this.laterSkipCompactFrames = !matchesDeoptAddress(Word.nullPointer(), laterMatchingAddresses);
+        }
         this.skip = initialSkip;
         this.visitor = visitor;
     }
