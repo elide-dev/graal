@@ -317,22 +317,20 @@ public abstract class NonSnippetLowerings {
         protected final KnownOffsets knownOffsets;
         private final ForeignCallDescriptor reportVerifyTypesError;
         private final boolean isClosedTypeWorld;
-        private final boolean useRistretto;
         private final LoadMethodTool loadMethodTool;
 
         public InvokeLowering(RuntimeConfiguration runtimeConfig, boolean verifyTypes, KnownOffsets knownOffsets) {
             this(runtimeConfig, knownOffsets, verifyTypes ? REPORT_VERIFY_TYPES_ERROR : null, SubstrateOptions.useClosedTypeWorld(), SubstrateOptions.useClosedTypeWorldHubLayout(),
-                            SubstrateOptions.useRelativeCodePointers(), SubstrateOptions.useRistretto());
+                            SubstrateOptions.useRelativeCodePointers());
         }
 
         private InvokeLowering(RuntimeConfiguration runtimeConfig, KnownOffsets knownOffsets, ForeignCallDescriptor reportVerifyTypesError, boolean isClosedTypeWorld,
-                        boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers, boolean useRistretto) {
+                        boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers) {
             this.runtimeConfig = runtimeConfig;
             this.reportVerifyTypesError = reportVerifyTypesError;
             this.verifyTypes = reportVerifyTypesError != null;
             this.knownOffsets = knownOffsets;
             this.isClosedTypeWorld = isClosedTypeWorld;
-            this.useRistretto = useRistretto;
             this.loadMethodTool = new LoadMethodTool(runtimeConfig, knownOffsets, haveClosedTypeWorldHubLayout, relativeCodePointers);
         }
 
@@ -342,9 +340,9 @@ public abstract class NonSnippetLowerings {
          */
         @Platforms(Platform.HOSTED_ONLY.class)
         static void registerGuestLowerings(RuntimeConfiguration runtimeConfig, ForeignCallDescriptor reportVerifyTypesError, boolean isClosedTypeWorld,
-                        boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers, boolean useRistretto) {
+                        boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers) {
             var lowerer = (SubstrateLoweringProvider) runtimeConfig.getProviders().getLowerer();
-            new InvokeLowering(runtimeConfig, KnownOffsets.singleton(), reportVerifyTypesError, isClosedTypeWorld, haveClosedTypeWorldHubLayout, relativeCodePointers, useRistretto)
+            new InvokeLowering(runtimeConfig, KnownOffsets.singleton(), reportVerifyTypesError, isClosedTypeWorld, haveClosedTypeWorldHubLayout, relativeCodePointers)
                             .registerCommonLowerings(lowerer.getLowerings());
         }
 
@@ -469,7 +467,7 @@ public abstract class NonSnippetLowerings {
                              * be removed by a subsequent dead code elimination pass.
                              */
                             loweredCallTarget = createUnreachableCallTarget(tool, node, parameters, callTarget.returnStamp(), signature, method, callType, invokeKind);
-                        } else if (!SubstrateBackend.isAOTCompilation() && useRistretto) {
+                        } else if (!SubstrateBackend.isAOTCompilation() && SubstrateOptions.useRistretto()) {
                             /*
                              * The target method is not included in the image. However, a
                              * runtime-loaded variant of it is.
@@ -572,7 +570,7 @@ public abstract class NonSnippetLowerings {
                              * Directly lower to a call based on the raw address, no offset address
                              * required.
                              */
-                            assert useRistretto;
+                            assert SubstrateOptions.useRistretto();
                             final long untrackedMethodAdr = rawAdrConstant.rawValue();
                             GraalError.guarantee(untrackedMethodAdr != 0L, "runtime-loaded method has no valid entry point: %s", targetMethod);
                             final ValueNode base = graph.addWithoutUnique(new FloatingWordCastNode(tool.getStampProvider().createMethodStamp(), ConstantNode.forLong(untrackedMethodAdr, graph)));

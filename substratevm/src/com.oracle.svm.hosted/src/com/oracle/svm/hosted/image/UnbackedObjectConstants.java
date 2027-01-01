@@ -91,7 +91,7 @@ public final class UnbackedObjectConstants {
      * A guest Object[] cannot hold a builder-side Placeholder. Use a fresh guest Object as a token
      * until the heap scanner replaces it with the original unbacked constant.
      */
-    static JavaConstant guestPlaceholderFor(ImageHeapConstant constant) {
+    public static JavaConstant guestPlaceholderFor(ImageHeapConstant constant) {
         VMError.guarantee(!constant.isBackedByHostedObject(), "Constant is backed by a hosted object: %s", constant);
         JavaConstant token = JVMCIReflectionUtil.newInstance(GuestAccess.get().elements.java_lang_Object);
         ImageSingletons.lookup(UnbackedObjectConstants.class).guestPlaceholders.put(token, (ImageHeapConstant) CompressibleConstant.uncompress(constant));

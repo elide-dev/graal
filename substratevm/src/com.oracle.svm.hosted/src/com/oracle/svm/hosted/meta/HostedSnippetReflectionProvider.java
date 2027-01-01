@@ -35,6 +35,7 @@ import com.oracle.graal.pointsto.heap.ImageHeapScanner;
 import com.oracle.graal.pointsto.heap.TypedConstant;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.core.CalleeSavedRegisters;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateTarget;
@@ -137,13 +138,17 @@ public class HostedSnippetReflectionProvider extends AbstractImageHeapSnippetRef
             type.initialize();
             return getHeapScanner().createImageHeapConstant(JVMCIReflectionUtil.readStaticField(type, value.name()), ObjectScanner.OtherReason.UNKNOWN);
         }
-        if ((object instanceof ReservedRegisters || object instanceof SubstrateTarget || object instanceof Architecture) && GuestAccess.get().isFullyIsolated()) {
+        if (GuestAccess.get().isFullyIsolated() &&
+                        (object instanceof ReservedRegisters || object instanceof CalleeSavedRegisters || object instanceof SubstrateTarget || object instanceof Architecture)) {
             // Generated @Fold plugins run in the builder. Their results must refer to the same
             // target as the register configurations in the application.
             JavaConstant constant;
             if (object instanceof ReservedRegisters) {
                 VMError.guarantee(object == ReservedRegisters.singleton());
                 constant = GuestImageSingletonSupport.lookup(ReservedRegisters.class);
+            } else if (object instanceof CalleeSavedRegisters) {
+                VMError.guarantee(object == CalleeSavedRegisters.forCompilation());
+                constant = GuestImageSingletonSupport.lookup(CalleeSavedRegisters.class);
             } else {
                 constant = GuestImageSingletonSupport.lookup(SubstrateTarget.class);
                 if (object instanceof SubstrateTarget) {

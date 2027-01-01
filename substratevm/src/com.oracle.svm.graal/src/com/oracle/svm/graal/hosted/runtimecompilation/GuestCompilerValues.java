@@ -27,9 +27,12 @@ package com.oracle.svm.graal.hosted.runtimecompilation;
 import java.util.IdentityHashMap;
 import java.util.Map;
 
+import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.type.FloatStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.ObjectStamp;
@@ -109,6 +112,13 @@ final class GuestCompilerValues {
             case FloatStamp stamp -> floating(stamp);
             case PiNode.PlaceholderStamp _ -> guest.invokeStatic(guest.lookupMethod(guest.lookupType(PiNode.PlaceholderStamp.class), "singleton"));
             case ObjectStamp stamp when stamp.getClass() == ObjectStamp.class -> object(stamp);
+            case SubstrateNarrowOopStamp stamp -> {
+                var ctor = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), SubstrateNarrowOopStamp.class, ResolvedJavaType.class,
+                                boolean.class, boolean.class, boolean.class, boolean.class, CompressEncoding.class);
+                var type = stamp.type() == null ? JavaConstant.NULL_POINTER : metadata.type(stamp.type());
+                yield guest.invoke(ctor, null, type, JavaConstant.forBoolean(stamp.isExactType() || stamp.isEmpty()), JavaConstant.forBoolean(stamp.nonNull()),
+                                JavaConstant.forBoolean(stamp.alwaysNull()), JavaConstant.forBoolean(stamp.isAlwaysArray()), GuestImageSingletonSupport.lookup(CompressEncoding.class));
+            }
             case VectorStamp stamp when stamp.getClass() == VectorStamp.class -> {
                 JavaConstant element = value(stamp.getElementStamp());
                 yield element == null ? null : guest.invoke(newVector, null, element);

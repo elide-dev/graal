@@ -36,6 +36,7 @@ import org.graalvm.word.LocationIdentity;
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.c.struct.CInterfaceLocationIdentity;
 import com.oracle.svm.core.graal.meta.SubstrateReplacements;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode.StackSlotIdentity;
@@ -46,12 +47,14 @@ import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.meta.GuestRuntimeGraphs;
 import com.oracle.svm.graal.meta.SubstrateMethod;
+import com.oracle.svm.hosted.image.UnbackedObjectConstants;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
+import jdk.graal.compiler.graph.NodeSourcePosition;
 import jdk.graal.compiler.nodes.GraphEncoder;
 import jdk.graal.compiler.nodes.NodeClassMap;
 import jdk.graal.compiler.truffle.nodes.ObjectLocationIdentity;
@@ -166,6 +169,9 @@ final class GuestGraphObjects {
             case ResolvedJavaMethod method -> metadata.method(method);
             case ResolvedJavaField field -> metadata.field(field);
             case JavaConstant constant -> constant(constant);
+            // Guard positions may survive as node data in preliminary graphs. The final encoder
+            // removes them when runtime source tracking is disabled.
+            case NodeSourcePosition _ when !SubstrateOptions.IncludeNodeSourcePositions.getValue() -> JavaConstant.NULL_POINTER;
             case String text -> guest.asGuestString(text);
             case Class<?> type -> guestClass(type);
             case Enum<?> entry -> staticField(entry.getDeclaringClass(), entry.name());
@@ -201,10 +207,12 @@ final class GuestGraphObjects {
         }
         // Graph encoding uses a placeholder for guest heap constants. Recover the original
         // guest reference before wrapping it in a constant for use by the application compiler.
-        var heap = (ImageHeapConstant) SubstrateGraalUtils.runtimeToHosted(constant, metadata.universe().getHeapScanner());
-        var object = heap.getHostedObject();
-        VMError.guarantee(object != null, "No application reference for runtime graph constant %s", heap);
+        var scanner = metadata.universe().getHeapScanner();
+        var heap = (ImageHeapConstant) SubstrateGraalUtils.runtimeToHosted(constant, scanner);
+        // Simulated initialization can produce an image object with no backing Java object.
+        // Its temporary guest token is replaced by the heap scanner. Hash the original object.
+        var object = heap.isBackedByHostedObject() ? heap.getHostedObject() : UnbackedObjectConstants.guestPlaceholderFor(heap);
         var wrap = guest.lookupMethod(guest.lookupType(SubstrateObjectConstant.class), "forObject", Object.class, boolean.class, int.class);
-        return guest.invokeStatic(wrap, object, JavaConstant.forBoolean(SubstrateObjectConstant.isCompressed(constant)), JavaConstant.forInt(guest.getProviders().getConstantReflection().identityHashCode(object)));
+        return guest.invokeStatic(wrap, object, JavaConstant.forBoolean(SubstrateObjectConstant.isCompressed(constant)), JavaConstant.forInt(scanner.getConstantReflection().identityHashCode(heap)));
     }
 }

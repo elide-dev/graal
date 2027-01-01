@@ -77,10 +77,10 @@ final class GuestCompilerLowerings {
         var install = guest.lookupMethod(guest.lookupType(SubstrateBasicLoweringProvider.class), "installGuestLowerings", RuntimeConfiguration.class, SnippetInfo.class, SnippetInfo.class);
         guest.invokeStatic(install, config, stack, safepoint);
         var common = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.InvokeLowering.class), "registerGuestLowerings", RuntimeConfiguration.class,
-                        ForeignCallDescriptor.class, boolean.class, boolean.class, boolean.class, boolean.class);
+                        ForeignCallDescriptor.class, boolean.class, boolean.class, boolean.class);
         var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
         guest.invokeStatic(common, config, verifyError, JavaConstant.forBoolean(SubstrateOptions.useClosedTypeWorld()), JavaConstant.forBoolean(SubstrateOptions.useClosedTypeWorldHubLayout()),
-                        JavaConstant.forBoolean(SubstrateOptions.useRelativeCodePointers()), JavaConstant.forBoolean(SubstrateOptions.useRistretto()));
+                        JavaConstant.forBoolean(SubstrateOptions.useRelativeCodePointers()));
         return transfer;
     }
 
