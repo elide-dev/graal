@@ -141,6 +141,20 @@ public class ExportSubclassTest extends AbstractLibraryTest {
 
     }
 
+    static final class InheritedReceiver extends ExportSubclassSubClass2 {
+    }
+
+    @Test
+    public void testIndirectlyInheritedExports() {
+        InheritedReceiver receiver = new InheritedReceiver();
+        ExportSubclassLibrary1 uncached = getUncached(ExportSubclassLibrary1.class, receiver);
+        assertEquals("sub2_m0", uncached.m0(receiver));
+        assertEquals("base_m1", uncached.m1(receiver));
+        ExportSubclassLibrary1 cached = createCached(ExportSubclassLibrary1.class, receiver);
+        assertEquals("sub2_m0", cached.m0(receiver));
+        assertEquals("base_m1", cached.m1(receiver));
+    }
+
     @ExportLibrary(ExportSubclassLibrary1.class)
     static class ErrorRedirectionBaseClass {
         @ExportMessage

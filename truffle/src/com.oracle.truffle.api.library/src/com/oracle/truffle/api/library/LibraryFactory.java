@@ -46,6 +46,7 @@ import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
+
+import org.graalvm.nativeimage.ImageInfo;
 
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
@@ -147,6 +150,7 @@ public abstract class LibraryFactory<T extends Library> {
             libraryFactory.aot = null;
         }
         removeClassesLoadedDuringImageBuild(LIBRARIES, imageClassLoader);
+        ResolvedDispatch.imageDispatches = null;
         removeClassesLoadedDuringImageBuild(ResolvedDispatch.CACHE, imageClassLoader);
         removeClassesLoadedDuringImageBuild(ResolvedDispatch.REGISTRY, imageClassLoader);
         removeClassesLoadedDuringImageBuild(ResolvedDispatch.LIBRARY_TO_EXPORT, imageClassLoader);
@@ -912,6 +916,59 @@ public abstract class LibraryFactory<T extends Library> {
         private static final ConcurrentHashMap<Class<?>, LibraryExport<?>[]> REGISTRY = new ConcurrentHashMap<>();
         private static final ConcurrentHashMap<Class<? extends Library>, List<? extends LibraryExport<?>>> LIBRARY_TO_EXPORT = new ConcurrentHashMap<>();
 
+        /*
+         * Native Image resolves all reachable receivers during analysis. Most entries simply
+         * inherit their parent's dispatch. Store only direct registrations, in name order, and
+         * let the two concurrent maps start empty for runtime lookups and new registrations.
+         */
+        private static volatile ResolvedDispatch[] imageDispatches;
+
+        /** Called by TruffleBaseFeature after each analysis round. */
+        @SuppressWarnings("unused")
+        private static void prepareImageDispatches() {
+            List<ResolvedDispatch> direct = new ArrayList<>(REGISTRY.size());
+            for (Class<?> receiver : REGISTRY.keySet()) {
+                ResolvedDispatch dispatch = lookup(receiver);
+                if (dispatch.dispatchClass != receiver) {
+                    throw shouldNotReachHere("Missing direct dispatch for " + receiver.getName());
+                }
+                direct.add(dispatch);
+            }
+            direct.sort(Comparator.comparing((ResolvedDispatch dispatch) -> dispatch.dispatchClass.getName()).
+                            thenComparing(d -> d.dispatchClass.getModule().getName(), Comparator.nullsFirst(Comparator.naturalOrder())).
+                            thenComparing(d -> d.dispatchClass.getClassLoader() == null ? "" : d.dispatchClass.getClassLoader().getClass().getName()).
+                            thenComparing(d -> d.dispatchClass.getClassLoader() == null ? null : d.dispatchClass.getClassLoader().getName(), Comparator.nullsFirst(Comparator.naturalOrder())));
+            ResolvedDispatch[] next = direct.toArray(new ResolvedDispatch[0]);
+            if (!Arrays.equals(imageDispatches, next)) {
+                imageDispatches = next;
+            }
+        }
+
+        private static ResolvedDispatch imageDispatch(Class<?> receiver) {
+            ResolvedDispatch[] entries = imageDispatches;
+            if (entries == null) {
+                return null;
+            }
+            // Find the first matching name. Distinct class loaders may define the same name.
+            String name = receiver.getName();
+            int low = 0;
+            int high = entries.length;
+            while (low < high) {
+                int mid = (low + high) >>> 1;
+                if (entries[mid].dispatchClass.getName().compareTo(name) < 0) {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            for (int i = low; i < entries.length && entries[i].dispatchClass.getName().equals(name); i++) {
+                if (entries[i].dispatchClass == receiver) {
+                    return entries[i];
+                }
+            }
+            return null;
+        }
+
         // the root of every receiver class chain.
         private static final ResolvedDispatch OBJECT_RECEIVER = new ResolvedDispatch(null, Object.class);
         private final ResolvedDispatch parent;
@@ -952,8 +1009,7 @@ public abstract class LibraryFactory<T extends Library> {
             for (LibraryExport<?> lib : libs) {
                 lib.registerClass = receiverClass;
             }
-            LibraryExport<?>[] prevLibs = REGISTRY.put(receiverClass, libs);
-            if (prevLibs != null) {
+            if (imageDispatch(receiverClass) != null || REGISTRY.putIfAbsent(receiverClass, libs) != null) {
                 throw new IllegalStateException("Receiver " + receiverClass + " is already registered.");
             }
 
@@ -993,14 +1049,19 @@ public abstract class LibraryFactory<T extends Library> {
             if (dispatchClass == null) {
                 return OBJECT_RECEIVER;
             }
-            ResolvedDispatch parent = resolveClass(dispatchClass.getSuperclass());
+            ResolvedDispatch direct = imageDispatch(dispatchClass);
+            if (direct != null) {
+                // Keep repeated lookups on the same fast path as inherited receivers.
+                CACHE.putIfAbsent(dispatchClass, direct);
+                return direct;
+            }
+            Class<?> superclass = dispatchClass.getSuperclass();
+            ResolvedDispatch parent = superclass == null ? OBJECT_RECEIVER : lookup(superclass);
             ResolvedDispatch resolved;
             LibraryExport<?>[] libs = REGISTRY.get(dispatchClass);
-            if (libs == null && hasExports(dispatchClass)) {
-                /*
-                 * We can omit loading classes in AOT mode as they are resolved eagerly using the
-                 * TruffleBaseFeature. We can also omit if the type was already resolved.
-                 */
+            // With the image table, generated exports have already been resolved by
+            // TruffleBaseFeature. Keep lazy loading on the JVM and during image analysis.
+            if (libs == null && !(ImageInfo.inImageRuntimeCode() && imageDispatches != null) && hasExports(dispatchClass)) {
                 loadGeneratedClass(dispatchClass);
                 libs = REGISTRY.get(dispatchClass);
                 if (libs == null) {

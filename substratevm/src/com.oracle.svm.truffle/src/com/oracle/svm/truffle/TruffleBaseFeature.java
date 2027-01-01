@@ -285,7 +285,9 @@ public final class TruffleBaseFeature implements InternalFeature {
     private Field uncachedDispatchField;
     private Field layoutInfoMapField;
     private Field layoutMapField;
+    private static final String RESOLVED_DISPATCH = "com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch";
     private Field libraryFactoryCacheField;
+    private Field imageDispatchesField;
 
     private Map<String, Path> languageHomesToCopy;
 
@@ -657,7 +659,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         uncachedDispatchField = access.findField(LibraryFactory.class, "uncachedDispatch");
         layoutInfoMapField = access.findField("com.oracle.truffle.api.object.LayoutImpl", "LAYOUT_INFO_MAP");
         layoutMapField = access.findField("com.oracle.truffle.api.object.LayoutImpl", "LAYOUT_MAP");
-        libraryFactoryCacheField = access.findField("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch", "CACHE");
+        libraryFactoryCacheField = access.findField(RESOLVED_DISPATCH, "CACHE");
+        imageDispatchesField = ReflectionUtil.lookupField(true, libraryFactoryCacheField.getDeclaringClass(), "imageDispatches");
         if (Options.TruffleCheckPreinitializedFiles.getValue()) {
             var classInitializationSupport = access.getHostVM().getClassInitializationSupport();
             access.registerObjectReachabilityHandler(file -> checkTruffleFile(classInitializationSupport, file), TruffleFile.class);
@@ -718,6 +721,13 @@ public final class TruffleBaseFeature implements InternalFeature {
         }
         BeforeAnalysisAccessImpl config = (BeforeAnalysisAccessImpl) access;
         GuestTypes guestTypes = config.getImageClassLoader().guestTypes;
+
+        if (imageDispatchesField != null) {
+            // Preserve the builder's maps for eager resolution and cleanup. The runtime gets
+            // empty writable maps alongside the immutable direct dispatches.
+            config.registerFieldValueTransformer(libraryFactoryCacheField, (_, _) -> new ConcurrentHashMap<>());
+            config.registerFieldValueTransformer(config.findField(RESOLVED_DISPATCH, "REGISTRY"), (_, _) -> new ConcurrentHashMap<>());
+        }
 
         /* A layered interpreter has no compiler. Do not attach compiler metadata to base-layer hubs. */
         if (graalGraphObjectReplacer == null && !ImageLayerBuildingSupport.buildingApplicationLayer()) {
@@ -852,7 +862,13 @@ public final class TruffleBaseFeature implements InternalFeature {
         }
         access.rescanRoot(layoutInfoMapField, scanReason);
         access.rescanRoot(layoutMapField, scanReason);
-        access.rescanRoot(libraryFactoryCacheField, scanReason);
+        if (imageDispatchesField != null) {
+            invokeStaticMethod(RESOLVED_DISPATCH, "prepareImageDispatches", List.of());
+            access.rescanRoot(imageDispatchesField, scanReason);
+        } else {
+            // Older Truffle APIs retain the entire cache.
+            access.rescanRoot(libraryFactoryCacheField, scanReason);
+        }
     }
 
     @Override
@@ -1061,7 +1077,7 @@ public final class TruffleBaseFeature implements InternalFeature {
     }
 
     private static void initializeTruffleLibraryReceiverAtBuildTime(Class<?> receiverClass) {
-        invokeStaticMethod("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch", "lookup",
+        invokeStaticMethod(RESOLVED_DISPATCH, "lookup",
                         Collections.singleton(Class.class), receiverClass);
     }
 
