@@ -105,6 +105,7 @@ import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.graal.hosted.runtimecompilation.GraalGraphObjectReplacer;
+import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.graal.hosted.runtimecompilation.SubstrateGraalCompilerSetup;
 import com.oracle.svm.graal.hosted.runtimecompilation.SubstrateRuntimeProviders;
 import com.oracle.svm.graal.meta.SubstrateUniverseFactory;
@@ -186,6 +187,8 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 public final class TruffleBaseFeature implements InternalFeature {
 
     private static final MethodHandle VERSION_GET_COMPONENT = findVersionGetComponent();
+    private static final String SUBSTRATE_RUNTIME = "com.oracle.svm.truffle.api.SubstrateTruffleRuntime";
+    private static final String OPTIMIZED_RUNTIME = "com.oracle.truffle.runtime.OptimizedTruffleRuntime";
 
     @SuppressWarnings("unchecked")
     private static MethodHandle findVersionGetComponent() {
@@ -270,6 +273,7 @@ public final class TruffleBaseFeature implements InternalFeature {
     private ClassLoader imageClassLoader;
     private AnalysisMetaAccess metaAccess;
     private GraalGraphObjectReplacer graalGraphObjectReplacer;
+    private RuntimeCompilationFeature guestCompilation;
     private final EconomicSet<ResolvedJavaType> guestNodes = EconomicSet.create();
     private final EconomicSet<ResolvedJavaType> registeredFactories = EconomicSet.create();
     private final EconomicSet<Class<?>> registeredClasses = EconomicSet.create();
@@ -297,7 +301,60 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     private static JavaConstant invokeGuest(String type, String name) {
         GuestAccess guest = GuestAccess.get();
+        VMError.guarantee(guest.isFullyIsolated(), "Guest Truffle initialization requires a separate application VM");
         return guest.invokeStatic(guest.lookupMethod(guest.lookupType(type), name));
+    }
+
+    static JavaConstant guestRuntime() {
+        return invokeGuest("com.oracle.truffle.api.Truffle", "getRuntime");
+    }
+
+    void initializeGuestRuntime(RuntimeCompilationFeature compilation) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant runtime = guestRuntime();
+        UserError.guarantee(!runtime.isNull(), "TruffleRuntime not available in the application VM");
+        ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(runtime);
+        if (type.equals(guest.lookupType(DefaultTruffleRuntime.class))) {
+            JavaConstant reason = guest.invoke(guest.lookupMethod(type, "getFallbackReason"), runtime);
+            throw UserError.abort("Failed to create the optimized Truffle runtime in the application VM: %s", reason.isNull() ? type.toJavaName() : guest.asHostString(reason));
+        }
+        UserError.guarantee(SUBSTRATE_RUNTIME.equals(type.toJavaName()), "Expected %s in the application VM, found %s", SUBSTRATE_RUNTIME, type.toJavaName());
+
+        // Leave the auxiliary engine cache disabled in isolated builds. In particular, never
+        // reset the compiler or engine cache of the builder's live Espresso runtime.
+        guest.invoke(guest.lookupMethod(type, "resetHosted"), runtime);
+        setProfilingEnabled(guest.invoke(guest.lookupMethod(type, "isProfilingEnabled"), runtime).asBoolean());
+        guestCompilation = compilation;
+    }
+
+    static boolean isGuestJavaInstrumentationActive() {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant runtime = guestRuntime();
+        var type = guest.lookupType(OPTIMIZED_RUNTIME);
+        return guest.invoke(guest.lookupMethod(type, "isJavaInstrumentationActive"), runtime).asBoolean();
+    }
+
+    static void initializeGuestKnownMethods(BeforeAnalysisAccessImpl config) {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant runtime = guestRuntime();
+        RuntimeCompilationFeature compilation = RuntimeCompilationFeature.singleton();
+        ResolvedJavaMethod[] frames = guest.asResolvedJavaMethods(invokeGuest(OPTIMIZED_RUNTIME, "knownFrameMethods"));
+        JavaConstant[] methods = new JavaConstant[frames.length];
+        for (int i = 0; i < frames.length; i++) {
+            var method = config.getUniverse().lookup(frames[i]);
+            // Stack walking needs frame information even when the application includes no language.
+            compilation.requireFrameInformationForMethod(method, config, true);
+            methods[i] = compilation.guestMethod(method);
+        }
+        var initialize = guest.lookupMethod(guest.lookupType(OPTIMIZED_RUNTIME), "initializeImageKnownMethods", ResolvedJavaMethod[].class);
+        guest.invoke(initialize, runtime, guest.asArrayConstant(guest.lookupType(ResolvedJavaMethod.class), methods));
+    }
+
+    static void preInitializeGuestEngine() {
+        // Discard a fallback engine created by profiling queries before capturing application state.
+        invokeGuest("com.oracle.truffle.polyglot.PolyglotEngineImpl", "resetFallbackEngine");
+        invokeGuest("org.graalvm.polyglot.Engine$ImplHolder", "preInitializeEngine");
+        invokeGuest("com.oracle.truffle.api.impl.ThreadLocalHandshake", "resetNativeImageState");
     }
 
     private void initializeGuestTruffle() {
@@ -524,7 +581,7 @@ public final class TruffleBaseFeature implements InternalFeature {
          * We cannot directly depend on SubstrateTruffleRuntime from the base feature, as the
          * runtime might not be on the module-path.
          */
-        return runtime.getClass().getName().equals("com.oracle.svm.truffle.api.SubstrateTruffleRuntime");
+        return runtime.getClass().getName().equals(SUBSTRATE_RUNTIME);
     }
 
     public void setProfilingEnabled(boolean profilingEnabled) {
@@ -897,6 +954,11 @@ public final class TruffleBaseFeature implements InternalFeature {
         var get = guest.lookupMethod(nodeClass, "get", Class.class);
         var accessedFields = guest.lookupMethod(nodeClass, "getAccessedFields");
         for (var subtype : access.reachableSubtypes(guest.lookupType(Node.class))) {
+            // Instantiation can follow reachability in a later iteration. The compiler caches
+            // these types separately from the NodeClass descriptors used by the interpreter.
+            if (guestCompilation != null && ((AnalysisType) subtype).isInstantiated()) {
+                guestCompilation.guestType(subtype);
+            }
             var type = OriginalClassProvider.getOriginalType(subtype);
             if (guestNodes.add(type)) {
                 // Populate NodeClass's ClassValue in the application VM. ClassValueFeature

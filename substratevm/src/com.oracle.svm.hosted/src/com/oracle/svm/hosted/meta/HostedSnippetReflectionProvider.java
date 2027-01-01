@@ -36,6 +36,8 @@ import com.oracle.graal.pointsto.heap.TypedConstant;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.GuestImageSingletonSupport;
+import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.allocationprofile.AllocationSite;
 import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheckImpl;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
@@ -70,7 +72,9 @@ import jdk.graal.compiler.replacements.SnippetIntegerHistogram;
 import jdk.graal.compiler.replacements.SnippetObjectConstant;
 import jdk.graal.compiler.replacements.Snippets;
 import jdk.graal.compiler.word.WordTypes;
+import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.code.CPUFeatureName;
+import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
@@ -132,6 +136,24 @@ public class HostedSnippetReflectionProvider extends AbstractImageHeapSnippetRef
             var type = GuestAccess.get().lookupType(value.getDeclaringClass());
             type.initialize();
             return getHeapScanner().createImageHeapConstant(JVMCIReflectionUtil.readStaticField(type, value.name()), ObjectScanner.OtherReason.UNKNOWN);
+        }
+        if ((object instanceof ReservedRegisters || object instanceof SubstrateTarget || object instanceof Architecture) && GuestAccess.get().isFullyIsolated()) {
+            // Generated @Fold plugins run in the builder. Their results must refer to the same
+            // target as the register configurations in the application.
+            JavaConstant constant;
+            if (object instanceof ReservedRegisters) {
+                VMError.guarantee(object == ReservedRegisters.singleton());
+                constant = GuestImageSingletonSupport.lookup(ReservedRegisters.class);
+            } else {
+                constant = GuestImageSingletonSupport.lookup(SubstrateTarget.class);
+                if (object instanceof SubstrateTarget) {
+                    VMError.guarantee(object == SubstrateTarget.singleton());
+                } else {
+                    VMError.guarantee(object == SubstrateTarget.getArchitecture());
+                    constant = JVMCIReflectionUtil.readInstanceField(constant, GuestAccess.get().lookupType(TargetDescription.class), "arch");
+                }
+            }
+            return getHeapScanner().createImageHeapConstant(constant, ObjectScanner.OtherReason.UNKNOWN);
         }
         if (object instanceof RuntimeCPUFeatureMask && GuestAccess.get().isFullyIsolated()) {
             // Both the intrinsic and the backend must address the same live field in the image.

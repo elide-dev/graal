@@ -46,7 +46,7 @@ public class TruffleStringConstantFieldProvider implements ConstantFieldProvider
         assert !(graalConstantFieldProvider instanceof TruffleStringConstantFieldProvider) : "recursive truffle string constant field provider";
         this.metaAccess = providers.getMetaAccess();
         this.types = types;
-        this.byteArrayType = metaAccess.lookupJavaType(byte[].class);
+        this.byteArrayType = types.Byte_Array;
     }
 
     @Override

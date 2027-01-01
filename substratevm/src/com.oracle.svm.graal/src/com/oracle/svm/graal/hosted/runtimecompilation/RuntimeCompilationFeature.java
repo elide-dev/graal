@@ -46,6 +46,7 @@ import java.util.stream.Stream;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.word.LocationIdentity;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.PointsToAnalysis;
@@ -168,6 +169,7 @@ import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.common.DominatorBasedGlobalValueNumberingPhase;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -246,6 +248,8 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 
     private GraalGraphObjectReplacer objectReplacer;
     private GuestCompilerMetadata guestMetadata;
+    private GuestGraphObjects guestGraphs;
+    private GuestCompilerLowerings guestLowerings;
     private Suites runtimeSuites;
     private Suites firstTierRuntimeSuites;
     private HostedProviders hostedProviders;
@@ -262,7 +266,10 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
     private SubstrateUniverseFactory universeFactory = new SubstrateUniverseFactory();
 
     private final Set<AnalysisMethod> registeredRuntimeCompilations = ConcurrentHashMap.newKeySet();
-    private final Set<SubstrateMethod> substrateAnalysisMethods = ConcurrentHashMap.newKeySet();
+    // Parsing workers record analysis identities. Only the analysis coordinator materializes
+    // corresponding method objects in the application VM.
+    private final Set<AnalysisMethod> guestAnalysisMethods = ConcurrentHashMap.newKeySet();
+    private final Map<AnalysisMethod, SubstrateMethod> substrateAnalysisMethods = new ConcurrentHashMap<>();
     private final Map<AnalysisMethod, String> invalidForRuntimeCompilation = new ConcurrentHashMap<>();
     private final Set<RuntimeCompilationFailure> runtimeCompilationFailures = ConcurrentHashMap.newKeySet();
     private final Set<RuntimeCompilationCandidate> runtimeCompilationCandidates = ConcurrentHashMap.newKeySet();
@@ -275,6 +282,30 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
     private Consumer<CallTreeInfo> blocklistChecker = _ -> {
     };
     private final List<Runnable> afterInstallRuntimeConfigCallbacks = new ArrayList<>();
+
+    public JavaConstant guestMethod(ResolvedJavaMethod method) {
+        return guestMetadata.method(method);
+    }
+
+    public JavaConstant guestType(ResolvedJavaType type) {
+        return guestMetadata.type(type);
+    }
+
+    public JavaConstant guestField(ResolvedJavaField field) {
+        return guestMetadata.field(field);
+    }
+
+    /**
+     * Transfer a feature's lowering snippet after runtime compiler setup. Features supply the
+     * guest locations of their own private state. Common locations use the compiler's registry.
+     */
+    public JavaConstant guestLoweringSnippet(SnippetInfo source, Map<LocationIdentity, JavaConstant> featureLocations) {
+        return guestLowerings.snippet(source, featureLocations);
+    }
+
+    GuestGraphObjects guestGraphs() {
+        return guestGraphs;
+    }
 
     public HostedProviders getHostedProviders() {
         return hostedProviders;
@@ -338,7 +369,10 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 
     public SubstrateMethod requireFrameInformationForMethod(ResolvedJavaMethod method, BeforeAnalysisAccessImpl config, boolean registerAsRoot) {
         AnalysisMethod aMethod = (AnalysisMethod) method;
-        SubstrateMethod sMethod = objectReplacer.createMethod(aMethod);
+        SubstrateMethod sMethod = guestMetadata == null ? objectReplacer.createMethod(aMethod) : null;
+        if (guestMetadata != null) {
+            guestMetadata.method(aMethod);
+        }
 
         assert aMethod.isOriginalMethod();
         AnalysisMethod deoptTarget = aMethod.getOrCreateMethodVariant(DEOPT_TARGET_METHOD);
@@ -400,12 +434,21 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         return List.copyOf(runtimeCompilationFailures);
     }
 
+    private SubstrateMethod recordRuntimeMethod(AnalysisMethod method) {
+        if (guestMetadata != null) {
+            guestAnalysisMethods.add(method);
+            return null;
+        }
+        SubstrateMethod result = objectReplacer.createMethod(method);
+        substrateAnalysisMethods.put(method, result);
+        return result;
+    }
+
     public SubstrateMethod prepareMethodForRuntimeCompilation(ResolvedJavaMethod method, FeatureImpl.BeforeAnalysisAccessImpl config) {
         AnalysisMethod aMethod = (AnalysisMethod) method;
         assert aMethod.isOriginalMethod();
 
-        SubstrateMethod sMethod = objectReplacer.createMethod(aMethod);
-        substrateAnalysisMethods.add(sMethod);
+        SubstrateMethod sMethod = recordRuntimeMethod(aMethod);
 
         if (registeredRuntimeCompilations.add(aMethod)) {
             aMethod.getOrCreateMethodVariant(RUNTIME_COMPILED_METHOD);
@@ -581,9 +624,12 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
          * replacer, to avoid corner cases later when writing the native image.
          */
         if (GuestAccess.get().isFullyIsolated()) {
-            guestMetadata = new GuestCompilerMetadata(config.getUniverse());
+            guestMetadata = new GuestCompilerMetadata(config.getUniverse(), universeFactory.guestFactory());
             guestMetadata.installRuntimeConfiguration(runtimeSuites, firstTierRuntimeSuites);
-            replacements.getSnippetMethods().forEach(guestMetadata::method);
+            var calls = GuestCompilerForeignCalls.install(guestMetadata);
+            guestGraphs = new GuestGraphObjects(guestMetadata, calls);
+            guestGraphs.installSnippets(replacements);
+            guestLowerings = GuestCompilerLowerings.install(guestMetadata, calls);
             if (SharedArenaSupport.isAvailable()) {
                 SharedArenaSupport.singleton().registerGuestSafeArenaAccessors(guestMetadata::method, guestMetadata::type);
             }
@@ -604,8 +650,11 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         FeatureImpl.DuringAnalysisAccessImpl config = (FeatureImpl.DuringAnalysisAccessImpl) c;
 
         if (newRuntimeMethodsSeen) {
-            SubstrateMethod[] methodsToCompileArr = substrateAnalysisMethods.stream().toArray(SubstrateMethod[]::new);
-            RuntimeCompilationSupport.setMethodsToCompile(config, methodsToCompileArr);
+            if (guestGraphs == null) {
+                RuntimeCompilationSupport.setMethodsToCompile(config, substrateAnalysisMethods.values().toArray(SubstrateMethod[]::new));
+            } else {
+                guestGraphs.installMethods(guestAnalysisMethods);
+            }
             config.requireAnalysisIteration();
             newRuntimeMethodsSeen = false;
         }
@@ -616,7 +665,15 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         for (NodeClass<?> nodeClass : nodeClasses) {
             metaAccess.lookupJavaType(nodeClass.getClazz()).registerAsInstantiated("All " + NodeClass.class.getName() + " classes are marked as instantiated eagerly.");
         }
-        if (RuntimeCompilationSupport.setGraphEncoding(config, graphEncoder.getEncoding(), graphEncoder.getObjects(), nodeClasses)) {
+        // A null access suppresses scanning of the builder tables. Scan the corresponding
+        // guest constants instead and preserve the normal fixed-point test on the source data.
+        if (RuntimeCompilationSupport.setGraphEncoding(guestGraphs == null ? config : null, graphEncoder.getEncoding(), graphEncoder.getObjects(), nodeClasses)) {
+            if (guestGraphs != null) {
+                guestGraphs.installEncoding(graphEncoder, true);
+            }
+            config.requireAnalysisIteration();
+        }
+        if (guestMetadata != null && guestMetadata.prepareDispatch()) {
             config.requireAnalysisIteration();
         }
     }
@@ -683,6 +740,9 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         });
         RuntimeCompiledMethodSupport.singleton().onCompileQueueCreation(bb, hUniverse, compileQueue, hostedProviders, constantFieldProviderWrapper, objectReplacer,
                         registeredRuntimeCompilations, methodsToCompile);
+        if (guestMetadata != null) {
+            guestMetadata.setMethodsImplementations(hUniverse);
+        }
     }
 
     @Override
@@ -693,7 +753,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         HostedUniverse hUniverse = hMetaAccess.getUniverse();
         objectReplacer.updateSubstrateDataAfterCompilation(hUniverse, config.getProviders());
         if (guestMetadata != null) {
-            guestMetadata.updateAfterCompilation(hUniverse);
+            guestMetadata.updateAfterCompilation(hUniverse, config.getProviders(), guestGraphs);
         }
     }
 
@@ -962,8 +1022,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
                     newRuntimeMethodsSeen = true;
                     var origAMethod = aMethod.getMethodVariant(ORIGINAL_METHOD);
                     assert origAMethod != null;
-                    var sMethod = objectReplacer.createMethod(origAMethod);
-                    substrateAnalysisMethods.add(sMethod);
+                    recordRuntimeMethod(origAMethod);
                     graphEncoder.prepare(graph);
                 }
                 assert RuntimeCompiledMethodSupport.singleton().verifyNodes(graph);
@@ -1007,7 +1066,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
                  * not created during graph strengthening. If the type does not already exist at
                  * this point (which is after the analysis phase), then we must return false.
                  */
-                return (t) -> objectReplacer.typeCreated(t);
+                return guestMetadata == null ? objectReplacer::typeCreated : guestMetadata::typeCreated;
             }
             return null;
         }

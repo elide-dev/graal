@@ -47,6 +47,7 @@ import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.graal.GraalSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
@@ -86,7 +87,9 @@ import jdk.vm.ci.code.InstalledCode;
 import jdk.vm.ci.code.stack.StackIntrospection;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.SpeculationLog;
 import jdk.vm.ci.runtime.JVMCI;
 
@@ -113,6 +116,9 @@ class SubstrateTruffleOptions {
 
 public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime implements StackTraceSupport {
 
+    /** The private guest archive uses the standard profiledPERoot ABI without typed adapters. */
+    static final boolean GUEST_COMPILER = "org.graalvm.nativeimage.builder".equals(SubstrateTruffleRuntime.class.getModule().getName());
+
     static {
         ModuleLayer layer = SubstrateTruffleRuntime.class.getModule().getLayer();
         if (layer != null) {
@@ -136,7 +142,14 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateTruffleRuntime() {
         super(SubstrateTruffleSupport.create(), List.of());
-        hostedCallMethods = new KnownMethods(JVMCI.getRuntime().getHostJVMCIBackend().getMetaAccess());
+        // In the isolated application VM this class is part of the private snippet module.
+        // There is no hosted JVMCI backend there. The builder prepares the image's frame
+        // methods separately from its own VM's stack-walking metadata.
+        if (GUEST_COMPILER) {
+            hostedCallMethods = null;
+        } else {
+            hostedCallMethods = new KnownMethods(JVMCI.getRuntime().getHostJVMCIBackend().getMetaAccess());
+        }
     }
 
     @Override
@@ -234,6 +247,15 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    void installGuestCompiler(ResolvedJavaType[] types, ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaKind[] frameKinds, ResolvedJavaField jfrTracing) {
+        VMError.guarantee(GUEST_COMPILER && truffleCompiler == null, "Expected an uninitialized application Truffle compiler");
+        VMError.guarantee(frameKinds != null && jfrTracing != null, "Incomplete prebound Truffle metadata");
+        var providers = RuntimeCompilationSupport.getRuntimeConfig().getProviders();
+        var known = new SubstrateKnownTruffleTypes(providers.getMetaAccess(), providers.getConstantReflection(), types, fields, methods, frameKinds, jfrTracing);
+        truffleCompiler = getSupport().createGuestCompiler(this, known);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateTruffleCompiler preinitializeTruffleCompiler() {
         assert truffleCompiler == null : "Cannot re-initialize Substrate TruffleCompiler";
         SubstrateTruffleCompiler compiler = (SubstrateTruffleCompiler) newTruffleCompiler();
@@ -281,7 +303,7 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
 
     @Override
     public KnownMethods getKnownMethods() {
-        if (SubstrateUtil.HOSTED) {
+        if (SubstrateUtil.HOSTED && hostedCallMethods != null) {
             return hostedCallMethods;
         } else {
             return knownMethods;
@@ -431,7 +453,7 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
     @Override
     @Platforms(HOSTED_ONLY.class)
     protected boolean supportsExactGeneratedProxyCall(Method method) {
-        return TypedEntrySupport.supportsExactGeneratedProxyCall(method);
+        return !GUEST_COMPILER && TypedEntrySupport.supportsExactGeneratedProxyCall(method);
     }
 
     @Override

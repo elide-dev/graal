@@ -28,11 +28,13 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import com.oracle.svm.graal.GraalCompilerSupport;
+import com.oracle.svm.graal.meta.GuestRuntimeGraphs;
 import com.oracle.svm.graal.meta.GuestRuntimeSuites;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.lir.NullCheckOptimizer;
 import jdk.graal.compiler.lir.StandardOp.LabelOp;
+import jdk.graal.compiler.nodes.BeginNode;
 import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.phases.PhaseSuite;
@@ -61,6 +63,17 @@ public class GuestGraalCompilerSupportTest {
         second.registerGuestClass(NullCheckOptimizer.class);
         Assert.assertNotSame(first.getBasePhaseStatistics().get(CanonicalizerPhase.class), second.getBasePhaseStatistics().get(CanonicalizerPhase.class));
         Assert.assertNotSame(first.getLirPhaseStatistics().get(NullCheckOptimizer.class), second.getLirPhaseStatistics().get(NullCheckOptimizer.class));
+    }
+
+    @Test
+    public void guestGraphIndicesAreLocalToEachTable() {
+        var first = GuestRuntimeGraphs.nodeClasses(new Class<?>[]{ReturnNode.class, BeginNode.class});
+        var second = GuestRuntimeGraphs.nodeClasses(new Class<?>[]{BeginNode.class, ReturnNode.class});
+        Assert.assertSame(ReturnNode.TYPE, first.get(0));
+        Assert.assertSame(ReturnNode.TYPE, second.get(1));
+        Assert.assertEquals(1, first.getId(BeginNode.TYPE));
+        Assert.assertEquals(0, second.getId(BeginNode.TYPE));
+        Assert.assertThrows(VMError.HostedError.class, () -> GuestRuntimeGraphs.nodeClasses(new Class<?>[]{ReturnNode.class, ReturnNode.class}));
     }
 
     @Test

@@ -62,6 +62,10 @@ public class CodeInfoFeature implements InternalFeature {
         ImageSingletons.add(RuntimeCodeInfoHistory.class, new RuntimeCodeInfoHistory(historySize));
         GuestAccess guest = GuestAccess.get();
         if (guest.isFullyIsolated()) {
+            if (RuntimeCodeInstallation.isEnabled()) {
+                GuestImageSingletonSupport.installRuntimeInstance(CodeInfoEncoder.Counters.class, CodeInfoEncoder.Counters.class);
+                GuestImageSingletonSupport.installRuntimeInstance(InstalledCodeObserverSupport.class, InstalledCodeObserverSupport.class);
+            }
             var type = guest.lookupType(RuntimeCodeInfoHistory.class);
             var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveInt);
             GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, JavaConstant.forInt(historySize)));

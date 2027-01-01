@@ -50,10 +50,13 @@ import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
 import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.nodes.VirtualPodNode;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
+import com.oracle.svm.core.graal.snippets.SafepointSnippets;
+import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
@@ -110,6 +113,7 @@ import jdk.graal.compiler.replacements.DefaultJavaLoweringProvider;
 import jdk.graal.compiler.replacements.IdentityHashCodeSnippets;
 import jdk.graal.compiler.replacements.IsArraySnippets;
 import jdk.graal.compiler.replacements.SnippetCounter.Group;
+import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.replacements.nodes.AssertionNode;
 import jdk.graal.compiler.vector.architecture.VectorArchitecture;
 import jdk.graal.compiler.vector.replacements.VectorSnippets;
@@ -157,6 +161,25 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         this.isArraySnippets = new IsArraySnippets.Templates(new SubstrateIsArraySnippets(), options, providers);
         initialize(options, Group.NullFactory, providers);
         providers.getReplacements().registerSnippetTemplateCache(new VectorSnippets.Templates(options, Group.NullFactory, providers, SubstrateTarget.singleton(), vectorArchitecture));
+    }
+
+    /**
+     * The isolated compiler receives the feature-selected snippets after their graphs have been
+     * encoded. Calling setConfiguration here would try to parse snippets a second time against
+     * runtime metadata.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void installGuestLowerings(RuntimeConfiguration runtimeConfig, SnippetInfo stackOverflowCheck, SnippetInfo safepoint) {
+        Providers providers = runtimeConfig.getProviders();
+        var lowerer = (SubstrateBasicLoweringProvider) providers.getLowerer();
+        lowerer.runtimeConfig = runtimeConfig;
+        OptionValues options = RuntimeOptionValues.singleton().get();
+        if (stackOverflowCheck != null) {
+            StackOverflowCheckImpl.registerGuestLowering(options, providers, lowerer.getLowerings(), stackOverflowCheck);
+        }
+        if (safepoint != null) {
+            new SafepointSnippets(options, providers, lowerer.getLowerings(), safepoint);
+        }
     }
 
     @Override

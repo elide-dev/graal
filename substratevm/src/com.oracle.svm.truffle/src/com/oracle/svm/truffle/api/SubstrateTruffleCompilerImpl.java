@@ -95,6 +95,15 @@ public class SubstrateTruffleCompilerImpl extends TruffleCompilerImpl implements
     @Override
     protected TruffleTier newTruffleTier(OptionValues options) {
         InstrumentationSuite instrumentationSuite = newInstrumentationSuite();
+        if (!SubstrateTruffleRuntime.GUEST_COMPILER) {
+            appendTypedEntryPhase(instrumentationSuite);
+        }
+        return new TruffleTier(options,
+                        instrumentationSuite,
+                        new SubstratePostPartialEvaluationSuite(getGraalOptions(), TruffleCompilerOptions.IterativePartialEscape.getValue(options)));
+    }
+
+    private static void appendTypedEntryPhase(InstrumentationSuite instrumentationSuite) {
         instrumentationSuite.appendPhase(new BasePhase<TruffleTierContext>() {
             @Override
             public Optional<NotApplicable> notApplicableTo(GraphState graphState) {
@@ -106,9 +115,6 @@ public class SubstrateTruffleCompilerImpl extends TruffleCompilerImpl implements
                 TypedEntrySupport.afterTruffleTier(graph);
             }
         });
-        return new TruffleTier(options,
-                        instrumentationSuite,
-                        new SubstratePostPartialEvaluationSuite(getGraalOptions(), TruffleCompilerOptions.IterativePartialEscape.getValue(options)));
     }
 
     @Override

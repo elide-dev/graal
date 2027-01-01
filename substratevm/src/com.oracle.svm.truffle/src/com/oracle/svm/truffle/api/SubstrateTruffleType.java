@@ -24,11 +24,14 @@
  */
 package com.oracle.svm.truffle.api;
 
-import com.oracle.svm.graal.meta.SubstrateType;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import jdk.vm.ci.meta.JavaKind;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.graal.meta.SubstrateType;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+
+import jdk.vm.ci.meta.JavaKind;
 
 public class SubstrateTruffleType extends SubstrateType implements TruffleType {
 
@@ -38,6 +41,13 @@ public class SubstrateTruffleType extends SubstrateType implements TruffleType {
     public SubstrateTruffleType(JavaKind kind, DynamicHub hub, boolean valueType) {
         super(kind, hub);
         this.valueType = valueType;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static SubstrateTruffleType createInGuest(int kind, DynamicHub hub, boolean valueType) {
+        var type = new SubstrateTruffleType(JavaKind.values()[kind], hub, valueType);
+        DynamicHubUtils.setMetaType(hub, type);
+        return type;
     }
 
     @Override

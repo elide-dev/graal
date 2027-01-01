@@ -191,7 +191,12 @@ public final class SubstrateOptimizedCallTarget extends OptimizedCallTarget impl
             installedCode = code;
         }
 
-        TypedEntryMethod method = code.getMethod();
+        if (SubstrateTruffleRuntime.GUEST_COMPILER) {
+            // The standard entry has the same Object[] signature for every call target. There
+            // are no specialized entries or interpreter adapters to publish.
+            return;
+        }
+        TypedEntryMethod method = (TypedEntryMethod) code.getMethod();
 
         JavaKind currentReturnKind = TypedEntrySupport.getSpecializedReturnKind(getArgumentsProfile(), getReturnProfile());
         JavaKind returnKind = method.getSignature().getReturnKind();
@@ -252,6 +257,9 @@ public final class SubstrateOptimizedCallTarget extends OptimizedCallTarget impl
 
     @Override
     public Object doInvoke(Object[] args) {
+        if (SubstrateTruffleRuntime.GUEST_COMPILER) {
+            return invokeStandardEntryOrCallBoundary(args);
+        }
         Object result;
         try {
             if (CompilerDirectives.inCompiledCode()) {
@@ -332,6 +340,21 @@ public final class SubstrateOptimizedCallTarget extends OptimizedCallTarget impl
     @Uninterruptible(reason = "Transitioning back to interruptible code", calleeMustBe = false)
     private Object invokeCallBoundary(Object[] args) {
         return callBoundary(args);
+    }
+
+    @Uninterruptible(reason = "The installed entry must remain valid until the indirect call enters the compiled root")
+    private Object invokeStandardEntryOrCallBoundary(Object[] args) {
+        long entry = installedCode.getEntryPointUninterruptible();
+        if (entry == 0) {
+            return invokeCallBoundary(args);
+        }
+        StandardEntryFunctionPointer function = Word.pointer(entry);
+        return function.invoke(this, args);
+    }
+
+    interface StandardEntryFunctionPointer extends CFunctionPointer {
+        @InvokeJavaFunctionPointer
+        Object invoke(SubstrateOptimizedCallTarget callTarget, Object[] args);
     }
 
     /**

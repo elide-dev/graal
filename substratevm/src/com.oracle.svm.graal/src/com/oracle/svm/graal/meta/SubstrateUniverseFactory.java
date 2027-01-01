@@ -35,14 +35,16 @@ import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 
 /**
- * Factory for creating method and field objects that are used for JIT compilation at image run
+ * Factory for creating type, method and field objects that are used for JIT compilation at image run
  * time. This allows Truffle to use subclasses with more data fields.
- *
- * All methods and fields are created at image build time. The factory does not cover types, because
- * {@link SubstrateType} instances can also be created at image run time.
  */
 @Platforms(Platform.HOSTED_ONLY.class)
 public class SubstrateUniverseFactory {
+
+    /** The corresponding factory for metadata constructed in a separate application VM. */
+    public GuestUniverseFactory guestFactory() {
+        return new GuestUniverseFactory();
+    }
 
     public SubstrateType createType(AnalysisType analysisType, DynamicHub hub) {
         return new SubstrateType(analysisType.getJavaKind(), hub);

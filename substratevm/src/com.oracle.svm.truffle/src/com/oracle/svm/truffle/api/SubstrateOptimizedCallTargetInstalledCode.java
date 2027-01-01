@@ -58,7 +58,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 public final class SubstrateOptimizedCallTargetInstalledCode extends InstalledCode implements SubstrateInstalledCode, OptimizedAssumptionDependency {
     private final WeakCallTargetRef<SubstrateOptimizedCallTarget> callTargetRef;
     private String nameSuffix = "";
-    private TypedEntryMethod method;
+    private ResolvedJavaMethod method;
 
     /**
      * Final subclass to ensure <code>{@link #callTargetRef}.get()</code> can be statically bound in
@@ -174,14 +174,19 @@ public final class SubstrateOptimizedCallTargetInstalledCode extends InstalledCo
     }
 
     @Override
-    public TypedEntryMethod getMethod() {
+    public ResolvedJavaMethod getMethod() {
         return method;
     }
 
     @Override
     public void setAddress(long address, long entryPoint, ResolvedJavaMethod method) {
         VMOperation.guaranteeInProgressAtSafepoint("Must be at a safepoint");
-        this.method = (TypedEntryMethod) method;
+        if (SubstrateTruffleRuntime.GUEST_COMPILER) {
+            VMError.guarantee(method instanceof SubstrateTruffleMethod && !method.isStatic() && method.getName().equals("profiledPERoot") &&
+                            method.getDeclaringClass().getName().equals("Lcom/oracle/truffle/runtime/OptimizedCallTarget;") &&
+                            method.getSignature().toMethodDescriptor().equals("([Ljava/lang/Object;)Ljava/lang/Object;"), "Unexpected Truffle guest entry signature");
+        }
+        this.method = method;
         this.address = address;
         this.entryPoint = entryPoint;
 

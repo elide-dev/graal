@@ -41,6 +41,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.CPUFeatureAccess;
 import com.oracle.svm.core.CalleeSavedRegisters;
 import com.oracle.svm.core.FrameAccess;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
@@ -58,6 +59,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
@@ -168,9 +170,12 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
             calleeSavedRegisterOffsets.put(AMD64.rbp, calleeSavedRegistersSizeInBytes);
         }
 
-        ImageSingletons.add(CalleeSavedRegisters.class,
-                        new AMD64CalleeSavedRegisters(frameRegister, calleeSavedRegisters, calleeSavedXMMRegisters, calleeSavedMaskRegisters, calleeSavedRegisterOffsets,
-                                        calleeSavedRegistersSizeInBytes, saveAreaOffsetInFrame, isRuntimeCompilationEnabled));
+        var saved = new AMD64CalleeSavedRegisters(frameRegister, calleeSavedRegisters, calleeSavedXMMRegisters, calleeSavedMaskRegisters, calleeSavedRegisterOffsets,
+                        calleeSavedRegistersSizeInBytes, saveAreaOffsetInFrame, isRuntimeCompilationEnabled);
+        ImageSingletons.add(CalleeSavedRegisters.class, saved);
+        if (isRuntimeCompilationEnabled && GuestAccess.get().isFullyIsolated()) {
+            saved.installInGuest();
+        }
         registerForDiagnostics(AMD64.rax, AMD64.rbx, AMD64.rcx, AMD64.rdx, AMD64.rbp, AMD64.rsi, AMD64.rdi, AMD64.rsp,
                         AMD64.r8, AMD64.r9, AMD64.r10, AMD64.r11, AMD64.r12, AMD64.r13, AMD64.r14, AMD64.r15);
     }
@@ -178,6 +183,49 @@ final class AMD64CalleeSavedRegisters extends CalleeSavedRegisters {
     private final List<Register> calleeSavedXMMRegisters;
     private final List<Register> calleeSavedMaskRegisters;
     private final boolean isRuntimeCompilationEnabled;
+
+    /**
+     * Runtime frame encoders need the exact save area used by the image's stubs. Transfer the
+     * layout by register number so every JVMCI register belongs to the application VM.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installInGuest() {
+        assert isRuntimeCompilationEnabled;
+        GuestAccess guest = GuestAccess.get();
+        int[] numbers = new int[calleeSavedRegisters.size()];
+        int[] offsets = new int[numbers.length];
+        for (int i = 0; i < numbers.length; i++) {
+            Register register = calleeSavedRegisters.get(i);
+            numbers[i] = register.number;
+            offsets[i] = offsetsInSaveArea.get(register);
+        }
+        var create = guest.lookupMethod(guest.lookupType(AMD64CalleeSavedRegisters.class), "createForGuest", int.class, int[].class, int[].class, int.class, int.class, boolean.class);
+        GuestImageSingletonSupport.add(CalleeSavedRegisters.class, guest.invokeStatic(create, JavaConstant.forInt(frameRegister.number),
+                        guest.getSnippetReflection().forObject(numbers), guest.getSnippetReflection().forObject(offsets),
+                        JavaConstant.forInt(saveAreaSize), JavaConstant.forInt(saveAreaOffsetInFrame), JavaConstant.forBoolean(calleeSaveable(AMD64.rbp))));
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static AMD64CalleeSavedRegisters createForGuest(int frameRegister, int[] numbers, int[] offsets, int saveAreaSize, int saveAreaOffsetInFrame, boolean rbpCalleeSaved) {
+        List<Register> saved = new ArrayList<>(numbers.length);
+        List<Register> xmm = new ArrayList<>();
+        List<Register> masks = new ArrayList<>();
+        Map<Register, Integer> offsetsInSaveArea = new HashMap<>();
+        for (int i = 0; i < numbers.length; i++) {
+            Register register = AMD64.allRegisters.get(numbers[i]);
+            saved.add(register);
+            offsetsInSaveArea.put(register, offsets[i]);
+            if (register.getRegisterCategory().equals(AMD64.XMM)) {
+                xmm.add(register);
+            } else if (register.getRegisterCategory().equals(AMD64.MASK)) {
+                masks.add(register);
+            }
+        }
+        if (rbpCalleeSaved) {
+            offsetsInSaveArea.put(AMD64.rbp, saveAreaSize);
+        }
+        return new AMD64CalleeSavedRegisters(AMD64.allRegisters.get(frameRegister), saved, xmm, masks, offsetsInSaveArea, saveAreaSize, saveAreaOffsetInFrame, true);
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private AMD64CalleeSavedRegisters(Register frameRegister, List<Register> calleeSavedRegisters, List<Register> calleeSavedXMMRegisters, List<Register> calleeSavedMaskRegisters,

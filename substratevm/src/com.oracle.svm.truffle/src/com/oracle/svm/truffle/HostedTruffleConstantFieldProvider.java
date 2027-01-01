@@ -24,9 +24,6 @@
  */
 package com.oracle.svm.truffle;
 
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
-
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.truffle.api.CompilerDirectives.CompilationFinal;
 import com.oracle.truffle.api.nodes.Node.Child;
@@ -36,7 +33,7 @@ import jdk.graal.compiler.core.common.spi.ConstantFieldProvider;
 import jdk.graal.compiler.nodes.spi.CanonicalizerTool;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
-@Platforms(Platform.HOSTED_ONLY.class)
+/** Also used while the compiled Native Image builder prepares Truffle graphs for the guest. */
 public final class HostedTruffleConstantFieldProvider implements ConstantFieldProvider {
     private final ConstantFieldProvider wrappedConstantFieldProvider;
 

@@ -248,6 +248,21 @@ public class RuntimeCompilationSupport {
         return s;
     }
 
+    /** The isolated VM receives fully resolved tables, never references to the builder scanner. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void installGuestEncoding(byte[] encoding, Object[] objects, NodeClassMap types) {
+        RuntimeCompilationSupport support = forImageBuild();
+        support.graphEncoding = encoding;
+        support.graphObjects = objects;
+        support.graphNodeTypes = types;
+        support.graphNodeTypesSize = types.size();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void installGuestMethods(SubstrateMethod[] methods) {
+        forImageBuild().methodsToCompile = methods;
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public static boolean setGraphEncoding(FeatureAccess a, byte[] graphEncoding, Object[] graphObjects, NodeClassMap graphNodeTypes) {
         RuntimeCompilationSupport support = forImageBuild();

@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.impl.Word;
@@ -44,6 +46,7 @@ import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
 import com.oracle.svm.core.graal.nodes.DirectCallEntryMethodCallTargetNode;
 import com.oracle.svm.core.graal.nodes.FloatingWordCastNode;
@@ -153,16 +156,7 @@ public abstract class NonSnippetLowerings {
             lowerings.put(ThrowBytecodeExceptionNode.class, new ThrowBytecodeExceptionLowering());
         }
 
-        lowerings.put(GetClassNode.class, new GetClassLowering());
-
-        KnownOffsets knownOffsets = KnownOffsets.forCompilation();
-        InvokeLowering invokeLowering = new InvokeLowering(runtimeConfig, verifyTypes, knownOffsets);
-        lowerings.put(InvokeNode.class, invokeLowering);
-        lowerings.put(InvokeWithExceptionNode.class, invokeLowering);
-
-        LoadMethodLowering loadMethodLowering = new LoadMethodLowering(runtimeConfig, knownOffsets);
-        lowerings.put(LoadMethodNode.class, loadMethodLowering);
-        lowerings.put(LoadMethodByIndexNode.class, loadMethodLowering);
+        new InvokeLowering(runtimeConfig, verifyTypes, KnownOffsets.forCompilation()).registerCommonLowerings(lowerings);
     }
 
     private static final EnumMap<BytecodeExceptionKind, ForeignCallDescriptor> getCachedExceptionDescriptors;
@@ -321,17 +315,46 @@ public abstract class NonSnippetLowerings {
         protected final RuntimeConfiguration runtimeConfig;
         protected final boolean verifyTypes;
         protected final KnownOffsets knownOffsets;
+        private final ForeignCallDescriptor reportVerifyTypesError;
         private final boolean isClosedTypeWorld;
-        private final boolean haveClosedTypeWorldHubLayout;
+        private final boolean useRistretto;
         private final LoadMethodTool loadMethodTool;
 
         public InvokeLowering(RuntimeConfiguration runtimeConfig, boolean verifyTypes, KnownOffsets knownOffsets) {
+            this(runtimeConfig, knownOffsets, verifyTypes ? REPORT_VERIFY_TYPES_ERROR : null, SubstrateOptions.useClosedTypeWorld(), SubstrateOptions.useClosedTypeWorldHubLayout(),
+                            SubstrateOptions.useRelativeCodePointers(), SubstrateOptions.useRistretto());
+        }
+
+        private InvokeLowering(RuntimeConfiguration runtimeConfig, KnownOffsets knownOffsets, ForeignCallDescriptor reportVerifyTypesError, boolean isClosedTypeWorld,
+                        boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers, boolean useRistretto) {
             this.runtimeConfig = runtimeConfig;
-            this.verifyTypes = verifyTypes;
+            this.reportVerifyTypesError = reportVerifyTypesError;
+            this.verifyTypes = reportVerifyTypesError != null;
             this.knownOffsets = knownOffsets;
-            this.isClosedTypeWorld = SubstrateOptions.useClosedTypeWorld();
-            this.haveClosedTypeWorldHubLayout = SubstrateOptions.useClosedTypeWorldHubLayout();
-            this.loadMethodTool = new LoadMethodTool(runtimeConfig, knownOffsets);
+            this.isClosedTypeWorld = isClosedTypeWorld;
+            this.useRistretto = useRistretto;
+            this.loadMethodTool = new LoadMethodTool(runtimeConfig, knownOffsets, haveClosedTypeWorldHubLayout, relativeCodePointers);
+        }
+
+        /**
+         * Enter through the nested class so the guest does not initialize the enclosing class's
+         * hosted exception tables. The optional verification call belongs to the guest registry.
+         */
+        @Platforms(Platform.HOSTED_ONLY.class)
+        static void registerGuestLowerings(RuntimeConfiguration runtimeConfig, ForeignCallDescriptor reportVerifyTypesError, boolean isClosedTypeWorld,
+                        boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers, boolean useRistretto) {
+            var lowerer = (SubstrateLoweringProvider) runtimeConfig.getProviders().getLowerer();
+            new InvokeLowering(runtimeConfig, KnownOffsets.singleton(), reportVerifyTypesError, isClosedTypeWorld, haveClosedTypeWorldHubLayout, relativeCodePointers, useRistretto)
+                            .registerCommonLowerings(lowerer.getLowerings());
+        }
+
+        private void registerCommonLowerings(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+            lowerings.put(GetClassNode.class, new GetClassLowering());
+            lowerings.put(InvokeNode.class, this);
+            lowerings.put(InvokeWithExceptionNode.class, this);
+            LoadMethodLowering loadMethodLowering = new LoadMethodLowering(loadMethodTool);
+            lowerings.put(LoadMethodNode.class, loadMethodLowering);
+            lowerings.put(LoadMethodByIndexNode.class, loadMethodLowering);
         }
 
         @Override
@@ -394,7 +417,7 @@ public abstract class NonSnippetLowerings {
                         errorMessage = "Invoke (method name not added because message must be a compile-time constant)";
                     }
                     ConstantNode errorConstant = ConstantNode.forConstant(tool.getConstantReflection().forString(errorMessage), tool.getMetaAccess(), graph);
-                    ForeignCallNode reportError = graph.add(new ForeignCallNode(REPORT_VERIFY_TYPES_ERROR, opaqueReceiver, errorConstant));
+                    ForeignCallNode reportError = graph.add(new ForeignCallNode(reportVerifyTypesError, opaqueReceiver, errorConstant));
                     reportError.setStateAfter(invoke.stateAfter().duplicateModifiedDuringCall(invoke.bci(), node.getStackKind()));
                     failingBegin.setNext(reportError);
                     reportError.setNext(graph.add(new LoweredDeadEndNode()));
@@ -446,7 +469,7 @@ public abstract class NonSnippetLowerings {
                              * be removed by a subsequent dead code elimination pass.
                              */
                             loweredCallTarget = createUnreachableCallTarget(tool, node, parameters, callTarget.returnStamp(), signature, method, callType, invokeKind);
-                        } else if (!SubstrateBackend.isAOTCompilation() && SubstrateOptions.useRistretto()) {
+                        } else if (!SubstrateBackend.isAOTCompilation() && useRistretto) {
                             /*
                              * The target method is not included in the image. However, a
                              * runtime-loaded variant of it is.
@@ -549,7 +572,7 @@ public abstract class NonSnippetLowerings {
                              * Directly lower to a call based on the raw address, no offset address
                              * required.
                              */
-                            assert SubstrateOptions.useRistretto();
+                            assert useRistretto;
                             final long untrackedMethodAdr = rawAdrConstant.rawValue();
                             GraalError.guarantee(untrackedMethodAdr != 0L, "runtime-loaded method has no valid entry point: %s", targetMethod);
                             final ValueNode base = graph.addWithoutUnique(new FloatingWordCastNode(tool.getStampProvider().createMethodStamp(), ConstantNode.forLong(untrackedMethodAdr, graph)));
@@ -575,7 +598,7 @@ public abstract class NonSnippetLowerings {
                     nodesToLower.add(hub);
 
                     LoadOpenTypeWorldDispatchTableStartingOffset openWorldDispatchTableOffset = null;
-                    if (!haveClosedTypeWorldHubLayout) {
+                    if (!loadMethodTool.haveClosedTypeWorldHubLayout) {
                         openWorldDispatchTableOffset = graph.add(new LoadOpenTypeWorldDispatchTableStartingOffset(hub, method));
                         graph.addBeforeFixed(node, openWorldDispatchTableOffset);
                         nodesToLower.add(openWorldDispatchTableOffset);
@@ -632,11 +655,9 @@ public abstract class NonSnippetLowerings {
 
     static final class LoadMethodLowering implements NodeLoweringProvider<FixedWithNextNode> {
         private final LoadMethodTool loadTool;
-        private final boolean haveClosedWorldHubLayout;
 
-        LoadMethodLowering(RuntimeConfiguration runtimeConfig, KnownOffsets knownOffsets) {
-            this.loadTool = new LoadMethodTool(runtimeConfig, knownOffsets);
-            this.haveClosedWorldHubLayout = SubstrateOptions.useClosedTypeWorldHubLayout();
+        LoadMethodLowering(LoadMethodTool loadTool) {
+            this.loadTool = loadTool;
         }
 
         @Override
@@ -654,7 +675,7 @@ public abstract class NonSnippetLowerings {
             int vtableIndex = method.getVTableIndex();
             ConstantNode vtableIndexNode = ConstantNode.forIntegerKind(loadTool.runtimeConfig.getProviders().getWordTypes().getWordKind(), vtableIndex, graph);
             LoadOpenTypeWorldDispatchTableStartingOffset tableStartOffset = null;
-            if (!haveClosedWorldHubLayout) {
+            if (!loadTool.haveClosedTypeWorldHubLayout) {
                 tableStartOffset = graph.add(new LoadOpenTypeWorldDispatchTableStartingOffset(node.getHub(), method));
             }
             lowerLoadMethod(node, node.getHub(), tool, vtableIndexNode, tableStartOffset);
@@ -662,7 +683,7 @@ public abstract class NonSnippetLowerings {
 
         private void lowerLoadMethodByIndexNode(LoadMethodByIndexNode node, LoweringTool tool) {
             LoadOpenTypeWorldDispatchTableStartingOffset tableStartOffset = null;
-            if (!haveClosedWorldHubLayout) {
+            if (!loadTool.haveClosedTypeWorldHubLayout) {
                 tableStartOffset = node.graph().add(new LoadOpenTypeWorldDispatchTableStartingOffset(node.getHub(), node.getInterfaceID()));
             }
             lowerLoadMethod(node, node.getHub(), tool, node.getVTableIndex(), tableStartOffset);
@@ -688,12 +709,14 @@ public abstract class NonSnippetLowerings {
     static final class LoadMethodTool {
         private final RuntimeConfiguration runtimeConfig;
         private final KnownOffsets knownOffsets;
+        private final boolean haveClosedTypeWorldHubLayout;
         private final boolean relativeCodePointers;
 
-        LoadMethodTool(RuntimeConfiguration runtimeConfig, KnownOffsets knownOffsets) {
+        LoadMethodTool(RuntimeConfiguration runtimeConfig, KnownOffsets knownOffsets, boolean haveClosedTypeWorldHubLayout, boolean relativeCodePointers) {
             this.runtimeConfig = runtimeConfig;
             this.knownOffsets = knownOffsets;
-            this.relativeCodePointers = SubstrateOptions.useRelativeCodePointers();
+            this.haveClosedTypeWorldHubLayout = haveClosedTypeWorldHubLayout;
+            this.relativeCodePointers = relativeCodePointers;
         }
 
         ValueNode createVirtualMethodAddressLoad(FixedNode prependTo, ValueNode hub, LoadOpenTypeWorldDispatchTableStartingOffset openWorldDispatchTableOffset, ValueNode vtableIndex) {
@@ -706,7 +729,7 @@ public abstract class NonSnippetLowerings {
             ValueNode vtableEntryOffset = graph.unique(new MulNode(vtableIndexWord, entrySize));
 
             ValueNode baseOffset;
-            assert SubstrateOptions.useClosedTypeWorldHubLayout() == (openWorldDispatchTableOffset == null);
+            assert haveClosedTypeWorldHubLayout == (openWorldDispatchTableOffset == null);
             if (openWorldDispatchTableOffset != null) {
                 baseOffset = openWorldDispatchTableOffset;
             } else {

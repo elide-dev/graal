@@ -81,11 +81,13 @@ public class FeatureHandler extends FeatureHandlerBase {
     // entire hierarchy. The application build must still evaluate each feature's configuration.
     private static Class<?>[] builderCandidates;
     private static Class<?> builderTruffleBase;
+    private static Class<?> builderTruffleJit;
 
     // These explicit features ship in the builder module path. Never resolve arbitrary feature
     // names against the builder loader, even when a class of the same name exists in both VMs.
     private static final String TRUFFLE_BASE = "com.oracle.svm.truffle.TruffleBaseFeature";
     private static final String TRUFFLE_JIT = "com.oracle.svm.truffle.TruffleFeature";
+    private static final String ISOLATED_TRUFFLE_JIT = "com.oracle.svm.truffle.IsolatedTruffleFeature";
     private static final String TRUFFLE_JFR = "com.oracle.svm.truffle.TruffleJFRFeature";
 
     private static LinkedHashSet<Class<?>> discover(ImageClassLoader loader) {
@@ -102,8 +104,13 @@ public class FeatureHandler extends FeatureHandlerBase {
             RuntimeReflection.registerForReflectiveInstantiation(truffleBase);
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(FeatureHandler.class, "builderTruffleBase"), (receiver, original) -> truffleBase);
         }
-        if (SubstrateOptions.useRistretto()) {
-            ((FeatureImpl.BeforeAnalysisAccessImpl) access).getFeatureHandler().registerRistrettoDependencies();
+        Class<?> truffleJit = access.findClassByName(ISOLATED_TRUFFLE_JIT);
+        if (truffleJit != null) {
+            RuntimeReflection.registerForReflectiveInstantiation(truffleJit);
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(FeatureHandler.class, "builderTruffleJit"), (receiver, original) -> truffleJit);
+        }
+        if (SubstrateOptions.useRistretto() || truffleJit != null) {
+            ((FeatureImpl.BeforeAnalysisAccessImpl) access).getFeatureHandler().registerCompilerDependencies();
         }
         Class<?>[] candidates = discover(loader).toArray(Class<?>[]::new);
         for (Class<?> candidate : candidates) {
@@ -114,13 +121,13 @@ public class FeatureHandler extends FeatureHandlerBase {
         access.registerFieldValueTransformer(ReflectionUtil.lookupField(FeatureHandler.class, "builderCandidates"), (receiver, original) -> candidates);
     }
 
-    private void registerRistrettoDependencies() {
-        // The compiler features required by Ristretto are not automatic features. Follow the
+    private void registerCompilerDependencies() {
+        // The compiler features required by Ristretto and Truffle are not automatic features. Follow the
         // bootstrap graph in reverse registration order (dependents before dependencies).
         // Only constructors cross into the generator. Each application creates fresh features.
         var required = new LinkedHashSet<Class<?>>();
         for (Feature feature : featureInstances.reversed()) {
-            if (feature.getClass().getName().equals(NativeBuilderFeatures.RISTRETTO_FEATURE) || required.contains(feature.getClass())) {
+            if (feature.getClass().getName().equals(NativeBuilderFeatures.RISTRETTO_FEATURE) || feature.getClass().getName().equals(TRUFFLE_JIT) || required.contains(feature.getClass())) {
                 required.addAll(feature.getRequiredFeatures());
             }
         }
@@ -199,20 +206,26 @@ public class FeatureHandler extends FeatureHandlerBase {
 
         if (GuestAccess.get().isFullyIsolated()) {
             for (String featureName : Options.userEnabledFeatures()) {
-                if (TRUFFLE_JIT.equals(featureName) || TRUFFLE_JFR.equals(featureName)) {
-                    // truffle-runtime requests both features even for an interpreter-only target.
-                    // The runtime used to execute Espresso says nothing about the target runtime.
-                    GuestAccess guest = GuestAccess.get();
-                    var property = guest.lookupMethod(guest.lookupType(System.class), "getProperty", String.class);
-                    var runtime = guest.invokeStatic(property, guest.asGuestString("truffle.TruffleRuntime"));
-                    UserError.guarantee(!runtime.isNull() && "com.oracle.truffle.api.impl.DefaultTruffleRuntime".equals(guest.asHostString(runtime)),
-                                    "Isolated Truffle images currently require -Dtruffle.TruffleRuntime=com.oracle.truffle.api.impl.DefaultTruffleRuntime");
+                if (TRUFFLE_JFR.equals(featureName)) {
+                    // The truffle-runtime module requests this even when JFR is disabled.
                     continue;
                 }
-                if (TRUFFLE_BASE.equals(featureName)) {
-                    Class<?> feature = ImageInfo.inImageRuntimeCode() ? builderTruffleBase : ReflectionUtil.lookupClass(true, featureName);
+                if (TRUFFLE_BASE.equals(featureName) || TRUFFLE_JIT.equals(featureName)) {
+                    boolean jit = TRUFFLE_JIT.equals(featureName);
+                    if (jit) {
+                        // The builder may itself be running Espresso with either Truffle runtime.
+                        GuestAccess guest = GuestAccess.get();
+                        var property = guest.lookupMethod(guest.lookupType(System.class), "getProperty", String.class);
+                        var runtime = guest.invokeStatic(property, guest.asGuestString("truffle.TruffleRuntime"));
+                        String selected = runtime.isNull() ? null : guest.asHostString(runtime);
+                        if ("com.oracle.truffle.api.impl.DefaultTruffleRuntime".equals(selected)) {
+                            continue;
+                        }
+                        UserError.guarantee(selected != null && selected.equals("com.oracle.svm.truffle.api.SubstrateTruffleRuntime"), "Unsupported isolated Truffle runtime: %s", selected);
+                    }
+                    Class<?> feature = ImageInfo.inImageRuntimeCode() ? (jit ? builderTruffleJit : builderTruffleBase) : ReflectionUtil.lookupClass(true, jit ? ISOLATED_TRUFFLE_JIT : TRUFFLE_BASE);
                     UserError.guarantee(feature != null, "Truffle feature %s requires truffle-runtime-svm on the builder module path.", featureName);
-                    registerFeature(feature, specificClassProvider, access, onRegistrationAccess, true, printFeatures);
+                    registerFeature(feature, specificClassProvider, access, onRegistrationAccess, false, printFeatures);
                     continue;
                 }
                 if (guestFeatureDispatch == null) {

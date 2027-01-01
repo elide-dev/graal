@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,6 +29,7 @@ import static com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets.GC_
 import java.util.Arrays;
 import java.util.Map;
 
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.LocationIdentity;
@@ -68,10 +69,22 @@ public final class SafepointSnippets extends SubstrateTemplates implements Snipp
 
     private final SnippetInfo safepoint;
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static SnippetInfo getRuntimeSnippet(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        var lowering = (SafepointLowering) lowerings.get(SafepointNode.class);
+        return lowering == null ? null : lowering.snippetInfo();
+    }
+
     SafepointSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        this(options, providers, lowerings, null);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public SafepointSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, SnippetInfo registeredSnippet) {
         super(options, providers);
 
-        this.safepoint = snippet(providers, SafepointSnippets.class, "safepointSnippet", getKilledLocations(providers.getMetaAccess().lookupJavaField(MemoryArenaValidInScopeNode.STATE_FIELD)));
+        this.safepoint = registeredSnippet != null ? registeredSnippet
+                        : snippet(providers, SafepointSnippets.class, "safepointSnippet", getKilledLocations(providers.getMetaAccess().lookupJavaField(MemoryArenaValidInScopeNode.STATE_FIELD)));
         lowerings.put(SafepointNode.class, new SafepointLowering());
     }
 
@@ -100,6 +113,11 @@ public final class SafepointSnippets extends SubstrateTemplates implements Snipp
     private static native void callSlowPathSafepointCheck(@ConstantNodeParameter ForeignCallDescriptor descriptor);
 
     class SafepointLowering implements NodeLoweringProvider<SafepointNode> {
+        @Platforms(Platform.HOSTED_ONLY.class)
+        SnippetInfo snippetInfo() {
+            return safepoint;
+        }
+
         @Override
         public void lower(SafepointNode node, LoweringTool tool) {
             if (tool.getLoweringStage() == LoweringTool.StandardLoweringStage.LOW_TIER) {

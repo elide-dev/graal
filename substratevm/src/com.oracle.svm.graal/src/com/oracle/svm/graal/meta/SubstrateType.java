@@ -357,7 +357,8 @@ public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnn
 
     @Override
     public boolean isJavaLangObject() {
-        return DynamicHub.toClass(hub) == Object.class;
+        // ObjectStamp normalizes its type while the guest still has separate hubs and mirrors.
+        return (SubstrateUtil.HOSTED ? hub.getHostedJavaClass() : DynamicHub.toClass(hub)) == Object.class;
     }
 
     @Override
