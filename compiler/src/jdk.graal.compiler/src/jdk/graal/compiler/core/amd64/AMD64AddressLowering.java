@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -106,21 +106,37 @@ public class AMD64AddressLowering extends AddressLowering {
         }
 
         if (ret.getIndex() instanceof IntegerConvertNode<?> extend && (extend instanceof SignExtendNode || extend instanceof ZeroExtendNode) &&
-                        extend.getInputBits() == Integer.SIZE && extend.getResultBits() == ADDRESS_BITS &&
-                        extend.getValue() instanceof LeftShiftNode shift && shift.getY().isConstant()) {
-            int distance = shift.getConstantShiftAmount();
-            int scale = ret.getScale().log2 + distance;
-            // Move the scale outside the extension only when no significant bit is discarded.
-            // Keep the extension itself, since an address must still have a 64-bit index.
-            if (distance > 0 && AMD64Address.isScaleShiftSupported(scale) && shift.getX().stamp(NodeView.DEFAULT) instanceof IntegerStamp stamp && stamp.getBits() == Integer.SIZE) {
+                        extend.getInputBits() == Integer.SIZE && extend.getResultBits() == ADDRESS_BITS) {
+            if (extend.getValue() instanceof AddNode add && add.getClass() == AddNode.class && add.getY().isJavaConstant() &&
+                            add.getX().stamp(NodeView.DEFAULT) instanceof IntegerStamp stamp) {
+                // After scaling an unrolled access, extend(i + lane) can share extend(i) with
+                // the other lanes only if the addition cannot wrap across the extension boundary.
+                long delta = add.getY().asJavaConstant().asInt();
                 boolean signed = extend instanceof SignExtendNode;
-                long min = signed ? Integer.MIN_VALUE >> distance : 0;
-                long max = signed ? Integer.MAX_VALUE >> distance : 0xffff_ffffL >> distance;
-                if (stamp.lowerBound() >= min && stamp.upperBound() <= max) {
-                    ValueNode index = signed ? new SignExtendNode(shift.getX(), ADDRESS_BITS) : new ZeroExtendNode(shift.getX(), ADDRESS_BITS);
+                long min = signed ? Integer.MIN_VALUE : 0;
+                long max = signed ? Integer.MAX_VALUE : 0xffff_ffffL;
+                if ((signed || stamp.lowerBound() >= 0) && stamp.lowerBound() + delta >= min && stamp.upperBound() + delta <= max &&
+                                updateDisplacement(ret, delta << ret.getScale().log2, isIndexNegated)) {
+                    ValueNode index = signed ? new SignExtendNode(add.getX(), ADDRESS_BITS) : new ZeroExtendNode(add.getX(), ADDRESS_BITS);
                     ret.setIndex(graph.addOrUniqueWithInputs(index));
-                    ret.setScale(Stride.fromLog2(scale));
                     return true;
+                }
+            }
+            if (extend.getValue() instanceof LeftShiftNode shift && shift.getY().isConstant()) {
+                int distance = shift.getConstantShiftAmount();
+                int scale = ret.getScale().log2 + distance;
+                // Move the scale outside the extension only when no significant bit is discarded.
+                // Keep the extension itself, since an address must still have a 64-bit index.
+                if (distance > 0 && AMD64Address.isScaleShiftSupported(scale) && shift.getX().stamp(NodeView.DEFAULT) instanceof IntegerStamp stamp && stamp.getBits() == Integer.SIZE) {
+                    boolean signed = extend instanceof SignExtendNode;
+                    long min = signed ? Integer.MIN_VALUE >> distance : 0;
+                    long max = signed ? Integer.MAX_VALUE >> distance : 0xffff_ffffL >> distance;
+                    if (stamp.lowerBound() >= min && stamp.upperBound() <= max) {
+                        ValueNode index = signed ? new SignExtendNode(shift.getX(), ADDRESS_BITS) : new ZeroExtendNode(shift.getX(), ADDRESS_BITS);
+                        ret.setIndex(graph.addOrUniqueWithInputs(index));
+                        ret.setScale(Stride.fromLog2(scale));
+                        return true;
+                    }
                 }
             }
         }

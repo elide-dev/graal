@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -87,6 +87,41 @@ public class AMD64AddressLoweringTest extends GraalCompilerTest {
         ValueNode expected = fold ? graph.addOrUniqueWithInputs(signed ? new SignExtendNode(index, 64) : new ZeroExtendNode(index, 64)) : offset;
         AddressNode address = lowering.lower(graph.unique(const64(16)), offset);
         assertAddress(address, null, expected, fold ? Stride.S8 : Stride.S1, 16);
+    }
+
+    @Test
+    public void unrolledExtendedOffsets() {
+        ValueNode index = graph.addWithoutUnique(new ParameterNode(0, StampPair.createSingle(StampFactory.forInteger(JavaKind.Int, 0, 124))));
+        for (boolean signed : new boolean[]{false, true}) {
+            ValueNode expected = graph.addOrUniqueWithInputs(signed ? new SignExtendNode(index, 64) : new ZeroExtendNode(index, 64));
+            for (int lane = 0; lane < 4; lane++) {
+                ValueNode element = graph.addOrUniqueWithInputs(new AddNode(index, const32(lane)));
+                ValueNode bytes = graph.addOrUniqueWithInputs(new LeftShiftNode(element, const32(3)));
+                ValueNode offset = graph.addOrUniqueWithInputs(signed ? new SignExtendNode(bytes, 64) : new ZeroExtendNode(bytes, 64));
+                assertAddress(lowering.lower(graph.unique(const64(16)), offset), null, expected, Stride.S8, 16 + lane * 8);
+            }
+        }
+    }
+
+    @Test
+    public void extendedIndexBoundaries() {
+        checkExtendedAdd(true, Integer.MAX_VALUE, 1, 0, false);
+        checkExtendedAdd(true, Integer.MIN_VALUE, -1, 0, false);
+        checkExtendedAdd(true, Integer.MIN_VALUE + 1, -1, 0, true);
+        checkExtendedAdd(false, 0, -1, 0, false);
+        checkExtendedAdd(false, -1, 1, 0, false);
+        checkExtendedAdd(false, Integer.MAX_VALUE, 1, 0, true);
+        checkExtendedAdd(false, 1, -1, 0, true);
+        checkExtendedAdd(true, 0, 1, Integer.MAX_VALUE, false);
+        checkExtendedAdd(true, 0, -1, Integer.MIN_VALUE, false);
+    }
+
+    private void checkExtendedAdd(boolean signed, int edge, int delta, int displacement, boolean fold) {
+        ValueNode index = graph.addWithoutUnique(new ParameterNode(0, StampPair.createSingle(StampFactory.forInteger(JavaKind.Int, edge, edge))));
+        ValueNode add = graph.addOrUniqueWithInputs(new AddNode(index, const32(delta)));
+        ValueNode offset = graph.addOrUniqueWithInputs(signed ? new SignExtendNode(add, 64) : new ZeroExtendNode(add, 64));
+        ValueNode expected = fold ? graph.addOrUniqueWithInputs(signed ? new SignExtendNode(index, 64) : new ZeroExtendNode(index, 64)) : offset;
+        assertAddress(lowering.lower(graph.unique(const64(displacement)), offset), null, expected, Stride.S1, fold ? displacement + delta : displacement);
     }
 
     @Test
