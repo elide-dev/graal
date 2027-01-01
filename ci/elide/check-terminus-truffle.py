@@ -1,7 +1,9 @@
-"""Build and execute an interpreter-only Truffle call target in an isolated image."""
+"""Build and execute a Truffle call target with the isolated or reference image builder."""
 
 import argparse
+import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 
@@ -65,14 +67,30 @@ public final class Example extends TruffleLanguage<TruffleLanguage.Env> {
 """
 
 
-def check(home, work, native, processor):
+def check(home, work, native, processor, *, reference=False, guest_jit=False):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
     inputs = work / "inputs"
     inputs.mkdir()
-    modules = ["--module-path", home / "lib/truffle/truffle-api.jar", "--add-modules", "org.graalvm.truffle"]
-    if processor:
+    jars = ["truffle-api.jar"]
+    roots = ["org.graalvm.truffle"]
+    runtime = "com.oracle.truffle.api.impl.DefaultTruffleRuntime"
+    if guest_jit:
+        jars += ["truffle-runtime.jar", "truffle-compiler.jar", "jniutils.jar"]
+        roots.append("org.graalvm.truffle.runtime")
+        runtime = "com.oracle.svm.truffle.api.SubstrateTruffleRuntime"
+    module_path = os.pathsep.join(str(home / "lib/truffle" / jar) for jar in jars)
+    modules = ["--module-path", module_path, "--add-modules", ",".join(roots)]
+    if guest_jit:
+        # Share the Rote probe's runtime identity, inCompiledCode and invalidation checks.
+        # Only the generated executable can satisfy them, even when Espresso itself has a JIT.
+        source = inputs / "TruffleProbe.java"
+        probe = runpy.run_path(str(Path(__file__).with_name("check-rote-truffle.py")))
+        source.write_text(probe["SOURCE"], encoding="utf-8")
+        run(home / "bin/javac", *modules, "-proc:none", source)
+        main, expected = "TruffleProbe", "Truffle compiled, deoptimized and recompiled"
+    elif processor:
         source = inputs / "Example.java"
         source.write_text(LANGUAGE, encoding="utf-8")
         run(home / "bin/javac", *modules, "-processorpath", processor, "-d", inputs, source)
@@ -84,10 +102,12 @@ def check(home, work, native, processor):
         main, expected = "TruffleSmoke", "Interpreted = 42"
     driver = home / "bin/native-image"
     options = [
-        "-Dorg.graalvm.nativeimage.vmaccess.name=espresso",
-        "-Dtruffle.TruffleRuntime=com.oracle.truffle.api.impl.DefaultTruffleRuntime",
+        *([] if reference else ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso"]),
+        f"-Dtruffle.TruffleRuntime={runtime}",
         "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime",
+        *(["-H:-SupportCompileInIsolates"] if guest_jit else []),
         "-H:+RelativeCodePointers", "-H:-UnlockExperimentalVMOptions", *modules,
+        *(["--initialize-at-build-time=TruffleProbe"] if guest_jit else []),
         *(["--initialize-at-build-time=demo"] if processor else []),
         "-Ob", "-cp", inputs, "-o", "truffle-smoke", main,
     ]
@@ -98,8 +118,9 @@ def check(home, work, native, processor):
         copy_without_hotspot(home, target)
         generate_with_jit(run, home, target, args, work)
     else:
-        run(driver, "-J-Dtruffle.UseFallbackRuntime=true", *options)
-    output = run(work / "truffle-smoke", stdout=subprocess.PIPE).stdout.strip()
+        host_options = [] if reference else ["-J-Dtruffle.UseFallbackRuntime=true"]
+        run(driver, *host_options, *options)
+    output = run(work / "truffle-smoke", stdout=subprocess.PIPE, timeout=120 if guest_jit else None).stdout.strip()
     if output != expected:
         raise RuntimeError(f"Unexpected Truffle output: {output!r}")
     print(output)
@@ -108,9 +129,14 @@ def check(home, work, native, processor):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path)
-    parser.add_argument("--native-builder", action="store_true")
-    parser.add_argument("--language-processor", type=Path, metavar="JAR",
-                        help="Use truffle-dsl-processor.jar to register a language and exercise Context.eval")
+    builder = parser.add_mutually_exclusive_group()
+    builder.add_argument("--native-builder", action="store_true", help="Run the generator against a JDK without HotSpot")
+    builder.add_argument("--reference", action="store_true", help="Use the conventional Native Image builder")
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--guest-jit", action="store_true", help="Require the target to compile, deoptimize and recompile a Truffle root")
+    probe.add_argument("--language-processor", type=Path, metavar="JAR",
+                       help="Use truffle-dsl-processor.jar to register a language and exercise Context.eval")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-truffle-") as tmp:
-        check(args.home.resolve(), Path(tmp), args.native_builder, args.language_processor.resolve() if args.language_processor else None)
+        processor = args.language_processor.resolve() if args.language_processor else None
+        check(args.home.resolve(), Path(tmp), args.native_builder, processor, reference=args.reference, guest_jit=args.guest_jit)
