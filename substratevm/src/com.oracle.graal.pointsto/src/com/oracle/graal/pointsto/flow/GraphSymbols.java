@@ -442,16 +442,25 @@ public final class GraphSymbols {
             case CLASS_LITERAL -> {
                 AnalysisType type = (AnalysisType) resolve(in.readUTF());
                 Object literal = type == null ? null : classLiterals.get(type);
-                yield literal == AMBIGUOUS ? null : literal;
+                if (literal == AMBIGUOUS) {
+                    yield null;
+                }
+                yield literal;
             }
             case LOCATION -> {
                 AnalysisField field = (AnalysisField) resolve(in.readUTF());
                 boolean immutable = in.readBoolean();
-                yield field == null ? null : new FieldLocationIdentity(field, immutable);
+                if (field == null) {
+                    yield null;
+                }
+                yield new FieldLocationIdentity(field, immutable);
             }
             case BYTECODE -> {
                 AnalysisMethod method = (AnalysisMethod) resolve(in.readUTF());
-                yield method == null ? null : new ResolvedJavaMethodBytecode(method);
+                if (method == null) {
+                    yield null;
+                }
+                yield new ResolvedJavaMethodBytecode(method);
             }
             case BRANCH -> BranchProbabilityData.create(in.readDouble(), ProfileSource.valueOf(in.readUTF()));
             case ENUM -> {
@@ -488,7 +497,10 @@ public final class GraphSymbols {
                 Stamp trusted = readStamp(in);
                 boolean hasUnchecked = in.readBoolean();
                 Stamp unchecked = hasUnchecked ? readStamp(in) : null;
-                yield trusted == null || (hasUnchecked && unchecked == null) ? null : StampPair.create(trusted, unchecked);
+                if (trusted == null || (hasUnchecked && unchecked == null)) {
+                    yield null;
+                }
+                yield StampPair.create(trusted, unchecked);
             }
             case FIELDS -> {
                 int count = in.readInt();
@@ -501,7 +513,10 @@ public final class GraphSymbols {
                     fields[i] = (AnalysisField) resolve(in.readUTF());
                     complete &= fields[i] != null;
                 }
-                yield complete ? fields : null;
+                if (!complete) {
+                    yield null;
+                }
+                yield fields;
             }
             default -> throw new IOException("Unknown symbolic graph binding");
         };
