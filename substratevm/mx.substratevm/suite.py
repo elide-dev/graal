@@ -3606,8 +3606,9 @@ suite = {
                 "TRUFFLE_RUNTIME_SVM" : {
                     "truffle" : [
                         "HasStackSpaceCheck", "NeedsAllEncodings", "SubstrateTruffleCompilationIdentifier", "SubstrateTruffleCompilationIdentifier.1",
+                        "Target_com_oracle_truffle_api_staticobject_StaticShape_Builder", "Target_com_oracle_truffle_api_staticobject_StaticShape_Builder.ExceptionCache",
                         "Target_com_oracle_truffle_runtime_OptimizedCallTarget",
-                        "Target_com_oracle_truffle_runtime_OptimizedCallTarget.TransformToTrue", "TruffleJitEnabled", "TruffleSupport",
+                        "Target_com_oracle_truffle_runtime_OptimizedCallTarget.TransformToTrue", "TruffleJitEnabled", "TruffleStaticObjectsEnabled", "TruffleSupport",
                     ],
                     "truffle.api" : [
                         "DeoptAnchorNode", "DeoptimizedResultException", "SubstrateCompilableTruffleAST", "SubstrateFastThreadLocal",
