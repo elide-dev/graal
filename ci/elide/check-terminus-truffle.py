@@ -29,21 +29,67 @@ public final class TruffleSmoke {
 """
 
 
-def check(home, work, native):
+LANGUAGE = """\
+package demo;
+
+import com.oracle.truffle.api.CallTarget;
+import com.oracle.truffle.api.TruffleLanguage;
+import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.nodes.RootNode;
+import org.graalvm.polyglot.Context;
+
+@TruffleLanguage.Registration(id = "answer", name = "Answer", version = "1")
+public final class Example extends TruffleLanguage<TruffleLanguage.Env> {
+    @Override
+    protected Env createContext(Env env) {
+        return env;
+    }
+
+    @Override
+    protected CallTarget parse(ParsingRequest request) {
+        int n = Integer.parseInt(request.getSource().getCharacters().toString());
+        return new RootNode(this) {
+            @Override
+            public Object execute(VirtualFrame frame) {
+                return n + 1;
+            }
+        }.getCallTarget();
+    }
+
+    public static void main(String[] args) {
+        try (var context = Context.create("answer")) {
+            System.out.println(context.eval("answer", "41").asInt());
+        }
+    }
+}
+"""
+
+
+def check(home, work, native, processor):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
-    source = work / "TruffleSmoke.java"
-    source.write_text(SOURCE, encoding="utf-8")
+    inputs = work / "inputs"
+    inputs.mkdir()
     modules = ["--module-path", home / "lib/truffle/truffle-api.jar", "--add-modules", "org.graalvm.truffle"]
-    run(home / "bin/javac", *modules, source)
+    if processor:
+        source = inputs / "Example.java"
+        source.write_text(LANGUAGE, encoding="utf-8")
+        run(home / "bin/javac", *modules, "-processorpath", processor, "-d", inputs, source)
+        main, expected = "demo.Example", "42"
+    else:
+        source = inputs / "TruffleSmoke.java"
+        source.write_text(SOURCE, encoding="utf-8")
+        run(home / "bin/javac", *modules, source)
+        main, expected = "TruffleSmoke", "Interpreted = 42"
     driver = home / "bin/native-image"
     options = [
         "-Dorg.graalvm.nativeimage.vmaccess.name=espresso",
         "-Dtruffle.TruffleRuntime=com.oracle.truffle.api.impl.DefaultTruffleRuntime",
         "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime",
         "-H:+RelativeCodePointers", "-H:-UnlockExperimentalVMOptions", *modules,
-        "-Ob", "-cp", work, "-o", "truffle-smoke", "TruffleSmoke",
+        *(["--initialize-at-build-time=demo"] if processor else []),
+        "-Ob", "-cp", inputs, "-o", "truffle-smoke", main,
     ]
     if native:
         args = generator_args(run, driver, options)
@@ -54,7 +100,7 @@ def check(home, work, native):
     else:
         run(driver, "-J-Dtruffle.UseFallbackRuntime=true", *options)
     output = run(work / "truffle-smoke", stdout=subprocess.PIPE).stdout.strip()
-    if output != "Interpreted = 42":
+    if output != expected:
         raise RuntimeError(f"Unexpected Truffle output: {output!r}")
     print(output)
 
@@ -63,6 +109,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path)
     parser.add_argument("--native-builder", action="store_true")
+    parser.add_argument("--language-processor", type=Path, metavar="JAR",
+                        help="Use truffle-dsl-processor.jar to register a language and exercise Context.eval")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-truffle-") as tmp:
-        check(args.home.resolve(), Path(tmp), args.native_builder)
+        check(args.home.resolve(), Path(tmp), args.native_builder, args.language_processor.resolve() if args.language_processor else None)
