@@ -27,9 +27,14 @@ package com.oracle.svm.core.jdk;
 
 import java.util.function.BooleanSupplier;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+/** Evaluate the image's vector option and module graph when selecting features and substitutions. */
+@Platforms(Platform.HOSTED_ONLY.class)
 public final class VectorAPIEnabled implements BooleanSupplier {
 
     private static final String VECTOR_API_MODULE_NAME = "jdk.incubator.vector";

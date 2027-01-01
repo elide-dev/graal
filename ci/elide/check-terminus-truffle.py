@@ -108,6 +108,9 @@ def check(home, work, native, processor, *, reference=False, guest_jit=False):
         # Exercise the engine distribution's external resources path as well as the default
         # embedded mode covered by the interpreter and language probes.
         *(["-H:+CopyLanguageResources", "-H:-IncludeLanguageResources"] if guest_jit else []),
+        # The application can resolve the vector module while declining its hosted intrinsics.
+        # A native builder must honor the target option even when bootstrapped with the default.
+        *(["--add-modules=jdk.incubator.vector", "-H:-VectorAPISupport"] if guest_jit else []),
         # The root must still compile when its callee cannot participate in partial evaluation.
         *(["-H:-SupportCompileInIsolates", "-Dprobe.checkBoundary=true",
            "-H:TruffleRuntimeCompilationExcludes=TruffleProbe.excluded"] if guest_jit else []),
