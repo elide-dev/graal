@@ -25,6 +25,7 @@
 package com.oracle.svm.graal.hosted.runtimecompilation;
 
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.Map;
 
 import org.graalvm.word.LocationIdentity;
@@ -33,6 +34,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateBasicLoweringProvider;
 import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
+import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.snippets.NonSnippetLowerings;
 import com.oracle.svm.core.graal.snippets.SafepointSnippets;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
@@ -42,6 +44,9 @@ import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
+import jdk.graal.compiler.graph.Node;
+import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode;
+import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode.BytecodeExceptionKind;
 import jdk.graal.compiler.nodes.spi.SnippetParameterInfo;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.vm.ci.meta.JavaConstant;
@@ -78,10 +83,28 @@ final class GuestCompilerLowerings {
         guest.invokeStatic(install, config, stack, safepoint);
         var common = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.InvokeLowering.class), "registerGuestLowerings", RuntimeConfiguration.class,
                         ForeignCallDescriptor.class, boolean.class, boolean.class, boolean.class);
-        var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
+        var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
         guest.invokeStatic(common, config, verifyError, JavaConstant.forBoolean(SubstrateOptions.useClosedTypeWorld()), JavaConstant.forBoolean(SubstrateOptions.useClosedTypeWorldHubLayout()),
                         JavaConstant.forBoolean(SubstrateOptions.useRelativeCodePointers()));
+        if (source.getLowerings().containsKey(BytecodeExceptionNode.class)) {
+            var exceptions = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.class), "registerGuestExceptionLowerings", RuntimeConfiguration.class, EnumMap.class, EnumMap.class);
+            guest.invokeStatic(exceptions, config, transfer.exceptionDescriptors(source, BytecodeExceptionNode.class), transfer.exceptionDescriptors(source, ThrowBytecodeExceptionNode.class));
+        }
         return transfer;
+    }
+
+    private JavaConstant exceptionDescriptors(SubstrateLoweringProvider source, Class<? extends Node> nodeType) {
+        var kinds = guest.lookupType(BytecodeExceptionKind.class);
+        kinds.initialize();
+        var map = guest.lookupType(EnumMap.class);
+        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(map, guest.elements.java_lang_Class);
+        var descriptors = guest.invoke(constructor, null, guest.getProviders().getConstantReflection().asJavaClass(kinds));
+        var put = guest.lookupMethod(map, "put", Enum.class, Object.class);
+        NonSnippetLowerings.runtimeExceptionDescriptors(source, nodeType).forEach((kind, descriptor) -> {
+            var guestKind = JVMCIReflectionUtil.readStaticField(kinds, kind.name());
+            guest.invoke(put, descriptors, guestKind, calls.descriptor(descriptor));
+        });
+        return descriptors;
     }
 
     JavaConstant snippet(SnippetInfo source, Map<LocationIdentity, JavaConstant> featureLocations) {

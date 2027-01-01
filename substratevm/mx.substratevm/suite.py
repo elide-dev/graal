@@ -4034,6 +4034,7 @@ suite = {
                     ],
                     "core.graal.snippets" : [
                         "NonSnippetLowerings", "NonSnippetLowerings.GetClassLowering", "NonSnippetLowerings.InvokeLowering",
+                        "NonSnippetLowerings.ExceptionLowering", "NonSnippetLowerings.BytecodeExceptionLowering", "NonSnippetLowerings.ThrowBytecodeExceptionLowering",
                         "NonSnippetLowerings.LoadMethodLowering", "NonSnippetLowerings.LoadMethodTool",
                         "ArithmeticSnippets", "CEntryPointSnippets", "CEntryPointSnippets.RuntimeSupportImpl", "CFunctionSnippets", "DeoptHostedSnippets",
                         "DeoptTestSnippets", "EarlyProcessWideState", "ExceptionSnippets", "GCAllocationSupport", "InsertStackOverflowCheckPhase",
@@ -4427,7 +4428,7 @@ suite = {
                     "core.nodes.foreign" : [
                         "MemoryArenaValidInScopeNode", "ScopedMemExceptionHandlerClusterNode", "ScopedMemExceptionHandlerClusterNode.ClusterBeginNode",
                         "ScopedMemExceptionHandlerClusterNode.ExceptionInputNode", "ScopedMemExceptionHandlerClusterNode.ExceptionPathNode",
-                        "ScopedMemExceptionHandlerClusterNode.RegularPathNode",
+                        "ScopedMemExceptionHandlerClusterNode.RegularPathNode", "ScopedMethodNode", "ScopedMethodNode.Type",
                     ],
                     "core.option" : ["GCOptionValue"],
                     "core.os" : [

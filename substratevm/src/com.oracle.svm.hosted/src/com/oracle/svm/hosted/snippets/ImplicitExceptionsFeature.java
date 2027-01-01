@@ -46,7 +46,7 @@ final class ImplicitExceptionsFeature implements InternalFeature {
                             "Implicit exception foreign calls, registered in " + ImplicitExceptionsFeature.class);
         }
         if (SubstrateOptions.VerifyTypes.getValue()) {
-            access.getBigBang().addRootMethod((AnalysisMethod) NonSnippetLowerings.REPORT_VERIFY_TYPES_ERROR.findMethod(access.getMetaAccess()), true,
+            access.getBigBang().addRootMethod((AnalysisMethod) NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR.findMethod(access.getMetaAccess()), true,
                             "Type verification support in foreign calls, registered in " + ImplicitExceptionsFeature.class);
         }
     }
@@ -55,7 +55,7 @@ final class ImplicitExceptionsFeature implements InternalFeature {
     public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(ImplicitExceptions.FOREIGN_CALLS);
         if (SubstrateOptions.VerifyTypes.getValue()) {
-            foreignCalls.register(NonSnippetLowerings.REPORT_VERIFY_TYPES_ERROR);
+            foreignCalls.register(NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR);
         }
     }
 }
