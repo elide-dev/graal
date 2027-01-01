@@ -19,6 +19,13 @@ import com.oracle.truffle.api.nodes.RootNode;
 import org.graalvm.polyglot.Context;
 
 public final class TruffleProbe extends RootNode {
+    private static final boolean CHECK_BOUNDARY = Boolean.getBoolean("probe.checkBoundary");
+
+    private static int excluded(int value) {
+        com.oracle.truffle.api.CompilerAsserts.neverPartOfCompilation();
+        return value;
+    }
+
     private TruffleProbe() {
         super(null);
     }
@@ -28,6 +35,9 @@ public final class TruffleProbe extends RootNode {
         int value = (int) frame.getArguments()[0];
         if (value < 0) {
             CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        if (CHECK_BOUNDARY) {
+            value = excluded(value);
         }
         return CompilerDirectives.inCompiledCode() ? value + 2 : value;
     }

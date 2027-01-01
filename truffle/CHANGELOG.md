@@ -4,6 +4,7 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 
 ## Version 25.7
 
+* Added the Native Image option `-H:TruffleRuntimeCompilationExcludes` to treat matching methods as Truffle boundaries during partial evaluation.
 * Added `Context.Builder.allowPreloadedHostClasses`, `TruffleLanguage.Env.isPreloadedHostLookupAllowed`, and `TruffleLanguage.Env.lookupPreloadedHostSymbol` so closed-world embeddings can expose an explicit allowlist of preloaded host classes without enabling dynamic host class loading.
 * [elide-dev/graal#462](https://github.com/elide-dev/graal/issues/462) adds `beginEvaluation()` and `endEvaluation()` to `ReplayExecution` and `Timeline` to isolate debugger expressions. `ReplayExecution.shouldStop(event, breakpointHit)` tracks filtered breakpoint hits.
 * [elide-dev/graal#479](https://github.com/elide-dev/graal/issues/479) changes the default for `compiler.DeoptCycleDetectionAllowedRepeats` from `0` to `4` so inline caches can stabilize before Truffle reports a deoptimization cycle.

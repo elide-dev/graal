@@ -104,9 +104,11 @@ def check(home, work, native, processor, *, reference=False, guest_jit=False):
     options = [
         *([] if reference else ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso"]),
         f"-Dtruffle.TruffleRuntime={runtime}",
-        "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime",
-        *(["-H:-SupportCompileInIsolates"] if guest_jit else []),
-        "-H:+RelativeCodePointers", "-H:-UnlockExperimentalVMOptions", *modules,
+        *modules, "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime",
+        # The root must still compile when its callee cannot participate in partial evaluation.
+        *(["-H:-SupportCompileInIsolates", "-Dprobe.checkBoundary=true",
+           "-H:TruffleRuntimeCompilationExcludes=TruffleProbe.excluded"] if guest_jit else []),
+        "-H:+RelativeCodePointers", "-H:-UnlockExperimentalVMOptions",
         *(["--initialize-at-build-time=TruffleProbe"] if guest_jit else []),
         *(["--initialize-at-build-time=demo"] if processor else []),
         "-Ob", "-cp", inputs, "-o", "truffle-smoke", main,
