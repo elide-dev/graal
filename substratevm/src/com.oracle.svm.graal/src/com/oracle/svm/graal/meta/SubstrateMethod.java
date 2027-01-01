@@ -188,12 +188,17 @@ public class SubstrateMethod implements SharedRuntimeMethod {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    protected SubstrateMethod(int flags, byte[] lines, int modifiers, String name, int hashCode, SubstrateType holder, SubstrateType[] parameters, SubstrateType result) {
+        this(flags, lines, modifiers, name, hashCode, CodeInfoTable.getCurrentLayerImageCodeCache());
+        encodedGraphStartOffset = -1;
+        signature = new SubstrateSignature(parameters, result);
+        declaringClass = holder;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     static SubstrateMethod createInGuest(int flags, byte[] lines, int modifiers, String name, int hashCode,
                     SubstrateType holder, SubstrateType[] parameters, SubstrateType result) {
-        SubstrateMethod method = new SubstrateMethod(flags, lines, modifiers, name, hashCode, CodeInfoTable.getCurrentLayerImageCodeCache());
-        method.encodedGraphStartOffset = -1;
-        method.setLinks(new SubstrateSignature(parameters, result), holder, null);
-        return method;
+        return new SubstrateMethod(flags, lines, modifiers, name, hashCode, holder, parameters, result);
     }
 
     private static int makeFlag(boolean value, int flagBit) {

@@ -92,6 +92,35 @@ public class SubstrateForeignCallsProvider implements ArrayCopyForeignCalls {
                         distinct().iterator();
     }
 
+    @FunctionalInterface
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public interface RegistrationVisitor {
+        void accept(ForeignCallSignature signature, SubstrateForeignCallLinkage linkage, EnumSet<?> requiredCPUFeatures);
+    }
+
+    /**
+     * Unlike {@link #getForeignCalls()}, replay every lookup key, preserving aliases and the
+     * preference order of CPU variants. Ordinary calls have no required feature set.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void visitRegistrations(RegistrationVisitor visitor) {
+        var ordinary = foreignCalls.getEntries();
+        while (ordinary.advance()) {
+            visitor.accept(ordinary.getKey(), ordinary.getValue(), null);
+        }
+        var checked = runtimeCheckedForeignCalls.getEntries();
+        while (checked.advance()) {
+            for (var variant : checked.getValue()) {
+                visitor.accept(checked.getKey(), variant.linkage(), variant.requiredCPUFeatures());
+            }
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public Class<? extends ArrayCopyLookup> getArrayCopyLookupClass() {
+        return arrayCopyLookup == null ? null : arrayCopyLookup.getClass();
+    }
+
     /**
      * Returns whether any foreign calls have been registered.
      */
@@ -143,13 +172,26 @@ public class SubstrateForeignCallsProvider implements ArrayCopyForeignCalls {
      * returned by {@link #getDescriptor} can also be looked up directly.
      */
     @Platforms(Platform.HOSTED_ONLY.class)
-    @SuppressWarnings("unlikely-arg-type")
     public void registerForeignCallWithCPUFeatures(ForeignCallSignature signature, SubstrateForeignCallDescriptor variant, EnumSet<?> requiredCPUFeatures) {
         if (requiredCPUFeatures == null || requiredCPUFeatures.isEmpty()) {
             register(signature, variant);
             return;
         }
-        SubstrateForeignCallLinkage linkage = new SubstrateForeignCallLinkage(this, variant);
+        registerVariant(signature, new SubstrateForeignCallLinkage(this, variant), requiredCPUFeatures);
+    }
+
+    /** Invoked by the isolated builder with guest-owned signatures, linkages, and feature enums. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    <E extends Enum<E>> void registerInGuest(ForeignCallSignature signature, SubstrateForeignCallLinkage linkage, E[] requiredCPUFeatures) {
+        if (requiredCPUFeatures == null) {
+            foreignCalls.put(signature, linkage);
+        } else {
+            registerVariant(signature, linkage, EnumSet.copyOf(List.of(requiredCPUFeatures)));
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void registerVariant(ForeignCallSignature signature, SubstrateForeignCallLinkage linkage, EnumSet<?> requiredCPUFeatures) {
         List<RuntimeCheckedForeignCall> existing = runtimeCheckedForeignCalls.get(signature, List.of());
         runtimeCheckedForeignCalls.put(signature,
                         Stream.concat(existing.stream(), Stream.of(new RuntimeCheckedForeignCall(linkage, internEnumSet(requiredCPUFeatures)))).collect(Collectors.toUnmodifiableList()));

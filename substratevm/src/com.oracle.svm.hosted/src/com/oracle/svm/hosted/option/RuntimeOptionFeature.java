@@ -36,6 +36,7 @@ import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CLongPointer;
 import org.graalvm.nativeimage.hosted.Feature;
 
+import com.oracle.graal.pointsto.ObjectScanner;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateOptions;
@@ -73,6 +74,7 @@ import com.oracle.svm.util.JVMCIReflectionUtil;
 import jdk.graal.compiler.options.OptionDescriptor;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionsParser;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
@@ -127,7 +129,15 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
             var collect = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "collectOptionKey", OptionKey.class);
             // The builder also carries compiler keys without runtime argument descriptors.
             var keyType = NativeImageGenerator.BuilderFeature.enabled() ? guest.lookupType(RuntimeOptionKey.class) : guest.elements.jdk_graal_compiler_options_OptionKey;
-            access.registerObjectReachabilityHandler(key -> guest.invokeStatic(collect, key), keyType);
+            access.registerObjectReachableCallback((_, key, reason) -> {
+                try {
+                    guest.invokeStatic(collect, key);
+                } catch (InvocationException failure) {
+                    StringBuilder trace = new StringBuilder("Failed to collect a runtime option in the application VM.");
+                    ObjectScanner.buildObjectBacktrace(access.getBigBang(), reason, trace);
+                    throw VMError.shouldNotReachHere(trace.toString(), failure);
+                }
+            }, keyType);
         } else {
             var shared = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "requiresSharedKey", OptionKey.class);
             access.registerObjectReachableCallback((analysisAccess, key, reason) -> {

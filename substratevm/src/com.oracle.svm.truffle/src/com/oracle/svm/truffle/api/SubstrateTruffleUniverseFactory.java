@@ -29,31 +29,29 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
+import com.oracle.svm.core.UninterruptibleGuestValue;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.util.HostedStringDeduplication;
+import com.oracle.svm.graal.meta.GuestUniverseFactory;
 import com.oracle.svm.graal.meta.SubstrateField;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.graal.meta.SubstrateType;
 import com.oracle.svm.graal.meta.SubstrateUniverseFactory;
-import com.oracle.svm.truffle.TruffleFeature;
-import com.oracle.svm.core.UninterruptibleGuestValue;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.truffle.TruffleFeature;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.truffle.compiler.TruffleCompilerRuntime;
+import com.oracle.truffle.compiler.TruffleCompilerRuntime.InlineKind;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.truffle.ConstantFieldInfo;
 import jdk.graal.compiler.truffle.KnownTruffleTypes;
 import jdk.graal.compiler.truffle.PartialEvaluationMethodInfo;
-import com.oracle.truffle.compiler.TruffleCompilerRuntime.InlineKind;
 import jdk.graal.compiler.truffle.PartialEvaluator;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -68,9 +66,22 @@ public final class SubstrateTruffleUniverseFactory extends SubstrateUniverseFact
         this.truffleRuntime = truffleRuntime;
     }
 
+    /**
+     * The isolated builder needs only ordinary temporary metadata. Construct the specialized
+     * metadata in the application VM, using its instrumentation state and its own runtime classes.
+     */
+    public static SubstrateUniverseFactory forGuest(boolean javaInstrumentationActive) {
+        return new SubstrateUniverseFactory() {
+            @Override
+            public GuestUniverseFactory guestFactory() {
+                return new GuestTruffleUniverseFactory(javaInstrumentationActive);
+            }
+        };
+    }
+
     @Override
     public SubstrateMethod createMethod(AnalysisMethod aMethod, ImageCodeInfo imageCodeInfo, HostedStringDeduplication stringTable) {
-        PartialEvaluationMethodInfo peInfo = createPartialEvaluationMethodInfo(truffleRuntime, aMethod, ImageSingletons.lookup(KnownTruffleTypes.class));
+        PartialEvaluationMethodInfo peInfo = createPartialEvaluationMethodInfo(truffleRuntime.isJavaInstrumentationActive(), aMethod);
         PartialEvaluationMethodInfo canonicalPeInfo = canonicalMethodInfos.computeIfAbsent(peInfo, k -> k);
         /*
          * A collection of all the flags that Truffle needs for partial evaluation. Most of this
@@ -83,24 +94,30 @@ public final class SubstrateTruffleUniverseFactory extends SubstrateUniverseFact
 
     @Override
     public SubstrateField createField(AnalysisField aField, HostedStringDeduplication stringTable) {
-        Map<ResolvedJavaType, AnnotationValue> annotations = GuestAnnotationAccess.getDeclaredAnnotationValues(aField);
-        ConstantFieldInfo fieldInfo = PartialEvaluator.computeConstantFieldInfo(aField, annotations, ImageSingletons.lookup(KnownTruffleTypes.class), OriginalClassProvider::getOriginalType);
+        ConstantFieldInfo fieldInfo = createConstantFieldInfo(aField);
         ConstantFieldInfo canonicalFieldInfo = fieldInfo == null ? null : canonicalFieldInfos.computeIfAbsent(fieldInfo, k -> k);
         return new SubstrateTruffleField(aField, stringTable, canonicalFieldInfo);
     }
 
     @Override
     public SubstrateType createType(AnalysisType analysisType, DynamicHub hub) {
-        Map<ResolvedJavaType, AnnotationValue> annotations = GuestAnnotationAccess.getDeclaredAnnotationValues(analysisType);
-        boolean valueType = annotations.containsKey(OriginalClassProvider.getOriginalType(ImageSingletons.lookup(KnownTruffleTypes.class).CompilerDirectives_ValueType));
-        return new SubstrateTruffleType(analysisType.getJavaKind(), hub, valueType);
+        return new SubstrateTruffleType(analysisType.getJavaKind(), hub, isValueType(analysisType));
     }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public static PartialEvaluationMethodInfo createPartialEvaluationMethodInfo(TruffleCompilerRuntime runtime, ResolvedJavaMethod method,
-                    KnownTruffleTypes types) {
+    static boolean isValueType(AnalysisType analysisType) {
+        Map<ResolvedJavaType, AnnotationValue> annotations = GuestAnnotationAccess.getDeclaredAnnotationValues(analysisType);
+        return annotations.containsKey(OriginalClassProvider.getOriginalType(ImageSingletons.lookup(KnownTruffleTypes.class).CompilerDirectives_ValueType));
+    }
+
+    static ConstantFieldInfo createConstantFieldInfo(AnalysisField field) {
+        Map<ResolvedJavaType, AnnotationValue> annotations = GuestAnnotationAccess.getDeclaredAnnotationValues(field);
+        return PartialEvaluator.computeConstantFieldInfo(field, annotations, ImageSingletons.lookup(KnownTruffleTypes.class), OriginalClassProvider::getOriginalType);
+    }
+
+    static PartialEvaluationMethodInfo createPartialEvaluationMethodInfo(boolean javaInstrumentationActive, ResolvedJavaMethod method) {
         Map<ResolvedJavaType, AnnotationValue> annotations = GuestAnnotationAccess.getDeclaredAnnotationValues(method);
-        var info = PartialEvaluator.computePartialEvaluationMethodInfo(runtime, method, annotations, types, OriginalClassProvider::getOriginalType);
+        var info = PartialEvaluator.computePartialEvaluationMethodInfo(javaInstrumentationActive, method, annotations, ImageSingletons.lookup(KnownTruffleTypes.class),
+                        OriginalClassProvider::getOriginalType);
         if (TruffleFeature.isRuntimeBoundary(method)) {
             /* Called like a method annotated with TruffleBoundary; see TruffleFeature. */
             info = new PartialEvaluationMethodInfo(info.loopExplosion(),

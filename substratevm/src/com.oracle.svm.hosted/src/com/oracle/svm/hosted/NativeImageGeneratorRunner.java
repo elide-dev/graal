@@ -422,6 +422,16 @@ public class NativeImageGeneratorRunner {
             }
             // InvocationHandler.invokeDefault dispatches default SDK registry methods in this module.
             addExports.add("org.graalvm.nativeimage/org.graalvm.nativeimage.impl=jdk.graal.compiler.espresso.vmaccess.guest");
+            if (guestModules.find("org.graalvm.truffle.runtime").isPresent()) {
+                // Supply the exports normally established by libtruffleattach. The isolated
+                // application VM cannot use the builder VM's attach library.
+                addExports.add("java.base/jdk.internal.module=org.graalvm.truffle");
+                addExports.add("java.base/jdk.internal.access=org.graalvm.truffle");
+                addExports.add("java.base/jdk.internal.misc=org.graalvm.truffle");
+                // The guest's SubstrateTruffleRuntime lives in the private snippet module. Grant
+                // it the same access as org.graalvm.truffle.runtime.svm in a conventional builder.
+                addExports.add("org.graalvm.truffle.runtime/com.oracle.truffle.runtime=org.graalvm.nativeimage.builder");
+            }
             addExports.add("java.base/jdk.internal.access=org.graalvm.nativeimage.guest.staging");
             // The guest reflection accessors implement the JDK's MethodAccessor and ConstructorAccessor.
             addExports.add("java.base/jdk.internal.reflect=org.graalvm.nativeimage.guest.staging");

@@ -31,6 +31,7 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.graal.meta.SubstrateMethod;
+import com.oracle.svm.graal.meta.SubstrateType;
 
 import jdk.graal.compiler.truffle.PartialEvaluationMethodInfo;
 
@@ -47,6 +48,19 @@ public class SubstrateTruffleMethod extends SubstrateMethod implements TruffleMe
     public SubstrateTruffleMethod(AnalysisMethod aMethod, ImageCodeInfo imageCodeInfo, HostedStringDeduplication stringTable, PartialEvaluationMethodInfo truffleMethodInfo) {
         super(aMethod, imageCodeInfo, stringTable);
         this.truffleMethodInfo = truffleMethodInfo;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private SubstrateTruffleMethod(int flags, byte[] lines, int modifiers, String name, int hashCode, SubstrateType holder,
+                    SubstrateType[] parameters, SubstrateType result, PartialEvaluationMethodInfo truffleMethodInfo) {
+        super(flags, lines, modifiers, name, hashCode, holder, parameters, result);
+        this.truffleMethodInfo = truffleMethodInfo;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static SubstrateTruffleMethod createInGuest(int flags, byte[] lines, int modifiers, String name, int hashCode,
+                    SubstrateType holder, SubstrateType[] parameters, SubstrateType result, PartialEvaluationMethodInfo truffleMethodInfo) {
+        return new SubstrateTruffleMethod(flags, lines, modifiers, name, hashCode, holder, parameters, result, truffleMethodInfo);
     }
 
     @Override

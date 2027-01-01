@@ -30,7 +30,7 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.thread.VirtualThreadMountListener;
 import com.oracle.svm.shared.util.SubstrateUtil;
-import com.oracle.svm.truffle.TruffleFeature;
+import com.oracle.svm.truffle.TruffleJitEnabled;
 
 /**
  * Moves Truffle's carrier-local state (context thread local, safepoint state) with virtual
@@ -74,7 +74,7 @@ public final class SubstrateTruffleVirtualThreadSupport extends VirtualThreadMou
     }
 }
 
-@TargetClass(className = "java.lang.VirtualThread", onlyWith = TruffleFeature.IsEnabled.class)
+@TargetClass(className = "java.lang.VirtualThread", onlyWith = TruffleJitEnabled.class)
 final class Target_java_lang_VirtualThread_Truffle {
     @Alias volatile Thread carrierThread;
 

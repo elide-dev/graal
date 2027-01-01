@@ -31,6 +31,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntSupplier;
 
+import org.graalvm.word.LocationIdentity;
+
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.svm.core.GuestImageSingletonSupport;
@@ -126,14 +128,57 @@ final class GuestVMThreadLocals {
         entries.addObserver((_, entry) -> scanner.rescanConstant((JavaConstant) entry, reason));
     }
 
-    VMThreadLocalInfo forBuilderKey(VMThreadLocalCollector collector, FastThreadLocal key) {
+    JavaConstant guestKey(FastThreadLocal key) {
         JavaConstant guestKey = guestKeys.get(key);
         /*
          * A fabricated guest key would give a shared local two different offsets. For example,
          * stack checks in a method prologue must read the boundary set by the guest thread.
          */
         VMError.guarantee(guestKey != null, "Missing guest field binding for compiler thread local %s", key.getName());
-        return forKey(collector, guestKey, key);
+        return guestKey;
+    }
+
+    JavaConstant guestLocation(LocationIdentity identity) {
+        for (var entry : entries.entrySet()) {
+            if (entry.getKey().locationIdentity == identity) {
+                return JVMCIReflectionUtil.readInstanceField(entry.getValue(), entryType, "locationIdentity");
+            }
+        }
+        for (var entry : guestKeys.entrySet()) {
+            if (entry.getKey().getLocationIdentity() == identity) {
+                return JVMCIReflectionUtil.readInstanceField(entry.getValue(), keyType, "locationIdentity");
+            }
+        }
+        throw VMError.shouldNotReachHere("Missing guest thread-local location for " + identity);
+    }
+
+    /**
+     * A runtime snippet stores a VMThreadLocalInfo in its access nodes. Upgrade just those
+     * entries before layout so the table and the compiler share one descriptor and offset.
+     * The builder already computes the size, so no size supplier belongs in the guest heap.
+     */
+    synchronized JavaConstant guestInfo(VMThreadLocalInfo info) {
+        var infoType = guest.lookupType(VMThreadLocalInfo.class);
+        JavaConstant existing = entries.get(info);
+        VMError.guarantee(existing != null, "Unknown runtime compiler thread local %s", info.name);
+        if (infoType.isInstance(existing)) {
+            return existing;
+        }
+        for (var entry : infosByKey.entrySet()) {
+            if (entry.getValue() == info) {
+                var create = JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), infoType,
+                                FastThreadLocal.class, int.class, boolean.class, IntSupplier.class, Class.class);
+                JavaConstant valueClass = info.isObject ? guest.getProviders().getConstantReflection().asJavaClass(valueTypes.get(info)) : JavaConstant.NULL_POINTER;
+                var result = guest.invoke(create, null, entry.getKey(), JavaConstant.forInt(info.maxOffset), JavaConstant.forBoolean(info.allowFloatingReads), JavaConstant.NULL_POINTER, valueClass);
+                entries.put(info, result);
+                return result;
+            }
+        }
+        throw VMError.shouldNotReachHere("Missing key for runtime compiler thread local " + info.name);
+    }
+
+    VMThreadLocalInfo forBuilderKey(VMThreadLocalCollector collector, FastThreadLocal key) {
+        return forKey(collector, guestKey(key), key);
     }
 
     VMThreadLocalInfo forGuestKey(VMThreadLocalCollector collector, JavaConstant key) {

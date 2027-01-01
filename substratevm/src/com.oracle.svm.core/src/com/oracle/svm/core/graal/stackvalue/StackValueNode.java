@@ -73,6 +73,10 @@ public class StackValueNode extends AbstractStackValueNode {
             this.shared = shared;
         }
 
+        public boolean isShared() {
+            return shared;
+        }
+
         @Override
         public String toString() {
             return name;

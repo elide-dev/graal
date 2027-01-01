@@ -114,6 +114,18 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
     public StackOverflowCheckImpl() {
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static SnippetInfo getRuntimeSnippet(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        var lowering = (StackOverflowCheckSnippets.StackOverflowCheckLowering) lowerings.get(StackOverflowCheckNode.class);
+        return lowering == null ? null : lowering.snippetInfo();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void registerGuestLowering(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, SnippetInfo snippet) {
+        // As in StackOverflowCheckFeature, runtime-compiled methods may allocate on the slow path.
+        new StackOverflowCheckSnippets(options, providers, lowerings, null, snippet);
+    }
+
     @Uninterruptible(reason = "Called while thread is being attached to the VM, i.e., when the thread state is not yet set up.")
     @Override
     public boolean initialize() {
@@ -489,15 +501,27 @@ final class StackOverflowCheckSnippets extends SubstrateTemplates implements Sni
 
     StackOverflowCheckSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings,
                     Predicate<ResolvedJavaMethod> mustNotAllocatePredicate) {
+        this(options, providers, lowerings, mustNotAllocatePredicate, null);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    StackOverflowCheckSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings,
+                    Predicate<ResolvedJavaMethod> mustNotAllocatePredicate, SnippetInfo registeredSnippet) {
         super(options, providers);
 
-        this.stackOverflowCheck = snippet(providers, StackOverflowCheckSnippets.class, "stackOverflowCheckSnippet", StackOverflowCheckImpl.stackBoundaryTL.getLocationIdentity());
+        this.stackOverflowCheck = registeredSnippet != null ? registeredSnippet
+                        : snippet(providers, StackOverflowCheckSnippets.class, "stackOverflowCheckSnippet", StackOverflowCheckImpl.stackBoundaryTL.getLocationIdentity());
         this.mustNotAllocatePredicate = mustNotAllocatePredicate;
 
         lowerings.put(StackOverflowCheckNode.class, new StackOverflowCheckLowering());
     }
 
     final class StackOverflowCheckLowering implements NodeLoweringProvider<StackOverflowCheckNode> {
+        @Platforms(Platform.HOSTED_ONLY.class)
+        SnippetInfo snippetInfo() {
+            return stackOverflowCheck;
+        }
+
         @Override
         public void lower(StackOverflowCheckNode node, LoweringTool tool) {
             StructuredGraph graph = node.graph();

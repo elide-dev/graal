@@ -60,6 +60,7 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
 
     // java.base
     public final ResolvedJavaType Object_Array = lookupType(Object[].class);
+    public final ResolvedJavaType Byte_Array = lookupType(byte[].class);
     public final ResolvedJavaType Int = lookupType(int.class);
     public final ResolvedJavaType java_lang_Object = lookupType(Object.class);
     public final ResolvedJavaType Objects = lookupType(Objects.class);

@@ -414,6 +414,7 @@ public class RuntimeCompiledMethodSupport {
 
         /* Start offset of every method's encoding, so that the blob can be chunked per method. */
         int[] recordStarts = new int[compilationState.runtimeGraphs.size()];
+        GuestGraphObjects guestGraphs = RuntimeCompilationFeature.singleton().guestGraphs();
         int recordCount = 0;
         for (var runtimeInfo : compilationState.runtimeGraphs.entrySet()) {
             var graph = runtimeInfo.getValue();
@@ -425,16 +426,23 @@ public class RuntimeCompiledMethodSupport {
                             DebugContext.Activation _ = debug.activate()) {
                 recordStarts[recordCount++] = NumUtil.safeToInt(compilationState.graphEncoder.getBytesWritten());
                 long startOffset = compilationState.graphEncoder.encode(graph);
-                compilationState.objectReplacer.createMethod(method).setEncodedGraphStartOffset(startOffset);
+                if (guestGraphs == null) {
+                    compilationState.objectReplacer.createMethod(method).setEncodedGraphStartOffset(startOffset);
+                } else {
+                    guestGraphs.setStartOffset(method, startOffset);
+                }
             } catch (Throwable ex) {
                 debug.handle(ex);
             }
         }
 
-        RuntimeCompilationSupport.setFinalGraphEncoding(compilationState.graphEncoder.getEncoding(), Arrays.copyOf(recordStarts, recordCount), compilationState.graphEncoder.getObjects(),
-                        compilationState.graphEncoder.getNodeClasses());
-        if (SubstrateOptions.BuildOutputBreakdowns.getValue()) {
+        if (guestGraphs == null) {
+            RuntimeCompilationSupport.setFinalGraphEncoding(compilationState.graphEncoder.getEncoding(), Arrays.copyOf(recordStarts, recordCount), compilationState.graphEncoder.getObjects(),
+                            compilationState.graphEncoder.getNodeClasses());
             HeapBreakdownProvider.singleton().setGraphEncodingByteLength(RuntimeCompilationSupport.getGraphEncodingSizeInImage());
+        } else if (recordCount > 0) {
+            guestGraphs.installEncoding(compilationState.graphEncoder, false);
+            HeapBreakdownProvider.singleton().setGraphEncodingByteLength(compilationState.graphEncoder.getEncoding().length);
         }
 
         compilationState.objectReplacer.setMethodsImplementations(hUniverse);

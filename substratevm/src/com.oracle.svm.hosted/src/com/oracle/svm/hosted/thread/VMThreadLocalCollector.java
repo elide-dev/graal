@@ -35,6 +35,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import org.graalvm.word.LocationIdentity;
+
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
@@ -174,6 +176,20 @@ public class VMThreadLocalCollector implements Function<Object, Object>, VMThrea
 
     public FastThreadLocal getThreadLocal(VMThreadLocalInfo vmThreadLocalInfo) {
         return infoToThreadLocals.get(vmThreadLocalInfo);
+    }
+
+    /** Resolve constants in runtime compiler snippets to the application's existing keys. */
+    public JavaConstant guestKey(FastThreadLocal key) {
+        return guestLocals.guestKey(key);
+    }
+
+    public JavaConstant guestLocation(LocationIdentity identity) {
+        return guestLocals.guestLocation(identity);
+    }
+
+    public JavaConstant guestInfo(VMThreadLocalInfo info) {
+        checkNotSealed();
+        return guestLocals.guestInfo(info);
     }
 
     private static int calculateSize(VMThreadLocalInfo info) {

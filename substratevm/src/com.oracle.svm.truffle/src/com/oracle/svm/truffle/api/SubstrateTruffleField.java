@@ -30,6 +30,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.graal.meta.SubstrateField;
+import com.oracle.svm.graal.meta.SubstrateType;
 
 import jdk.graal.compiler.truffle.ConstantFieldInfo;
 
@@ -41,6 +42,19 @@ public class SubstrateTruffleField extends SubstrateField implements TruffleFiel
     public SubstrateTruffleField(AnalysisField aField, HostedStringDeduplication stringTable, ConstantFieldInfo constantFieldInfo) {
         super(aField, stringTable);
         this.constantFieldInfo = constantFieldInfo;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private SubstrateTruffleField(String name, int modifiers, int hashCode, ConstantFieldInfo constantFieldInfo) {
+        super(name, modifiers, hashCode);
+        this.constantFieldInfo = constantFieldInfo;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static SubstrateTruffleField createInGuest(String name, int modifiers, int hashCode, SubstrateType type, SubstrateType holder, ConstantFieldInfo constantFieldInfo) {
+        var field = new SubstrateTruffleField(name, modifiers, hashCode, constantFieldInfo);
+        field.setLinks(type, holder);
+        return field;
     }
 
     @Override

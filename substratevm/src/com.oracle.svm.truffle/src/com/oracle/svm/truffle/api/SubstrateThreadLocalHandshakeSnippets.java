@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,10 +30,15 @@ import static jdk.graal.compiler.replacements.SnippetTemplate.DEFAULT_REPLACER;
 import java.util.Arrays;
 import java.util.Map;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
 
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
+import com.oracle.svm.graal.RuntimeCompilationSupport;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
@@ -67,24 +72,46 @@ public final class SubstrateThreadLocalHandshakeSnippets extends SubstrateTempla
 
     private final SnippetInfo pollSnippet;
 
+    public static SnippetInfo getRuntimeSnippet(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        var lowering = (SafepointLowering) lowerings.get(TruffleSafepointNode.class);
+        return lowering == null ? null : lowering.snippetInfo();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void installGuestLowering(SnippetInfo poll) {
+        Providers providers = RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders();
+        var lowerer = (SubstrateLoweringProvider) providers.getLowerer();
+        new SubstrateThreadLocalHandshakeSnippets(RuntimeOptionValues.singleton().get(), providers, lowerer.getLowerings(), poll);
+    }
+
     public SubstrateThreadLocalHandshakeSnippets(OptionValues options, Providers providers,
                     Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        this(options, providers, lowerings, null);
+    }
+
+    private SubstrateThreadLocalHandshakeSnippets(OptionValues options, Providers providers,
+                    Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, SnippetInfo registeredSnippet) {
         super(options, providers);
-        this.pollSnippet = snippet(providers,
-                        SubstrateThreadLocalHandshakeSnippets.class,
-                        "pollSnippet",
-                        getPollKilledLocations());
+        this.pollSnippet = registeredSnippet != null ? registeredSnippet : snippet(providers, SubstrateThreadLocalHandshakeSnippets.class, "pollSnippet", getPollKilledLocations());
         lowerings.put(TruffleSafepointNode.class, new SafepointLowering());
+    }
+
+    public static LocationIdentity pendingLocation() {
+        return SubstrateThreadLocalHandshake.PENDING.getLocationIdentity();
     }
 
     private static LocationIdentity[] getPollKilledLocations() {
         int newLength = GC_LOCATIONS.length + 1;
         LocationIdentity[] locations = Arrays.copyOf(GC_LOCATIONS, newLength);
-        locations[newLength - 1] = SubstrateThreadLocalHandshake.PENDING.getLocationIdentity();
+        locations[newLength - 1] = pendingLocation();
         return locations;
     }
 
     class SafepointLowering implements NodeLoweringProvider<TruffleSafepointNode> {
+        SnippetInfo snippetInfo() {
+            return pollSnippet;
+        }
+
         @Override
         public void lower(TruffleSafepointNode node, LoweringTool tool) {
             if (tool.getLoweringStage() == LoweringTool.StandardLoweringStage.LOW_TIER) {

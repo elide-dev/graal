@@ -106,7 +106,6 @@ import java.util.function.UnaryOperator;
 import com.oracle.svm.hosted.code.DeoptimizationUtils.GraphCheckFailure;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
-import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
@@ -114,8 +113,10 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
@@ -160,6 +161,7 @@ import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.hosted.substitute.DeletedElementException;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -172,6 +174,7 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.StringUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.truffle.api.GuestTruffleGraphBuilder;
 import com.oracle.svm.truffle.api.SubstrateKnownTruffleTypes;
 import com.oracle.svm.truffle.api.SubstrateOptimizedCallTarget;
 import com.oracle.svm.truffle.api.SubstrateThreadLocalHandshake;
@@ -181,9 +184,9 @@ import com.oracle.svm.truffle.api.SubstrateTruffleRuntime;
 import com.oracle.svm.truffle.api.SubstrateTruffleVirtualThreadSupport;
 import com.oracle.svm.truffle.api.SubstrateTruffleUniverseFactory;
 import com.oracle.svm.truffle.api.TypedEntrySupport;
-import com.oracle.svm.truffle.buildtime.BuildTimeCompilationOptions;
-import com.oracle.svm.truffle.buildtime.TruffleBuildTimeCompilationFeature;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
@@ -223,6 +226,7 @@ import jdk.graal.compiler.phases.util.BytecodeInterpreterAnnotations;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.truffle.KnownTruffleTypes;
 import jdk.graal.compiler.truffle.PartialEvaluator;
+import jdk.graal.compiler.truffle.TruffleStringConstantFieldProvider;
 import jdk.graal.compiler.truffle.host.HostInliningPhase;
 import jdk.graal.compiler.truffle.host.TruffleHostEnvironment;
 import jdk.graal.compiler.truffle.nodes.TruffleEarlyEscapeAnchorNode;
@@ -287,17 +291,11 @@ public class TruffleFeature implements InternalFeature {
         }
     }
 
-    private final EconomicSet<ResolvedJavaMethod> blocklistMethods;
-    private final EconomicSet<ResolvedJavaMethod> tempTargetAllowlistMethods;
-    private final EconomicSet<ResolvedJavaMethod> warnMethods;
-    private final Set<Pair<ResolvedJavaMethod, String>> neverPartOfCompilationViolations;
+    private final TruffleGraphPreparation graphs = new TruffleGraphPreparation();
     Set<AnalysisMethod> runtimeCompiledMethods;
 
-    public TruffleFeature() {
-        blocklistMethods = EconomicSet.create();
-        tempTargetAllowlistMethods = EconomicSet.create();
-        warnMethods = EconomicSet.create();
-        neverPartOfCompilationViolations = ConcurrentHashMap.newKeySet();
+    boolean isBlocklisted(ResolvedJavaMethod method) {
+        return graphs.isBlocklisted(method);
     }
 
     @Override
@@ -354,6 +352,7 @@ public class TruffleFeature implements InternalFeature {
     @Override
     public void onRegistration(OnRegistrationAccess access) {
         ImageSingletons.add(TruffleFeature.class, this);
+        ImageSingletons.add(TruffleJitEnabled.class, new TruffleJitEnabled());
     }
 
     @Override
@@ -436,62 +435,6 @@ public class TruffleFeature implements InternalFeature {
         }
     }
 
-    /**
-     * Without {@link TruffleBuildTimeCompilationFeature}, {@code AOTCompile} compiles nothing, for
-     * example with a {@code truffle-runtime} jar that does not register it. Warns, or with
-     * {@link BuildTimeCompilationOptions#TruffleAOTFailOnError}, fails the build.
-     */
-    private static void checkAOTTierRegistered() {
-        if (Boolean.getBoolean("polyglot.image-build-time.AOTCompile") && !ImageSingletons.contains(TruffleBuildTimeCompilationFeature.class)) {
-            String message = "polyglot.image-build-time.AOTCompile is set, but the Truffle AOT tier is not enabled, so no call target is compiled at build time. " +
-                            "Add --features=" + TruffleBuildTimeCompilationFeature.class.getName() + ".";
-            if (BuildTimeCompilationOptions.TruffleAOTFailOnError.getValue()) {
-                throw UserError.abort("%s", message);
-            }
-            LogUtils.warning("%s", message);
-        }
-    }
-
-    private void registerNeverPartOfCompilation(InvocationPlugins plugins) {
-        InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins, CompilerAsserts.class);
-        r.setAllowOverwrite(true);
-        r.register(new RequiredInvocationPlugin("neverPartOfCompilation") {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                return handleNeverPartOfCompilation(b, targetMethod, null);
-            }
-        });
-        r.register(new RequiredInvocationPlugin("neverPartOfCompilation", String.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode message) {
-                return handleNeverPartOfCompilation(b, targetMethod, message);
-            }
-        });
-    }
-
-    private boolean handleNeverPartOfCompilation(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode messageNode) {
-        String message = "CompilerAsserts.neverPartOfCompilation()";
-        if (messageNode != null && messageNode.isConstant()) {
-            message = messageNode.asConstant().toValueString();
-        }
-        NeverPartOfCompilationNode neverPartOfCompilation = b.add(new NeverPartOfCompilationNode(message));
-
-        if (Options.TruffleCheckNeverPartOfCompilation.getValue()) {
-            if (neverPartOfCompilation.stateAfter().getMethod().getDeclaringClass().equals(targetMethod.getDeclaringClass())) {
-                /* Ignore internal use from another method in CompilerAsserts class. */
-            } else {
-                LinkedList<String> callTree = new LinkedList<>();
-                FrameState cur = neverPartOfCompilation.stateAfter();
-                while (cur != null) {
-                    callTree.add(cur.getMethod().format("%H.%n(%p)"));
-                    cur = cur.outerFrameState();
-                }
-                neverPartOfCompilationViolations.add(Pair.create(b.getMethod(), String.join(",", callTree)));
-            }
-        }
-        return true;
-    }
-
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         BeforeAnalysisAccessImpl config = (BeforeAnalysisAccessImpl) access;
@@ -534,39 +477,11 @@ public class TruffleFeature implements InternalFeature {
         registerKnownTruffleFields(config, ImageSingletons.lookup(KnownTruffleTypes.class));
         GraphBuilderConfiguration graphBuilderConfig = partialEvaluator.getGraphBuilderConfigPrototype();
 
-        TruffleAllowInliningPredicate allowInliningPredicate = new TruffleAllowInliningPredicate(runtimeCompilationFeature.getHostedProviders().getReplacements(),
-                        graphBuilderConfig.getPlugins().getInvocationPlugins(),
-                        partialEvaluator, this::allowRuntimeCompilation);
-        runtimeCompilationFeature.registerAllowInliningPredicate(allowInliningPredicate::allowInlining);
-
-        registerNeverPartOfCompilation(graphBuilderConfig.getPlugins().getInvocationPlugins());
-        graphBuilderConfig.getPlugins().getInvocationPlugins().closeRegistration();
-
-        Providers peProviders = partialEvaluator.getProviders();
-        HostedProviders newHostedProviders = new HostedProviders(
-                        peProviders.getMetaAccess(),
-                        peProviders.getCodeCache(),
-                        peProviders.getConstantReflection(),
-                        new HostedTruffleConstantFieldProvider(peProviders.getConstantFieldProvider()),
-                        peProviders.getForeignCalls(),
-                        peProviders.getLowerer(),
-                        peProviders.getReplacements(),
-                        peProviders.getStampProvider(),
-                        runtimeCompilationFeature.getHostedProviders().getSnippetReflection(),
-                        runtimeCompilationFeature.getHostedProviders().getWordTypes(),
-                        runtimeCompilationFeature.getHostedProviders().getPlatformConfigurationProvider(),
-                        runtimeCompilationFeature.getHostedProviders().getMetaAccessExtensionProvider(),
-                        runtimeCompilationFeature.getHostedProviders().getLoopsDataProvider());
-        newHostedProviders.setGraphBuilderPlugins(graphBuilderConfig.getPlugins());
-
-        runtimeCompilationFeature.initializeRuntimeCompilationConfiguration(newHostedProviders, graphBuilderConfig, this::allowRuntimeCompilation, this::deoptimizeOnException, this::checkBlockList);
-        for (ResolvedJavaMethod method : partialEvaluator.getCompilationRootMethods()) {
-            runtimeCompilationFeature.prepareMethodForRuntimeCompilation(method, config);
-        }
+        graphs.prepare(config, partialEvaluator.getProviders(), graphBuilderConfig, partialEvaluator.getCompilationRootMethods(), partialEvaluator.getNeverInlineMethods());
         TypedEntrySupport.beforeAnalysis(config);
         runtimeCompilationFeature.initializeAnalysisProviders(config.getBigBang(), HostedTruffleConstantFieldProvider::new);
 
-        initializeMethodBlocklist(config.getMetaAccess(), access);
+        graphs.initializeMethodBlocklist(config);
 
         /*
          * Stack frames that are visited by Truffle-level stack walking must have full frame
@@ -614,17 +529,393 @@ public class TruffleFeature implements InternalFeature {
         }
     }
 
+    /**
+     * Prepare the guest's partial evaluation graphs without constructing a second compiler in the
+     * builder or changing the live Truffle runtime that executes the application VM.
+     */
+    static void prepareGuestGraphs(BeforeAnalysisAccessImpl config) {
+        GuestAccess guest = GuestAccess.get();
+        VMError.guarantee(guest.isFullyIsolated(), "Expected an isolated Truffle application");
+        registerTruffleBytecodeInterpreterAnnotations(config.getMetaAccess());
+        config.registerOpaqueMethodReturn(guest.lookupMethod(guest.lookupType(CompilerDirectives.class), "inInterpreter"));
+        config.registerOpaqueMethodReturn(guest.lookupMethod(guest.lookupType(HostCompilerDirectives.class), "inInterpreterFastPath"));
+        registerGuestLookupTypes(config);
+
+        var types = (SubstrateKnownTruffleTypes) ImageSingletons.lookup(KnownTruffleTypes.class);
+        // Register the guest-resolved descriptors captured by the known-types constructor. A
+        // compiled builder cannot enumerate the fields on its own copy of KnownTruffleTypes.
+        types.capture().fields().forEach(config::registerAsAccessed);
+        if (types.Throwable_jfrTracing != null) {
+            config.registerAsAccessed(types.Throwable_jfrTracing);
+        }
+        RuntimeCompilationFeature compilation = RuntimeCompilationFeature.singleton();
+        Providers base = RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders();
+        Providers providers = base.copyWith(new TruffleStringConstantFieldProvider(base, types));
+        GraphBuilderConfiguration parsing = GuestTruffleGraphBuilder.create(compilation.getHostedProviders().getGraphBuilderPlugins(), providers, types);
+        // These are the parsing roots and inlining exclusions used by PartialEvaluator. They
+        // resolve directly to AnalysisMethods from the guest, without a builder call target.
+        var roots = new ResolvedJavaMethod[]{types.OptimizedCallTarget_profiledPERoot, types.OptimizedCallTarget_callInlined, types.OptimizedCallTarget_callDirect};
+        var callTarget = guest.lookupType(SubstrateOptimizedCallTarget.class);
+        List<ResolvedJavaMethod> neverInline = new ArrayList<>();
+        neverInline.add(types.OptimizedCallTarget_callDirect);
+        neverInline.add(types.OptimizedCallTarget_callIndirect);
+        // The typed entry plugins always defer until decoding. Preserve those calls without
+        // linking the builder to the application's entry stubs or compiler singleton.
+        for (var method : callTarget.getDeclaredMethods(false)) {
+            if (method.getName().startsWith("invokeFromCompiledReturn") || method.getName().equals("specializeArguments")) {
+                neverInline.add(config.getUniverse().lookup(method));
+            }
+        }
+        var preparation = new TruffleGraphPreparation();
+        preparation.prepare(config, providers, parsing, roots, neverInline.toArray(ResolvedJavaMethod[]::new));
+        compilation.initializeAnalysisProviders(config.getBigBang(), HostedTruffleConstantFieldProvider::new);
+        preparation.initializeMethodBlocklist(config);
+
+        // The concrete target and its constructor must be reachable even without a language.
+        config.registerAsInHeap(callTarget);
+        var constructor = JVMCIReflectionUtil.getDeclaredConstructor(callTarget, guest.lookupType(OptimizedCallTarget.class), guest.lookupType(RootNode.class));
+        config.registerAsRoot(config.getUniverse().lookup(constructor), true, "Constructor of the guest Truffle call target");
+        config.ensureInitialized("org.graalvm.polyglot.io.IOHelper");
+    }
+
+    private static void registerGuestLookupTypes(BeforeAnalysisAccessImpl config) {
+        GuestAccess guest = GuestAccess.get();
+        var runtime = guest.lookupType("com.oracle.truffle.runtime.OptimizedTruffleRuntime");
+        var lookupTypes = guest.invoke(guest.lookupMethod(runtime, "getLookupTypes"), TruffleBaseFeature.guestRuntime());
+        var iterator = guest.invoke(guest.lookupMethod(guest.lookupType(Iterable.class), "iterator"), lookupTypes);
+        var iteratorType = guest.lookupType(Iterator.class);
+        var hasNext = guest.lookupMethod(iteratorType, "hasNext");
+        var next = guest.lookupMethod(iteratorType, "next");
+        var reflection = guest.getProviders().getConstantReflection();
+        while (guest.invoke(hasNext, iterator).asBoolean()) {
+            config.registerAsUsed(reflection.asJavaType(guest.invoke(next, iterator)));
+        }
+    }
+
+    private static void registerKnownTruffleFields(BeforeAnalysisAccessImpl config, KnownTruffleTypes knownTruffleFields) {
+        for (Class<?> klass = knownTruffleFields.getClass(); klass != Object.class; klass = klass.getSuperclass()) {
+            for (Field field : klass.getDeclaredFields()) {
+                if (Modifier.isPublic(field.getModifiers())) {
+                    try {
+                        Object value = field.get(knownTruffleFields);
+                        if (value instanceof ResolvedJavaField) {
+                            config.registerAsAccessed((AnalysisField) value, "known truffle field");
+                        }
+                    } catch (IllegalAccessException ex) {
+                        throw VMError.shouldNotReachHere(ex);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Methods of the native image runtime that are treated like methods annotated with
+     * {@link TruffleBoundary}: they are called from runtime-compiled code but never inlined into
+     * it.
+     * <ul>
+     * <li>{@code MethodHandle.invokeBasic} and the {@code linkTo} methods box their arguments and
+     * run the lambda form interpreter, so their code is unsuitable for partial evaluation, and the
+     * call site of a method handle that partial evaluation cannot resolve is better compiled as a
+     * call to them. A call site whose handle is a compilation constant is resolved by the method
+     * handle intrinsification at image build time (when the handle is a constant then), or by a
+     * {@link RuntimeMethodHandleLinker} during partial evaluation. The type adaptation of
+     * {@code MethodHandle.asType} that misses the handle's cache is a boundary as well, so that
+     * {@code asType} itself folds to the handle when the types are equal, as it is called by the
+     * adapter of {@code MethodHandle.invoke}.</li>
+     * <li>The downcall stubs of the Foreign Function and Memory API perform a transition to native
+     * code, which runtime-compiled code cannot contain, so the intrinsified invocation of a
+     * downcall handle calls them.</li>
+     * <li>The stubs of {@code @CFunction} and {@code @InvokeCFunctionPointer} calls that change the
+     * thread state. Runtime-compiled code cannot contain such a transition (the
+     * {@code CFunctionSnippets} are hosted-only, and deoptimization while in native code would
+     * need the deoptimization stub to do the transition), so it calls the stub's AOT code. Calls
+     * without a transition are still inlined.</li>
+     * </ul>
+     */
+    public static boolean isRuntimeBoundary(ResolvedJavaMethod method) {
+        if (RuntimeMethodHandleLinker.isInvokeBasic(method)) {
+            return true;
+        }
+        if (method instanceof AnalysisMethod analysisMethod && analysisMethod.getWrapped() instanceof CCallStubMethod stub && !stub.allowRuntimeCompilation()) {
+            /*
+             * The stub of a @CFunction or @InvokeCFunctionPointer call that changes the thread
+             * state cannot be runtime compiled (see CFunctionCallStubMethod.allowRuntimeCompilation),
+             * so runtime-compiled code calls its AOT version, which does the transition.
+             */
+            return true;
+        }
+        /* The name is checked first because resolving the declaring class name is more expensive. */
+        return switch (method.getName()) {
+            case "linkToStatic", "linkToSpecial", "linkToVirtual", "linkToInterface", "linkToNative", "setAsTypeCache" -> isDeclaredBy(method, "java.lang.invoke.MethodHandle");
+            /* Called by the JDK's invokeExact and invoke adapters when their type check fails. */
+            case "newWrongMethodTypeException" -> isDeclaredBy(method, "java.lang.invoke.Invokers");
+            default -> isDeclaredBy(method, "com.oracle.svm.guest.staging.core.foreign.DowncallStubsHolder");
+        };
+    }
+
+    private static boolean isDeclaredBy(ResolvedJavaMethod method, String className) {
+        return className.equals(method.getDeclaringClass().toJavaName(true));
+    }
+
+    @Override
+    public void beforeCompilation(BeforeCompilationAccess config) {
+        TypedEntrySupport.beforeCompilation(config);
+
+        if (Options.TruffleCheckFrameImplementation.getValue()) {
+            /*
+             * Check that only one Frame implementation is seen as instantiated by the static
+             * analysis. That allows de-virtualization of all calls to Frame methods in the
+             * interpreter.
+             *
+             * The DefaultTruffleRuntime uses multiple Frame implementations (DefaultVirtualFrame,
+             * DefaultMaterializedFrame, ReadOnlyFrame) to detect wrong usages of the Frame API, so
+             * we can only check when running with compilation enabled.
+             */
+            Optional<? extends ResolvedJavaType> optionalFrameType = ((FeatureImpl.BeforeCompilationAccessImpl) config).getMetaAccess().optionalLookupJavaType(Frame.class);
+            if (optionalFrameType.isPresent()) {
+                HostedType frameType = (HostedType) optionalFrameType.get();
+                Set<HostedType> implementations = new HashSet<>(); // noEconomicSet(streaming)
+                collectImplementations(frameType, implementations);
+
+                if (implementations.size() > 1) {
+                    throw UserError.abort("More than one implementation of %s found. For performance reasons, Truffle languages must not provide new implementations, " +
+                                    "and instead only use the single implementation provided by the Truffle runtime. To disable this check, add %s to the native-image command line. Classes found are %s.",
+                                    Frame.class.getTypeName(), SubstrateOptionsParser.commandArgument(Options.TruffleCheckFrameImplementation, "-"),
+                                    StringUtil.joinSingleQuoted(implementations.stream().map(m -> m.toJavaName(true)).toArray(String[]::new)));
+                } else {
+                    assert implementations.isEmpty() || frameType.getSingleImplementor() == null ||
+                                    implementations.iterator().next().equals(frameType.getSingleImplementor()) : formatSingleImplementorError(implementations, frameType.getSingleImplementor());
+                }
+            }
+        }
+    }
+
+    private static String formatSingleImplementorError(Collection<HostedType> implementations, HostedType singleImplementor) {
+        String implementationName = implementations.isEmpty() ? "null" : implementations.iterator().next().toJavaName();
+        String singleImplementorName = singleImplementor == null ? "null" : singleImplementor.toJavaName();
+        return String.format("Non-abstract Frame implementation: %s, Frame single implementor: %s", implementationName, singleImplementorName);
+    }
+
+    /**
+     * Keep this method in sync with
+     * {@link SubstrateHostInliningPhase#isTruffleBoundary(TruffleHostEnvironment, ResolvedJavaMethod)}.
+     */
+    private boolean neverInlineTrivial(AnalysisMethod caller, AnalysisMethod callee) {
+        TruffleHostEnvironment env = TruffleHostEnvironment.get(callee);
+        if (env == null) {
+            return false;
+        }
+        if (HostInliningPhase.shouldDenyTrivialInliningInAllMethods(env, callee)) {
+            /*
+             * Some methods should never be trivial inlined.
+             */
+            return true;
+        } else if ((runtimeCompiledMethods == null || runtimeCompiledMethods.contains(caller)) && HostInliningPhase.shouldDenyTrivialInlining(env, callee)) {
+            /*
+             * Deny trivial inlining in methods which can be included as part of a runtime
+             * compilation.
+             */
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void collectImplementations(HostedType type, Set<HostedType> implementations) {
+        for (HostedType subType : type.getSubTypes()) {
+            if (!subType.isAbstract()) {
+                implementations.add(subType);
+            }
+            collectImplementations(subType, implementations);
+        }
+    }
+
+    @Override
+    public void afterAnalysis(AfterAnalysisAccess access) {
+        CallTreeInfo treeInfo = RuntimeCompilationFeature.singleton().getCallTreeInfo();
+
+        TruffleGraphPreparation.checkUnsupportedRuntimeCompilationMethods();
+        graphs.checkBlockList(treeInfo);
+
+        if (Options.PrintStaticTruffleBoundaries.getValue()) {
+            printStaticTruffleBoundaries(treeInfo);
+        }
+
+        AfterAnalysisAccessImpl config = (AfterAnalysisAccessImpl) access;
+
+        runtimeCompiledMethods = new LinkedHashSet<>();
+        runtimeCompiledMethods.addAll(Arrays.asList(config.getMetaAccess().lookupJavaType(CompilerDirectives.class).getDeclaredMethods(false)));
+        runtimeCompiledMethods.addAll(Arrays.asList(config.getMetaAccess().lookupJavaType(CompilerAsserts.class).getDeclaredMethods(false)));
+
+        for (RuntimeCompiledMethod runtimeCompiledMethod : treeInfo.runtimeCompilations()) {
+
+            runtimeCompiledMethods.add(runtimeCompiledMethod.getOriginalMethod());
+
+            /*
+             * The list of runtime compiled methods is not containing all methods that are always
+             * inlined for runtime compilation. See for example {@link
+             * TruffleParsingInlineInvokePlugin}, which always inlines certain methods to improve
+             * footprint. Luckily the Graal graph keeps track of all methods ever inlined in a
+             * graph. So we just need to remember them. The set of runtime compiled methods is later
+             * used for driving the entry points of the HostInliningPhase.
+             */
+            for (ResolvedJavaMethod method : runtimeCompiledMethod.getInlinedMethods()) {
+                if (!(method instanceof AnalysisMethod)) {
+                    throw VMError.shouldNotReachHere("method should be an analysis method");
+                }
+                if (GuestAnnotationAccess.isAnnotationPresent(method, TruffleBoundary.class)) {
+                    throw VMError.shouldNotReachHere("method used during runtime compilation must never be annotated with a truffle boundary");
+                }
+                runtimeCompiledMethods.add((AnalysisMethod) method);
+            }
+        }
+    }
+
+    private static void printStaticTruffleBoundaries(CallTreeInfo treeInfo) {
+        EconomicSet<ResolvedJavaMethod> foundBoundaries = EconomicSet.create();
+        int callSiteCount = 0;
+        int calleeCount = 0;
+        for (RuntimeCompiledMethod runtimeCompiledMethod : treeInfo.runtimeCompilations()) {
+            for (ResolvedJavaMethod targetMethod : runtimeCompiledMethod.getInvokeTargets()) {
+                TruffleBoundaryGuestValue truffleBoundary = TruffleBoundaryGuestValue.get(targetMethod);
+                if (truffleBoundary != null) {
+                    ++callSiteCount;
+                    if (foundBoundaries.contains(targetMethod)) {
+                        // nothing to do
+                    } else {
+                        foundBoundaries.add(targetMethod);
+                        System.out.println("Truffle boundary found: " + targetMethod);
+                        calleeCount++;
+                    }
+                }
+            }
+        }
+
+        System.out.printf("Number of Truffle call boundaries: %d, number of unique called methods outside the boundary: %d%n", callSiteCount, calleeCount);
+    }
+
+    @Override
+    public void registerGraalPhases(Providers providers, Suites suites, boolean hosted, boolean fallback) {
+        /*
+         * Please keep this code in sync with the HotSpot configuration in
+         * TruffleCommunityCompilerConfiguration.
+         */
+        if (hosted && HostInliningPhase.Options.TruffleHostInlining.getValue(HostedOptionValues.singleton().get()) && suites.getHighTier() instanceof HighTier) {
+            suites.getHighTier().prependPhase(new SubstrateHostInliningPhase(CanonicalizerPhase.create()));
+        }
+        /*
+         * On HotSpot, the InsertGuardFencesPhase is inserted into the mid-tier depending on the
+         * runtime option SpectrePHTBarriers. However, TruffleFeature registers phases during
+         * image-build time. Therefore, for Truffle compilations, we need to register the phase
+         * eagerly because the SpectrePHTBarriers options is set only at image-execution time.
+         */
+        if (!hosted && suites.getMidTier().findPhase(InsertGuardFencesPhase.class, true) == null) {
+            suites.getMidTier().appendPhase(new InsertGuardFencesPhase());
+        }
+    }
+}
+
+/**
+ * Image-build graph policy shared by both Truffle features. Keep it independent of the feature
+ * callbacks so that the native builder does not pull in the conventional Truffle bootstrap.
+ */
+final class TruffleGraphPreparation {
+    private final EconomicSet<ResolvedJavaMethod> blocklistMethods;
+    private final EconomicSet<ResolvedJavaMethod> tempTargetAllowlistMethods;
+    private final EconomicSet<ResolvedJavaMethod> warnMethods;
+    private final Set<Pair<ResolvedJavaMethod, String>> neverPartOfCompilationViolations;
+
+    TruffleGraphPreparation() {
+        blocklistMethods = EconomicSet.create();
+        tempTargetAllowlistMethods = EconomicSet.create();
+        warnMethods = EconomicSet.create();
+        neverPartOfCompilationViolations = ConcurrentHashMap.newKeySet();
+    }
+
+    void prepare(BeforeAnalysisAccessImpl config, Providers peProviders, GraphBuilderConfiguration graphBuilderConfig, ResolvedJavaMethod[] roots, ResolvedJavaMethod[] neverInlineMethods) {
+        RuntimeCompilationFeature runtimeCompilationFeature = RuntimeCompilationFeature.singleton();
+        TruffleAllowInliningPredicate allowInliningPredicate = new TruffleAllowInliningPredicate(runtimeCompilationFeature.getHostedProviders().getReplacements(),
+                        graphBuilderConfig.getPlugins().getInvocationPlugins(),
+                        neverInlineMethods, this::allowRuntimeCompilation);
+        runtimeCompilationFeature.registerAllowInliningPredicate(allowInliningPredicate::allowInlining);
+
+        registerNeverPartOfCompilation(graphBuilderConfig.getPlugins().getInvocationPlugins());
+        graphBuilderConfig.getPlugins().getInvocationPlugins().closeRegistration();
+
+        HostedProviders newHostedProviders = new HostedProviders(
+                        peProviders.getMetaAccess(),
+                        peProviders.getCodeCache(),
+                        peProviders.getConstantReflection(),
+                        new HostedTruffleConstantFieldProvider(peProviders.getConstantFieldProvider()),
+                        peProviders.getForeignCalls(),
+                        peProviders.getLowerer(),
+                        peProviders.getReplacements(),
+                        peProviders.getStampProvider(),
+                        runtimeCompilationFeature.getHostedProviders().getSnippetReflection(),
+                        runtimeCompilationFeature.getHostedProviders().getWordTypes(),
+                        runtimeCompilationFeature.getHostedProviders().getPlatformConfigurationProvider(),
+                        runtimeCompilationFeature.getHostedProviders().getMetaAccessExtensionProvider(),
+                        runtimeCompilationFeature.getHostedProviders().getLoopsDataProvider());
+        newHostedProviders.setGraphBuilderPlugins(graphBuilderConfig.getPlugins());
+
+        runtimeCompilationFeature.initializeRuntimeCompilationConfiguration(newHostedProviders, graphBuilderConfig, this::allowRuntimeCompilation, this::deoptimizeOnException, this::checkBlockList);
+        for (ResolvedJavaMethod method : roots) {
+            runtimeCompilationFeature.prepareMethodForRuntimeCompilation(method, config);
+        }
+    }
+
+    private void registerNeverPartOfCompilation(InvocationPlugins plugins) {
+        InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins, CompilerAsserts.class);
+        r.setAllowOverwrite(true);
+        r.register(new RequiredInvocationPlugin("neverPartOfCompilation") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                return handleNeverPartOfCompilation(b, targetMethod, null);
+            }
+        });
+        r.register(new RequiredInvocationPlugin("neverPartOfCompilation", String.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode message) {
+                return handleNeverPartOfCompilation(b, targetMethod, message);
+            }
+        });
+    }
+
+    private boolean handleNeverPartOfCompilation(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode messageNode) {
+        String message = "CompilerAsserts.neverPartOfCompilation()";
+        if (messageNode != null && messageNode.isConstant()) {
+            message = messageNode.asConstant().toValueString();
+        }
+        NeverPartOfCompilationNode neverPartOfCompilation = b.add(new NeverPartOfCompilationNode(message));
+
+        if (TruffleFeature.Options.TruffleCheckNeverPartOfCompilation.getValue()) {
+            if (neverPartOfCompilation.stateAfter().getMethod().getDeclaringClass().equals(targetMethod.getDeclaringClass())) {
+                /* Ignore internal use from another method in CompilerAsserts class. */
+            } else {
+                LinkedList<String> callTree = new LinkedList<>();
+                FrameState cur = neverPartOfCompilation.stateAfter();
+                while (cur != null) {
+                    callTree.add(cur.getMethod().format("%H.%n(%p)"));
+                    cur = cur.outerFrameState();
+                }
+                neverPartOfCompilationViolations.add(Pair.create(b.getMethod(), String.join(",", callTree)));
+            }
+        }
+        return true;
+    }
+
     static class TruffleAllowInliningPredicate {
         private final Replacements replacements;
         private final InvocationPlugins invocationPlugins;
-        private final PartialEvaluator partialEvaluator;
+        private final ResolvedJavaMethod[] neverInlineMethods;
         private final Predicate<ResolvedJavaMethod> allowRuntimeCompilationPredicate;
 
-        TruffleAllowInliningPredicate(Replacements replacements, InvocationPlugins invocationPlugins, PartialEvaluator partialEvaluator,
+        TruffleAllowInliningPredicate(Replacements replacements, InvocationPlugins invocationPlugins, ResolvedJavaMethod[] neverInlineMethods,
                         Predicate<ResolvedJavaMethod> allowRuntimeCompilationPredicate) {
             this.replacements = replacements;
             this.invocationPlugins = invocationPlugins;
-            this.partialEvaluator = partialEvaluator;
+            this.neverInlineMethods = neverInlineMethods;
             this.allowRuntimeCompilationPredicate = allowRuntimeCompilationPredicate;
         }
 
@@ -654,7 +945,7 @@ public class TruffleFeature implements InternalFeature {
                 return INLINING_DISALLOWED;
             }
 
-            for (ResolvedJavaMethod m : partialEvaluator.getNeverInlineMethods()) {
+            for (ResolvedJavaMethod m : neverInlineMethods) {
                 if (target.equals(m)) {
                     return INLINING_DISALLOWED;
                 }
@@ -708,23 +999,6 @@ public class TruffleFeature implements InternalFeature {
         }
     }
 
-    private static void registerKnownTruffleFields(BeforeAnalysisAccessImpl config, KnownTruffleTypes knownTruffleFields) {
-        for (Class<?> klass = knownTruffleFields.getClass(); klass != Object.class; klass = klass.getSuperclass()) {
-            for (Field field : klass.getDeclaredFields()) {
-                if (Modifier.isPublic(field.getModifiers())) {
-                    try {
-                        Object value = field.get(knownTruffleFields);
-                        if (value instanceof ResolvedJavaField) {
-                            config.registerAsAccessed((AnalysisField) value, "known truffle field");
-                        }
-                    } catch (IllegalAccessException ex) {
-                        throw VMError.shouldNotReachHere(ex);
-                    }
-                }
-            }
-        }
-    }
-
     private boolean allowRuntimeCompilation(ResolvedJavaMethod method) {
         if (runtimeCompilationForbidden(method)) {
             return false;
@@ -738,7 +1012,7 @@ public class TruffleFeature implements InternalFeature {
     private static boolean runtimeCompilationForbidden(ResolvedJavaMethod method) {
         if (GuestAnnotationAccess.isAnnotationPresent(method, TruffleBoundary.class)) {
             return true;
-        } else if (isRuntimeBoundary(method)) {
+        } else if (TruffleFeature.isRuntimeBoundary(method)) {
             return true;
         } else if (UninterruptibleAnnotationUtils.isUninterruptible(method)) {
             UninterruptibleGuestValue uninterruptibleAnnotation = UninterruptibleAnnotationUtils.getAnnotation(method);
@@ -755,55 +1029,6 @@ public class TruffleFeature implements InternalFeature {
         return false;
     }
 
-    /**
-     * Methods of the native image runtime that are treated like methods annotated with
-     * {@link TruffleBoundary}: they are called from runtime-compiled code but never inlined into
-     * it.
-     * <ul>
-     * <li>{@code MethodHandle.invokeBasic} and the {@code linkTo} methods box their arguments and
-     * run the lambda form interpreter, so their code is unsuitable for partial evaluation, and the
-     * call site of a method handle that partial evaluation cannot resolve is better compiled as a
-     * call to them. A call site whose handle is a compilation constant is resolved by the method
-     * handle intrinsification at image build time (when the handle is a constant then), or by a
-     * {@link RuntimeMethodHandleLinker} during partial evaluation. The type adaptation of
-     * {@code MethodHandle.asType} that misses the handle's cache is a boundary as well, so that
-     * {@code asType} itself folds to the handle when the types are equal, as it is called by the
-     * adapter of {@code MethodHandle.invoke}.</li>
-     * <li>The downcall stubs of the Foreign Function and Memory API perform a transition to native
-     * code, which runtime-compiled code cannot contain, so the intrinsified invocation of a
-     * downcall handle calls them.</li>
-     * <li>The stubs of {@code @CFunction} and {@code @InvokeCFunctionPointer} calls that change the
-     * thread state. Runtime-compiled code cannot contain such a transition (the
-     * {@code CFunctionSnippets} are hosted-only, and deoptimization while in native code would
-     * need the deoptimization stub to do the transition), so it calls the stub's AOT code. Calls
-     * without a transition are still inlined.</li>
-     * </ul>
-     */
-    public static boolean isRuntimeBoundary(ResolvedJavaMethod method) {
-        if (RuntimeMethodHandleLinker.isInvokeBasic(method)) {
-            return true;
-        }
-        if (method instanceof AnalysisMethod analysisMethod && analysisMethod.getWrapped() instanceof CCallStubMethod stub && !stub.allowRuntimeCompilation()) {
-            /*
-             * The stub of a @CFunction or @InvokeCFunctionPointer call that changes the thread
-             * state cannot be runtime compiled (see CFunctionCallStubMethod.allowRuntimeCompilation),
-             * so runtime-compiled code calls its AOT version, which does the transition.
-             */
-            return true;
-        }
-        /* The name is checked first because resolving the declaring class name is more expensive. */
-        return switch (method.getName()) {
-            case "linkToStatic", "linkToSpecial", "linkToVirtual", "linkToInterface", "linkToNative", "setAsTypeCache" -> isDeclaredBy(method, "java.lang.invoke.MethodHandle");
-            /* Called by the JDK's invokeExact and invoke adapters when their type check fails. */
-            case "newWrongMethodTypeException" -> isDeclaredBy(method, "java.lang.invoke.Invokers");
-            default -> isDeclaredBy(method, "com.oracle.svm.guest.staging.core.foreign.DowncallStubsHolder");
-        };
-    }
-
-    private static boolean isDeclaredBy(ResolvedJavaMethod method, String className) {
-        return className.equals(method.getDeclaringClass().toJavaName(true));
-    }
-
     boolean isBlocklisted(ResolvedJavaMethod method) {
         if (!((AnalysisMethod) method).allowRuntimeCompilation()) {
             return true;
@@ -817,11 +1042,13 @@ public class TruffleFeature implements InternalFeature {
         if (method == null) {
             return false;
         }
-        TruffleBoundaryGuestValue truffleBoundary = TruffleBoundaryGuestValue.get(method);
+        TruffleBoundaryGuestValue truffleBoundary = GuestAnnotationAccess.getAnnotationValue(method, TruffleBoundary.class, TruffleBoundaryGuestValue::from);
         return truffleBoundary != null && truffleBoundary.transferToInterpreterOnException();
     }
 
-    private void initializeMethodBlocklist(MetaAccessProvider metaAccess, FeatureAccess featureAccess) {
+    void initializeMethodBlocklist(BeforeAnalysisAccessImpl featureAccess) {
+        AnalysisMetaAccess metaAccess = featureAccess.getMetaAccess();
+        GuestAccess guest = GuestAccess.get();
         blocklistMethod(metaAccess, Object.class, "equals", Object.class);
         blocklistMethod(metaAccess, Object.class, "hashCode");
         blocklistMethod(metaAccess, Object.class, "toString");
@@ -912,15 +1139,17 @@ public class TruffleFeature implements InternalFeature {
         blocklistAllMethods(metaAccess, ToLongFunction.class);
         blocklistAllMethods(metaAccess, UnaryOperator.class);
         /* Block list string concatenation. */
-        blocklistAllMethods(metaAccess, featureAccess.findClassByName("java.lang.StringConcatHelper"));
+        blocklistAllMethods(metaAccess, guest.lookupType("java.lang.StringConcatHelper"));
 
         /*
          * Core Substrate VM classes that very certainly should not be reachable for runtime
          * compilation. Warn when they get reachable to detect explosion of reachable methods.
          */
-        warnAllMethods(metaAccess, JavaStackWalker.class);
-        warnAllMethods(metaAccess, Deoptimizer.class);
-        warnAllMethods(metaAccess, Heap.getHeap().getClass());
+        warnAllMethods(metaAccess, guest.lookupType(JavaStackWalker.class));
+        warnAllMethods(metaAccess, guest.lookupType(Deoptimizer.class));
+        if (GuestImageSingletonSupport.contains(Heap.class)) {
+            warnAllMethods(metaAccess, guest.getProviders().getMetaAccess().lookupJavaType(GuestImageSingletonSupport.lookup(Heap.class)));
+        }
 
         /*
          * Missing registration diagnostics format JSON suggestions and use broad JDK library code.
@@ -979,18 +1208,21 @@ public class TruffleFeature implements InternalFeature {
         markTruffleBoundary(metaAccess, Math.class, "fma", double.class, double.class, double.class);
 
         if (VectorAPIEnabled.getValue()) {
-            Class<?> abstractMaskClass = ReflectionUtil.lookupClass("jdk.incubator.vector.AbstractMask");
-            Class<?> abstractSpeciesClass = ReflectionUtil.lookupClass("jdk.incubator.vector.AbstractSpecies");
-            Class<?> abstractVectorClass = ReflectionUtil.lookupClass("jdk.incubator.vector.AbstractVector");
-            Class<?> laneTypeClass = ReflectionUtil.lookupClass("jdk.incubator.vector.LaneType");
-            Class<?> binaryClass = ReflectionUtil.lookupClass("jdk.incubator.vector.VectorOperators$Binary");
-            Class<?> operatorImplClass = ReflectionUtil.lookupClass("jdk.incubator.vector.VectorOperators$OperatorImpl");
-            Class<?> unaryClass = ReflectionUtil.lookupClass("jdk.incubator.vector.VectorOperators$Unary");
-            Class<?> vectorClass = ReflectionUtil.lookupClass("jdk.incubator.vector.Vector");
-            Class<?> vectorIntrinsicsClass = ReflectionUtil.lookupClass("jdk.incubator.vector.VectorIntrinsics");
-            Class<?> vectorShapeClass = ReflectionUtil.lookupClass("jdk.incubator.vector.VectorShape");
-            Class<?> vectorSpeciesClass = ReflectionUtil.lookupClass("jdk.incubator.vector.VectorSpecies");
-            Class<?> vectorSupportClass = ReflectionUtil.lookupClass("jdk.internal.vm.vector.VectorSupport");
+            ResolvedJavaType intType = guest.lookupType(int.class);
+            ResolvedJavaType longType = guest.lookupType(long.class);
+            ResolvedJavaType objectType = guest.lookupType(Object.class);
+            ResolvedJavaType abstractMaskClass = guest.lookupType("jdk.incubator.vector.AbstractMask");
+            ResolvedJavaType abstractSpeciesClass = guest.lookupType("jdk.incubator.vector.AbstractSpecies");
+            ResolvedJavaType abstractVectorClass = guest.lookupType("jdk.incubator.vector.AbstractVector");
+            ResolvedJavaType laneTypeClass = guest.lookupType("jdk.incubator.vector.LaneType");
+            ResolvedJavaType binaryClass = guest.lookupType("jdk.incubator.vector.VectorOperators$Binary");
+            ResolvedJavaType operatorImplClass = guest.lookupType("jdk.incubator.vector.VectorOperators$OperatorImpl");
+            ResolvedJavaType unaryClass = guest.lookupType("jdk.incubator.vector.VectorOperators$Unary");
+            ResolvedJavaType vectorClass = guest.lookupType("jdk.incubator.vector.Vector");
+            ResolvedJavaType vectorIntrinsicsClass = guest.lookupType("jdk.incubator.vector.VectorIntrinsics");
+            ResolvedJavaType vectorShapeClass = guest.lookupType("jdk.incubator.vector.VectorShape");
+            ResolvedJavaType vectorSpeciesClass = guest.lookupType("jdk.incubator.vector.VectorSpecies");
+            ResolvedJavaType vectorSupportClass = guest.lookupType("jdk.internal.vm.vector.VectorSupport");
 
             /*
              * The methods of the VectorSupport class have intrinsics in VectorAPIIntrinsics. On
@@ -1005,123 +1237,104 @@ public class TruffleFeature implements InternalFeature {
              * VectorMathLibrary is an extension to VectorSupport that has two more intrinsic
              * candidates.
              */
-            Class<?> vectorMathLibraryClass = ReflectionUtil.lookupClass(true, "jdk.incubator.vector.VectorMathLibrary");
+            ResolvedJavaType vectorMathLibraryClass = guest.lookupType("jdk.incubator.vector.VectorMathLibrary");
             if (vectorMathLibraryClass != null) {
-                markTruffleBoundary(metaAccess, vectorMathLibraryClass, "unaryMathOp", unaryClass, int.class, vectorSpeciesClass, IntFunction.class, vectorClass);
-                markTruffleBoundary(metaAccess, vectorMathLibraryClass, "binaryMathOp", binaryClass, int.class, vectorSpeciesClass, IntFunction.class, vectorClass, vectorClass);
+                markTruffleBoundary(metaAccess, vectorMathLibraryClass, "unaryMathOp", unaryClass, intType, vectorSpeciesClass, guest.lookupType(IntFunction.class), vectorClass);
+                markTruffleBoundary(metaAccess, vectorMathLibraryClass, "binaryMathOp", binaryClass, intType, vectorSpeciesClass, guest.lookupType(IntFunction.class), vectorClass, vectorClass);
             }
 
             /* Utils.isNonCapturingLambda is removed by VectorAPIIntrinsics */
-            Class<?> utilsClass = ReflectionUtil.lookupClass(true, "jdk.internal.vm.vector.Utils");
+            ResolvedJavaType utilsClass = guest.lookupType("jdk.internal.vm.vector.Utils");
             if (utilsClass != null) {
-                markTruffleBoundary(metaAccess, utilsClass, "isNonCapturingLambda", Object.class);
+                markTruffleBoundary(metaAccess, utilsClass, "isNonCapturingLambda", objectType);
             }
 
             /* Vector API slow-path methods */
-            markTruffleBoundary(metaAccess, abstractMaskClass, "checkIndexFailed", long.class, int.class, long.class, int.class);
-            markTruffleBoundary(metaAccess, abstractSpeciesClass, "badArrayBits", Object.class, boolean.class, long.class);
-            markTruffleBoundary(metaAccess, abstractSpeciesClass, "badElementBits", long.class, Object.class);
-            markTruffleBoundary(metaAccess, abstractSpeciesClass, "checkFailed", Object.class, Object.class);
-            markTruffleBoundary(metaAccess, abstractVectorClass, "wrongPart", abstractSpeciesClass, abstractSpeciesClass, boolean.class, int.class);
-            markTruffleBoundary(metaAccess, laneTypeClass, "badElementType", Class.class, Object.class);
-            markTruffleBoundary(metaAccess, operatorImplClass, "illegalOperation", int.class, int.class);
-            markTruffleBoundary(metaAccess, vectorIntrinsicsClass, "requireLengthFailed", int.class, int.class);
+            markTruffleBoundary(metaAccess, abstractMaskClass, "checkIndexFailed", longType, intType, longType, intType);
+            markTruffleBoundary(metaAccess, abstractSpeciesClass, "badArrayBits", objectType, guest.lookupType(boolean.class), longType);
+            markTruffleBoundary(metaAccess, abstractSpeciesClass, "badElementBits", longType, objectType);
+            markTruffleBoundary(metaAccess, abstractSpeciesClass, "checkFailed", objectType, objectType);
+            markTruffleBoundary(metaAccess, abstractVectorClass, "wrongPart", abstractSpeciesClass, abstractSpeciesClass, guest.lookupType(boolean.class), intType);
+            markTruffleBoundary(metaAccess, laneTypeClass, "badElementType", guest.lookupType(Class.class), objectType);
+            markTruffleBoundary(metaAccess, operatorImplClass, "illegalOperation", intType, intType);
+            markTruffleBoundary(metaAccess, vectorIntrinsicsClass, "requireLengthFailed", intType, intType);
 
             /* Made obsolete by VectorAPIFeature's precomputation of the species */
             markTruffleBoundary(metaAccess, abstractSpeciesClass, "computeSpecies", laneTypeClass, vectorShapeClass);
         }
     }
 
-    private void blocklistAllMethods(MetaAccessProvider metaAccess, Class<?> clazz) {
-        for (Executable m : clazz.getDeclaredMethods()) {
+    private void blocklistAllMethods(AnalysisMetaAccess metaAccess, Class<?> clazz) {
+        blocklistAllMethods(metaAccess, GuestAccess.get().lookupType(clazz));
+    }
+
+    private void blocklistAllMethods(AnalysisMetaAccess metaAccess, ResolvedJavaType type) {
+        addMethods(metaAccess, blocklistMethods, GuestClassQueries.methods(type, true));
+        addMethods(metaAccess, blocklistMethods, GuestClassQueries.constructors(type, true));
+    }
+
+    private void tempTargetAllowlistAllMethods(AnalysisMetaAccess metaAccess, ResolvedJavaType type) {
+        addMethods(metaAccess, tempTargetAllowlistMethods, GuestClassQueries.methods(type, false));
+        addMethods(metaAccess, tempTargetAllowlistMethods, GuestClassQueries.constructors(type, false));
+    }
+
+    private static void addMethods(AnalysisMetaAccess metaAccess, EconomicSet<ResolvedJavaMethod> list, ResolvedJavaMethod[] methods) {
+        for (ResolvedJavaMethod method : methods) {
             try {
-                blocklistMethods.add(metaAccess.lookupJavaMethod(m));
+                list.add(metaAccess.getUniverse().lookup(method));
             } catch (DeletedElementException e) {
-            }
-        }
-        for (Executable m : clazz.getDeclaredConstructors()) {
-            try {
-                blocklistMethods.add(metaAccess.lookupJavaMethod(m));
-            } catch (DeletedElementException e) {
+                // A deleted element cannot be selected for compilation.
             }
         }
     }
 
-    private void blocklistMethod(MetaAccessProvider metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
-        try {
-            blocklistMethods.add(metaAccess.lookupJavaMethod(clazz.getDeclaredMethod(name, parameterTypes)));
-        } catch (NoSuchMethodException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    private static ResolvedJavaMethod lookupMethod(AnalysisMetaAccess metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
+        GuestAccess guest = GuestAccess.get();
+        var method = guest.lookupMethod(guest.lookupType(clazz), name, parameterTypes);
+        return metaAccess.getUniverse().lookup(method);
     }
 
-    private void tempTargetAllowlistAllMethods(MetaAccessProvider metaAccess, Class<?> clazz) {
-        for (Executable m : clazz.getMethods()) {
-            try {
-                tempTargetAllowlistMethods.add(metaAccess.lookupJavaMethod(m));
-            } catch (DeletedElementException e) {
-            }
-        }
-        for (Executable m : clazz.getConstructors()) {
-            try {
-                tempTargetAllowlistMethods.add(metaAccess.lookupJavaMethod(m));
-            } catch (DeletedElementException e) {
-            }
-        }
+    private void blocklistMethod(AnalysisMetaAccess metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
+        blocklistMethods.add(lookupMethod(metaAccess, clazz, name, parameterTypes));
     }
 
-    private void tempTargetAllowlistMethod(MetaAccessProvider metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
-        try {
-            tempTargetAllowlistMethods.add(metaAccess.lookupJavaMethod(clazz.getDeclaredMethod(name, parameterTypes)));
-        } catch (NoSuchMethodException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    private void tempTargetAllowlistMethod(AnalysisMetaAccess metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
+        tempTargetAllowlistMethods.add(lookupMethod(metaAccess, clazz, name, parameterTypes));
     }
 
-    /**
-     * Effectively puts a {@link TruffleBoundary} on an existing method by {@link #blocklistMethod
-     * blocklisting} it and {@link #tempTargetAllowlistMethod allowlisting} it.
-     */
-    private void markTruffleBoundary(MetaAccessProvider metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
-        blocklistMethod(metaAccess, clazz, name, parameterTypes);
-        tempTargetAllowlistMethod(metaAccess, clazz, name, parameterTypes);
+    /** Keep the implementation outside partial evaluation but allow calls to its AOT entry. */
+    private void markTruffleBoundary(AnalysisMetaAccess metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
+        markTruffleBoundary(lookupMethod(metaAccess, clazz, name, parameterTypes));
     }
 
-    /**
-     * Removes a previously blocklisted method from the blocklist.
-     */
-    private void removeFromBlocklist(MetaAccessProvider metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
-        try {
-            Executable method;
-            if ("<init>".equals(name)) {
-                method = clazz.getDeclaredConstructor(parameterTypes);
-            } else {
-                method = clazz.getDeclaredMethod(name, parameterTypes);
-            }
-            ResolvedJavaMethod m = metaAccess.lookupJavaMethod(method);
-            if (!blocklistMethods.contains(m)) {
-                throw VMError.shouldNotReachHereUnexpectedInput(method); // ExcludeFromJacocoGeneratedReport
-            }
-            blocklistMethods.remove(m);
-        } catch (NoSuchMethodException ex) {
-            throw VMError.shouldNotReachHere(ex);
-        }
+    private void markTruffleBoundary(AnalysisMetaAccess metaAccess, ResolvedJavaType type, String name, ResolvedJavaType... parameterTypes) {
+        markTruffleBoundary(metaAccess.getUniverse().lookup(JVMCIReflectionUtil.getUniqueDeclaredMethod(type, name, parameterTypes)));
     }
 
-    private void warnAllMethods(MetaAccessProvider metaAccess, Class<?> clazz) {
-        for (Executable m : clazz.getDeclaredMethods()) {
-            /*
-             * Filter out methods that are, e.g., only present on a certain platform. We do not need
-             * all methods in the warning list, just enough to trigger the warnings. Accessors are
-             * generally allowed too.
-             */
-            if (AnnotationAccess.getAnnotationTypes(m).length == 0 && !m.getName().startsWith("get") && !m.getName().startsWith("set")) {
-                warnMethods.add(metaAccess.lookupJavaMethod(m));
+    private void markTruffleBoundary(ResolvedJavaMethod method) {
+        blocklistMethods.add(method);
+        tempTargetAllowlistMethods.add(method);
+    }
+
+    private void removeFromBlocklist(AnalysisMetaAccess metaAccess, Class<?> clazz, String name, Class<?>... parameterTypes) {
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaMethod method = "<init>".equals(name)
+                        ? metaAccess.getUniverse().lookup(JVMCIReflectionUtil.getDeclaredConstructor(guest.getProviders().getMetaAccess(), clazz, parameterTypes))
+                        : lookupMethod(metaAccess, clazz, name, parameterTypes);
+        VMError.guarantee(blocklistMethods.contains(method), "Method missing from Truffle compilation blocklist: %s", method);
+        blocklistMethods.remove(method);
+    }
+
+    private void warnAllMethods(AnalysisMetaAccess metaAccess, ResolvedJavaType type) {
+        for (ResolvedJavaMethod method : type.getDeclaredMethods(false)) {
+            // Exclude platform-specific methods and accessors, as in the conventional builder.
+            if (!method.getName().startsWith("get") && !method.getName().startsWith("set") && GuestAnnotationAccess.getDeclaredAnnotationValues(method).isEmpty()) {
+                warnMethods.add(metaAccess.getUniverse().lookup(method));
             }
         }
-        for (Executable m : clazz.getDeclaredConstructors()) {
-            if (AnnotationAccess.getAnnotationTypes(m).length == 0) {
-                warnMethods.add(metaAccess.lookupJavaMethod(m));
+        for (ResolvedJavaMethod constructor : type.getDeclaredConstructors(false)) {
+            if (GuestAnnotationAccess.getDeclaredAnnotationValues(constructor).isEmpty()) {
+                warnMethods.add(metaAccess.getUniverse().lookup(constructor));
             }
         }
     }
@@ -1129,8 +1342,8 @@ public class TruffleFeature implements InternalFeature {
     private record BlocklistViolationInfo(RuntimeCompilationCandidate candidate, String[] callTrace) {
     }
 
-    private static void checkUnsupportedRuntimeCompilationMethods() {
-        if (!Options.TruffleCheckUnsupportedRuntimeCompilationMethods.getValue()) {
+    static void checkUnsupportedRuntimeCompilationMethods() {
+        if (!TruffleFeature.Options.TruffleCheckUnsupportedRuntimeCompilationMethods.getValue()) {
             return;
         }
 
@@ -1190,13 +1403,13 @@ public class TruffleFeature implements InternalFeature {
         };
     }
 
-    private void checkBlockList(CallTreeInfo treeInfo) {
+    void checkBlockList(CallTreeInfo treeInfo) {
         RuntimeCompilationFeature runtimeCompilation = RuntimeCompilationFeature.singleton();
         boolean failBlockListViolations;
-        if (Options.TruffleCheckBlackListedMethods.hasBeenSet()) {
-            failBlockListViolations = Options.TruffleCheckBlackListedMethods.getValue();
+        if (TruffleFeature.Options.TruffleCheckBlackListedMethods.hasBeenSet()) {
+            failBlockListViolations = TruffleFeature.Options.TruffleCheckBlackListedMethods.getValue();
         } else {
-            failBlockListViolations = Options.TruffleCheckBlockListMethods.getValue();
+            failBlockListViolations = TruffleFeature.Options.TruffleCheckBlockListMethods.getValue();
         }
         boolean printBlockListViolations = RuntimeCompilationFeature.Options.PrintRuntimeCompileMethods.getValue() || failBlockListViolations;
         if (printBlockListViolations) {
@@ -1265,163 +1478,6 @@ public class TruffleFeature implements InternalFeature {
             throw VMError.shouldNotReachHere("CompilerAsserts.neverPartOfCompilation reachable for runtime compilation");
         }
     }
-
-    @Override
-    public void beforeCompilation(BeforeCompilationAccess config) {
-        TypedEntrySupport.beforeCompilation(config);
-
-        if (Options.TruffleCheckFrameImplementation.getValue()) {
-            /*
-             * Check that only one Frame implementation is seen as instantiated by the static
-             * analysis. That allows de-virtualization of all calls to Frame methods in the
-             * interpreter.
-             *
-             * The DefaultTruffleRuntime uses multiple Frame implementations (DefaultVirtualFrame,
-             * DefaultMaterializedFrame, ReadOnlyFrame) to detect wrong usages of the Frame API, so
-             * we can only check when running with compilation enabled.
-             */
-            Optional<? extends ResolvedJavaType> optionalFrameType = ((FeatureImpl.BeforeCompilationAccessImpl) config).getMetaAccess().optionalLookupJavaType(Frame.class);
-            if (optionalFrameType.isPresent()) {
-                HostedType frameType = (HostedType) optionalFrameType.get();
-                Set<HostedType> implementations = new HashSet<>(); // noEconomicSet(streaming)
-                collectImplementations(frameType, implementations);
-
-                if (implementations.size() > 1) {
-                    throw UserError.abort("More than one implementation of %s found. For performance reasons, Truffle languages must not provide new implementations, " +
-                                    "and instead only use the single implementation provided by the Truffle runtime. To disable this check, add %s to the native-image command line. Classes found are %s.",
-                                    Frame.class.getTypeName(), SubstrateOptionsParser.commandArgument(Options.TruffleCheckFrameImplementation, "-"),
-                                    StringUtil.joinSingleQuoted(implementations.stream().map(m -> m.toJavaName(true)).toArray(String[]::new)));
-                } else {
-                    assert implementations.isEmpty() || frameType.getSingleImplementor() == null ||
-                                    implementations.iterator().next().equals(frameType.getSingleImplementor()) : formatSingleImplementorError(implementations, frameType.getSingleImplementor());
-                }
-            }
-        }
-    }
-
-    private static String formatSingleImplementorError(Collection<HostedType> implementations, HostedType singleImplementor) {
-        String implementationName = implementations.isEmpty() ? "null" : implementations.iterator().next().toJavaName();
-        String singleImplementorName = singleImplementor == null ? "null" : singleImplementor.toJavaName();
-        return String.format("Non-abstract Frame implementation: %s, Frame single implementor: %s", implementationName, singleImplementorName);
-    }
-
-    /**
-     * Keep this method in sync with
-     * {@link SubstrateHostInliningPhase#isTruffleBoundary(TruffleHostEnvironment, ResolvedJavaMethod)}.
-     */
-    private boolean neverInlineTrivial(AnalysisMethod caller, AnalysisMethod callee) {
-        TruffleHostEnvironment env = TruffleHostEnvironment.get(callee);
-        if (env == null) {
-            return false;
-        }
-        if (HostInliningPhase.shouldDenyTrivialInliningInAllMethods(env, callee)) {
-            /*
-             * Some methods should never be trivial inlined.
-             */
-            return true;
-        } else if ((runtimeCompiledMethods == null || runtimeCompiledMethods.contains(caller)) && HostInliningPhase.shouldDenyTrivialInlining(env, callee)) {
-            /*
-             * Deny trivial inlining in methods which can be included as part of a runtime
-             * compilation.
-             */
-            return true;
-        }
-
-        return false;
-    }
-
-    private static void collectImplementations(HostedType type, Set<HostedType> implementations) {
-        for (HostedType subType : type.getSubTypes()) {
-            if (!subType.isAbstract()) {
-                implementations.add(subType);
-            }
-            collectImplementations(subType, implementations);
-        }
-    }
-
-    @Override
-    public void afterAnalysis(AfterAnalysisAccess access) {
-        CallTreeInfo treeInfo = RuntimeCompilationFeature.singleton().getCallTreeInfo();
-
-        checkUnsupportedRuntimeCompilationMethods();
-        checkBlockList(treeInfo);
-
-        if (Options.PrintStaticTruffleBoundaries.getValue()) {
-            printStaticTruffleBoundaries(treeInfo);
-        }
-
-        AfterAnalysisAccessImpl config = (AfterAnalysisAccessImpl) access;
-
-        runtimeCompiledMethods = new LinkedHashSet<>();
-        runtimeCompiledMethods.addAll(Arrays.asList(config.getMetaAccess().lookupJavaType(CompilerDirectives.class).getDeclaredMethods(false)));
-        runtimeCompiledMethods.addAll(Arrays.asList(config.getMetaAccess().lookupJavaType(CompilerAsserts.class).getDeclaredMethods(false)));
-
-        for (RuntimeCompiledMethod runtimeCompiledMethod : treeInfo.runtimeCompilations()) {
-
-            runtimeCompiledMethods.add(runtimeCompiledMethod.getOriginalMethod());
-
-            /*
-             * The list of runtime compiled methods is not containing all methods that are always
-             * inlined for runtime compilation. See for example {@link
-             * TruffleParsingInlineInvokePlugin}, which always inlines certain methods to improve
-             * footprint. Luckily the Graal graph keeps track of all methods ever inlined in a
-             * graph. So we just need to remember them. The set of runtime compiled methods is later
-             * used for driving the entry points of the HostInliningPhase.
-             */
-            for (ResolvedJavaMethod method : runtimeCompiledMethod.getInlinedMethods()) {
-                if (!(method instanceof AnalysisMethod)) {
-                    throw VMError.shouldNotReachHere("method should be an analysis method");
-                }
-                if (GuestAnnotationAccess.isAnnotationPresent(method, TruffleBoundary.class)) {
-                    throw VMError.shouldNotReachHere("method used during runtime compilation must never be annotated with a truffle boundary");
-                }
-                runtimeCompiledMethods.add((AnalysisMethod) method);
-            }
-        }
-    }
-
-    private static void printStaticTruffleBoundaries(CallTreeInfo treeInfo) {
-        EconomicSet<ResolvedJavaMethod> foundBoundaries = EconomicSet.create();
-        int callSiteCount = 0;
-        int calleeCount = 0;
-        for (RuntimeCompiledMethod runtimeCompiledMethod : treeInfo.runtimeCompilations()) {
-            for (ResolvedJavaMethod targetMethod : runtimeCompiledMethod.getInvokeTargets()) {
-                TruffleBoundaryGuestValue truffleBoundary = TruffleBoundaryGuestValue.get(targetMethod);
-                if (truffleBoundary != null) {
-                    ++callSiteCount;
-                    if (foundBoundaries.contains(targetMethod)) {
-                        // nothing to do
-                    } else {
-                        foundBoundaries.add(targetMethod);
-                        System.out.println("Truffle boundary found: " + targetMethod);
-                        calleeCount++;
-                    }
-                }
-            }
-        }
-
-        System.out.printf("Number of Truffle call boundaries: %d, number of unique called methods outside the boundary: %d%n", callSiteCount, calleeCount);
-    }
-
-    @Override
-    public void registerGraalPhases(Providers providers, Suites suites, boolean hosted, boolean fallback) {
-        /*
-         * Please keep this code in sync with the HotSpot configuration in
-         * TruffleCommunityCompilerConfiguration.
-         */
-        if (hosted && HostInliningPhase.Options.TruffleHostInlining.getValue(HostedOptionValues.singleton().get()) && suites.getHighTier() instanceof HighTier) {
-            suites.getHighTier().prependPhase(new SubstrateHostInliningPhase(CanonicalizerPhase.create()));
-        }
-        /*
-         * On HotSpot, the InsertGuardFencesPhase is inserted into the mid-tier depending on the
-         * runtime option SpectrePHTBarriers. However, TruffleFeature registers phases during
-         * image-build time. Therefore, for Truffle compilations, we need to register the phase
-         * eagerly because the SpectrePHTBarriers options is set only at image-execution time.
-         */
-        if (!hosted && suites.getMidTier().findPhase(InsertGuardFencesPhase.class, true) == null) {
-            suites.getMidTier().appendPhase(new InsertGuardFencesPhase());
-        }
-    }
 }
 
 final class HasStackSpaceCheck implements Predicate<Class<?>> {
@@ -1459,7 +1515,7 @@ final class Target_com_oracle_truffle_runtime_OptimizedTruffleRuntime {
     }
 }
 
-@TargetClass(className = "com.oracle.truffle.runtime.OptimizedCallTarget", onlyWith = TruffleFeature.IsEnabled.class)
+@TargetClass(className = "com.oracle.truffle.runtime.OptimizedCallTarget", onlyWith = TruffleJitEnabled.class)
 final class Target_com_oracle_truffle_runtime_OptimizedCallTarget {
 
     /*

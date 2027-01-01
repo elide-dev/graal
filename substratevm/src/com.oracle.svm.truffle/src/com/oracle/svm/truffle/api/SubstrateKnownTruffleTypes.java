@@ -26,17 +26,27 @@ package com.oracle.svm.truffle.api;
 
 import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
+import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.truffle.compiler.TruffleCompilerRuntime;
 
 import jdk.graal.compiler.truffle.KnownTruffleTypes;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
+import jdk.vm.ci.meta.MetaUtil;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 // Hosted lookup only. The compiler retains the metadata for the types of its own layer.
@@ -50,12 +60,105 @@ public final class SubstrateKnownTruffleTypes extends KnownTruffleTypes {
         super(runtime, metaAccess, constantReflection);
     }
 
+    /** Look up application types without initializing or consulting the builder's Truffle runtime. */
+    public SubstrateKnownTruffleTypes(AnalysisMetaAccess metaAccess, ConstantReflectionProvider constantReflection) {
+        super(new Capture(), metaAccess, constantReflection);
+    }
+
+    SubstrateKnownTruffleTypes(MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection, ResolvedJavaType[] types,
+                    ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaKind[] frameKinds, ResolvedJavaField jfrTracing) {
+        super(new Prebound(types, fields, methods), metaAccess, constantReflection, frameKinds, jfrTracing);
+    }
+
     @Override
     protected void onTypeLookup(ResolvedJavaType type) {
-        if (type != null) {
+        if (type != null && !(typeResolver instanceof Prebound)) {
             ((AnalysisType) type).registerAsReachable("known Truffle type");
         }
         super.onTypeLookup(type);
     }
 
+    public Capture capture() {
+        return (Capture) typeResolver;
+    }
+
+    /** Capture actual lookups instead of reflecting over all fields of a compiled builder. */
+    public static final class Capture implements TypeResolver {
+        private final Set<ResolvedJavaType> types = new LinkedHashSet<>();
+        private final LinkedHashSet<ResolvedJavaField> fields = new LinkedHashSet<>();
+        private final Set<ResolvedJavaMethod> methods = new LinkedHashSet<>();
+
+        @Override
+        public ResolvedJavaType resolve(MetaAccessProvider metaAccess, String name, boolean required) {
+            ResolvedJavaType type = GuestAccess.get().lookupType(name);
+            VMError.guarantee(type != null || !required, "Missing required Truffle type in the guest: %s", name);
+            return type == null ? null : ((AnalysisMetaAccess) metaAccess).getUniverse().lookup(type);
+        }
+
+        @Override
+        public void onTypeLookup(ResolvedJavaType type) {
+            if (type != null) {
+                types.add(type);
+            }
+        }
+
+        @Override
+        public void onFieldLookup(ResolvedJavaField field) {
+            // A later lookup of all instance fields must preserve the declaring type's order.
+            fields.addLast(field);
+        }
+
+        @Override
+        public void onMethodLookup(ResolvedJavaMethod method) {
+            methods.add(method);
+        }
+
+        public Set<ResolvedJavaType> types() {
+            return types;
+        }
+
+        public Set<ResolvedJavaField> fields() {
+            return fields;
+        }
+
+        public Set<ResolvedJavaMethod> methods() {
+            return methods;
+        }
+    }
+
+    /**
+     * The guest has runtime metadata, which cannot enumerate declared methods or static fields.
+     * Reuse the normal known-types constructor with precisely the definitions found by analysis.
+     */
+    private record Prebound(ResolvedJavaType[] types, ResolvedJavaField[] fields, ResolvedJavaMethod[] methods) implements TypeResolver {
+        @Override
+        public ResolvedJavaType resolve(MetaAccessProvider metaAccess, String name, boolean required) {
+            return resolveDescriptor(MetaUtil.toInternalName(name), required);
+        }
+
+        @Override
+        public ResolvedJavaType resolve(MetaAccessProvider metaAccess, Class<?> type) {
+            return resolveDescriptor(type.descriptorString(), true);
+        }
+
+        private ResolvedJavaType resolveDescriptor(String descriptor, boolean required) {
+            for (ResolvedJavaType type : types) {
+                if (descriptor.equals(type.getName())) {
+                    return type;
+                }
+            }
+            VMError.guarantee(!required, "Missing prebound Truffle type %s", descriptor);
+            return null;
+        }
+
+        @Override
+        public ResolvedJavaField[] fields(ResolvedJavaType type, boolean isStatic) {
+            return Arrays.stream(fields).filter(field -> field.getDeclaringClass().equals(type) && field.isStatic() == isStatic).toArray(ResolvedJavaField[]::new);
+        }
+
+        @Override
+        public ResolvedJavaMethod[] methods(ResolvedJavaType type) {
+            return Arrays.stream(methods).filter(method -> method.getDeclaringClass().equals(type)).toArray(ResolvedJavaMethod[]::new);
+        }
+    }
 }

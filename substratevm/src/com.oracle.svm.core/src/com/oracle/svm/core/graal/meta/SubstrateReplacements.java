@@ -247,6 +247,35 @@ public class SubstrateReplacements extends ReplacementsImpl {
         return methods;
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public byte[] getSnippetEncoding() {
+        return snippetEncoding;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public Object[] getSnippetObjects() {
+        return snippetObjects;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public int getSnippetStartOffset(ResolvedJavaMethod method) {
+        return snippetStartOffsets.get(method);
+    }
+
+    /** The encoded bytes and table indices are portable. All table entries belong to this VM. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void installGuestSnippets(byte[] encoding, Object[] objects, NodeClassMap classes, ResolvedJavaMethod[] methods, int[] offsets, InvocationPlugins plugins) {
+        VMError.guarantee(builder == null && snippetEncoding == null && methods.length == offsets.length);
+        snippetEncoding = encoding;
+        snippetObjects = objects;
+        snippetNodeClasses = classes;
+        snippetStartOffsets = new HashMap<>(methods.length);
+        for (int i = 0; i < methods.length; i++) {
+            snippetStartOffsets.put(methods[i], offsets[i]);
+        }
+        snippetInvocationPlugins = plugins;
+    }
+
     @Override
     public void setGraphBuilderPlugins(Plugins plugins) {
         Plugins copy = new Plugins(plugins);

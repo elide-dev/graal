@@ -126,7 +126,9 @@ public class SubstratePartialEvaluator extends PartialEvaluator {
     protected void registerGraphBuilderInvocationPlugins(InvocationPlugins invocationPlugins, boolean canDelayIntrinsification) {
         super.registerGraphBuilderInvocationPlugins(invocationPlugins, canDelayIntrinsification);
         SubstrateTruffleGraphBuilderPlugins.registerInvocationPlugins(invocationPlugins, canDelayIntrinsification, (SubstrateKnownTruffleTypes) getTypes());
-        TypedEntrySupport.registerRuntimePlugins(invocationPlugins, canDelayIntrinsification);
+        if (!SubstrateTruffleRuntime.GUEST_COMPILER) {
+            TypedEntrySupport.registerRuntimePlugins(invocationPlugins, canDelayIntrinsification);
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -142,6 +144,9 @@ public class SubstratePartialEvaluator extends PartialEvaluator {
 
     @Override
     public ResolvedJavaMethod rootForCallTarget(TruffleCompilable callTarget) {
+        if (SubstrateTruffleRuntime.GUEST_COMPILER) {
+            return super.rootForCallTarget(callTarget);
+        }
         return TypedEntrySupport.singleton().rootForCallTarget(callTarget);
     }
 

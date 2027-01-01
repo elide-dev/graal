@@ -24,11 +24,7 @@
  */
 package com.oracle.svm.interpreter.hosted;
 
-import java.util.EnumSet;
-import java.util.Set;
-
 import com.oracle.svm.core.GuestImageSingletonSupport;
-import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.aarch64.SubstrateAArch64RegisterConfig;
@@ -38,15 +34,13 @@ import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.core.InvalidMethodPointerHandler;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.GuestCompilationTarget;
 import com.oracle.svm.interpreter.InterpreterKnownCompiledEntryPoints;
 import com.oracle.svm.interpreter.InterpreterStubSection;
-import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
-import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.amd64.AMD64;
-import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.code.RegisterConfig;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.JavaConstant;
@@ -58,30 +52,13 @@ final class GuestInterpreterStubs {
     }
 
     static void install(GuestAccess guest, int stubSize) {
-        SubstrateTarget target = SubstrateTarget.singleton();
-        Class<?> featureClass;
-        if (target.arch instanceof AMD64) {
-            featureClass = AMD64.CPUFeature.class;
-        } else if (target.arch instanceof AArch64) {
-            featureClass = AArch64.CPUFeature.class;
-        } else {
-            throw VMError.unsupportedFeature("Unsupported interpreter architecture " + target.arch);
-        }
         var meta = guest.getProviders().getMetaAccess();
-        var archConstructor = JVMCIReflectionUtil.getDeclaredConstructor(meta, guest.lookupType(target.arch.getClass()), EnumSet.class);
-        JavaConstant arch = guest.invoke(archConstructor, null, features(guest, featureClass, target.arch.getFeatures()));
-        var targetConstructor = JVMCIReflectionUtil.getDeclaredConstructor(meta, guest.lookupType(SubstrateTarget.class), Architecture.class, boolean.class, int.class, int.class, EnumSet.class);
-        JavaConstant guestTarget = guest.invoke(targetConstructor, null, arch, JavaConstant.forBoolean(target.isMP), JavaConstant.forInt(target.stackAlignment),
-                        JavaConstant.forInt(target.implicitNullCheckLimit), features(guest, featureClass, target.getRuntimeCheckedCPUFeatures()));
-
-        // The interpreter and the runtime compiler must use the same application CPU features.
-        GuestImageSingletonSupport.add(SubstrateTarget.class, guestTarget);
-        GuestImageSingletonSupport.installRuntimeInstance(ReservedRegisters.singleton().getClass(), ReservedRegisters.class);
+        JavaConstant guestTarget = GuestCompilationTarget.install(guest);
         var configKind = guest.lookupType(ConfigKind.class);
         configKind.initialize();
         JavaConstant kind = JVMCIReflectionUtil.readStaticField(configKind, ConfigKind.NATIVE_TO_JAVA.name());
         JavaConstant registers;
-        if (target.arch instanceof AMD64) {
+        if (SubstrateTarget.getArchitecture() instanceof AMD64) {
             var ctor = JVMCIReflectionUtil.getDeclaredConstructor(meta, guest.lookupType(SubstrateAMD64RegisterConfig.class), ConfigKind.class, MetaAccessProvider.class,
                             TargetDescription.class, boolean.class, boolean.class);
             registers = guest.invoke(ctor, null, kind, JavaConstant.NULL_POINTER, guestTarget, JavaConstant.TRUE, JavaConstant.forBoolean(RuntimeCompilation.isEnabled()));
@@ -119,17 +96,5 @@ final class GuestInterpreterStubs {
         var method = access.getUniverse().lookup(guest.lookupMethod(guest.lookupType(InterpreterKnownCompiledEntryPoints.class), name));
         access.registerAsRoot(method, false, "Interpreter entry point " + name);
         return MethodRefSupport.createGuestMethodRef(method);
-    }
-
-    private static JavaConstant features(GuestAccess guest, Class<?> featureClass, Set<?> features) {
-        var featureType = guest.lookupType(featureClass);
-        featureType.initialize();
-        var mirror = guest.getProviders().getConstantReflection().asJavaClass(featureType);
-        JavaConstant set = guest.invokeStatic(guest.lookupMethod(guest.lookupType(EnumSet.class), "noneOf", Class.class), mirror);
-        var add = guest.lookupMethod(guest.lookupType(Set.class), "add", Object.class);
-        for (Object feature : features) {
-            guest.invoke(add, set, JVMCIReflectionUtil.readStaticField(featureType, ((Enum<?>) feature).name()));
-        }
-        return set;
     }
 }

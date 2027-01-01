@@ -368,6 +368,33 @@ The processor resolves its JAR from the working directory and generates a source
 The processor checks that its `java.compiler` module is the one in the runtime boot layer and that the layer excludes Espresso's build-time VM access module.
 The full JDK runs the compiled client without the processor JAR.
 
+#### Test Truffle Compilation in the Application
+
+The Truffle runtime in the builder executes Espresso during image generation.
+The Truffle runtime in the generated executable compiles the application’s call targets.
+You can test these independently.
+
+Run the same compilation probe with the shared builder, the hosted builder with an isolated application VM, and the native builder.
+
+```shell
+python3 ci/elide/check-terminus-truffle.py "$JAVA_HOME" --guest-jit --reference
+python3 ci/elide/check-terminus-truffle.py "$JAVA_HOME" --guest-jit
+python3 ci/elide/check-terminus-truffle.py "$JAVA_HOME" --guest-jit --native-builder
+```
+
+The probe checks that the executable uses `SubstrateTruffleRuntime`.
+It tests `CompilerDirectives.inCompiledCode()` inside a root node, invalidates the compiled code, and repeats the test.
+A successful run prints `Truffle compiled, deoptimized and recompiled`.
+The probe disables Ristretto and separate compilation isolates.
+Omit `--guest-jit` to test the interpreter.
+Use `--language-processor` with the path to _truffle-dsl-processor.jar_ to test registration and evaluation of a language in interpreter mode.
+
+The isolated compiler path is experimental.
+The builder prepares graphs and resolves methods against the application’s analysis universe.
+The application VM creates the compiler and its runtime metadata.
+It uses an entry point with an `Object[]` argument for compiled call targets.
+Typed entry adapters and auxiliary engine caches remain outside this path.
+
 #### Ristretto in an Isolated Application VM
 
 Use the following commands to exercise the experimental Ristretto path in an isolated application VM.
@@ -391,7 +418,10 @@ The native generator can produce `njavac` with Ristretto enabled and the process
 The client can also succeed when the compiler falls back to interpretation.
 The check therefore prints compiler exceptions and requires a `[Ristretto CodeMap]` entry for `probe.Generate.next(int)`.
 The isolated check has not yet passed this requirement.
-The guest still needs the encoded snippet object table, delayed invocation plugins, lowering rules, and foreign call bindings used by the runtime compiler.
+The application VM reconstructs the snippet object table, delayed invocation plugins, and foreign calls from the builder’s graph data.
+It also installs lowering rules for stack overflow checks, safepoints, method lookup, and calls.
+The compiler preserves the indices in the encoded graphs while resolving the referenced objects in the application VM.
+An unsupported graph value stops image generation and reports its type.
 
 ### Check Ristretto Code Installation on Elide
 
@@ -402,6 +432,9 @@ It verifies the result of the computation and checks that Ristretto installed co
 ```shell
 bash ci/elide/check-terminus-ristretto.sh "$JAVA_HOME"
 ```
+
+Add `--isolated` before the JDK path to run the same code installation check with Espresso as the application VM.
+The isolated check uses the same shared arena, foreign function, and relative code pointer options as the annotation processor check.
 
 ### Record a Heap-Blob Profile on Elide
 

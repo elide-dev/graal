@@ -38,6 +38,7 @@ import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.truffle.TruffleSupport;
 import com.oracle.svm.truffle.isolated.IsolateAwareTruffleCompiler;
 import com.oracle.svm.truffle.isolated.IsolatedTruffleRuntimeSupport;
@@ -51,9 +52,12 @@ import com.oracle.truffle.runtime.OptimizedAssumption;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedDirectCallNode;
 
+import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.truffle.AbstractTruffleCompilationSupport;
+import jdk.graal.compiler.truffle.CommunityPartialEvaluatorConfiguration;
 import jdk.graal.compiler.truffle.EconomyPartialEvaluatorConfiguration;
 import jdk.graal.compiler.truffle.KnownTruffleTypes;
 import jdk.graal.compiler.truffle.PartialEvaluatorConfiguration;
@@ -125,20 +129,36 @@ public class SubstrateTruffleSupport extends AbstractTruffleCompilationSupport {
         SubstrateBackend substrateBackend = RuntimeCompilationSupport.getRuntimeConfig().getBackendForNormalMethod();
         substrateBackend.setRuntimeToRuntimeInvokeMethod(ReflectionUtil.lookupMethod(SubstrateOptimizedCallTarget.class, "doInvoke", Object[].class));
         KnownTruffleTypes types = ImageSingletons.lookup(KnownTruffleTypes.class);
-        Suites firstTierSuites = truffleSuites(RuntimeCompilationSupport.getFirstTierSuites());
-        Suites fullOptSuites = truffleSuites(RuntimeCompilationSupport.getFullOptSuites());
+        return createCompilerConfig(runtime, substrateBackend, graphBuilderPlugins, runtimeCompilationFeature.getHostedProviders().getSnippetReflection(),
+                        TruffleCompilerImpl.createPartialEvaluatorConfiguration(compilerConfigurationName), types, SubstrateOptions.useRistretto());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    SubstrateTruffleCompiler createGuestCompiler(SubstrateTruffleRuntime runtime, SubstrateKnownTruffleTypes types) {
+        var evaluator = new CommunityPartialEvaluatorConfiguration();
+        VMError.guarantee(evaluator.name().equals(getCompilerConfigurationName(runtime)), "Unsupported guest Truffle compiler configuration");
+        var config = RuntimeCompilationSupport.getRuntimeConfig();
+        // Graphs are already parsed by the builder. Register decoding plugins in the application
+        // using its own providers. Calls to other roots go through the standard AOT entry stub.
+        var plugins = new GraphBuilderConfiguration.Plugins(new InvocationPlugins());
+        return new SubstrateTruffleCompilerImpl(createCompilerConfig(runtime, config.getBackendForNormalMethod(), plugins,
+                        config.getProviders().getSnippetReflection(), evaluator, types, true));
+    }
+
+    private static TruffleCompilerConfiguration createCompilerConfig(SubstrateTruffleRuntime runtime, SubstrateBackend substrateBackend, GraphBuilderConfiguration.Plugins graphBuilderPlugins,
+                    SnippetReflectionProvider snippetReflection, PartialEvaluatorConfiguration peConfig, KnownTruffleTypes types, boolean copySuites) {
+        Suites firstTierSuites = truffleSuites(RuntimeCompilationSupport.getFirstTierSuites(), copySuites);
+        Suites fullOptSuites = truffleSuites(RuntimeCompilationSupport.getFullOptSuites(), copySuites);
         final TruffleTierConfiguration firstTier = new TruffleTierConfiguration(new EconomyPartialEvaluatorConfiguration(), substrateBackend,
                         RuntimeCompilationSupport.getFirstTierProviders(), firstTierSuites,
                         RuntimeCompilationSupport.getFirstTierLirSuites(),
                         types);
 
-        PartialEvaluatorConfiguration peConfig = TruffleCompilerImpl.createPartialEvaluatorConfiguration(compilerConfigurationName);
         final TruffleTierConfiguration lastTier = new TruffleTierConfiguration(peConfig, substrateBackend,
                         RuntimeCompilationSupport.getRuntimeConfig().getProviders(), fullOptSuites,
                         RuntimeCompilationSupport.getLIRSuites(),
                         types);
-        return new TruffleCompilerConfiguration(runtime, graphBuilderPlugins, runtimeCompilationFeature.getHostedProviders().getSnippetReflection(), firstTier, lastTier, types,
-                        fullOptSuites, null);
+        return new TruffleCompilerConfiguration(runtime, graphBuilderPlugins, snippetReflection, firstTier, lastTier, types, fullOptSuites, null);
     }
 
     /**
@@ -147,8 +167,8 @@ public class SubstrateTruffleSupport extends AbstractTruffleCompilationSupport {
      * phases cannot handle (they expect a Truffle compilation), so Truffle gets its own copy. Without
      * Ristretto, only Truffle uses the shared suites.
      */
-    private static Suites truffleSuites(Suites runtimeSuites) {
-        return SubstrateOptions.useRistretto() ? runtimeSuites.copy() : runtimeSuites;
+    private static Suites truffleSuites(Suites runtimeSuites, boolean copySuites) {
+        return copySuites ? runtimeSuites.copy() : runtimeSuites;
     }
 
     public static boolean isIsolatedCompilation() {

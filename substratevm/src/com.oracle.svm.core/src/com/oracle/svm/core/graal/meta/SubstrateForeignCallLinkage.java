@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -51,9 +51,15 @@ public class SubstrateForeignCallLinkage implements ForeignCallLinkage {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateForeignCallLinkage(SubstrateForeignCallsProvider provider, SubstrateForeignCallDescriptor descriptor) {
+        this(provider, descriptor, descriptor.findMethod(provider.metaAccess));
+    }
+
+    /** An isolated compiler receives an already resolved target from the image's method table. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    SubstrateForeignCallLinkage(SubstrateForeignCallsProvider provider, SubstrateForeignCallDescriptor descriptor, ResolvedJavaMethod method) {
         this.provider = provider;
         this.descriptor = descriptor;
-        this.method = descriptor.findMethod(provider.metaAccess);
+        this.method = method;
     }
 
     @Override

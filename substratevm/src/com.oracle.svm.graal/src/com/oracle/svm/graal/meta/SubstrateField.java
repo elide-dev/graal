@@ -84,7 +84,7 @@ public class SubstrateField implements SharedField {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    private SubstrateField(String name, int modifiers, int hashCode) {
+    protected SubstrateField(String name, int modifiers, int hashCode) {
         this.name = name;
         this.modifiers = modifiers;
         this.hashCode = hashCode;
