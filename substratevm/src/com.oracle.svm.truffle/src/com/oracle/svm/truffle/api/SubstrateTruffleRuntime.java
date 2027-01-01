@@ -247,11 +247,12 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    void installGuestCompiler(ResolvedJavaType[] types, ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaKind[] frameKinds, ResolvedJavaField jfrTracing) {
+    void installGuestCompiler(ResolvedJavaType[] types, ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaKind[] frameKinds, ResolvedJavaField jfrTracing, Object anyLocation) {
         VMError.guarantee(GUEST_COMPILER && truffleCompiler == null, "Expected an uninitialized application Truffle compiler");
-        VMError.guarantee(frameKinds != null && jfrTracing != null, "Incomplete prebound Truffle metadata");
+        VMError.guarantee(frameKinds != null && jfrTracing != null && anyLocation != null, "Incomplete prebound Truffle metadata");
         var providers = RuntimeCompilationSupport.getRuntimeConfig().getProviders();
-        var known = new SubstrateKnownTruffleTypes(providers.getMetaAccess(), providers.getConstantReflection(), types, fields, methods, frameKinds, jfrTracing);
+        var token = SubstrateObjectConstant.forObject(anyLocation, System.identityHashCode(anyLocation));
+        var known = new SubstrateKnownTruffleTypes(providers.getMetaAccess(), providers.getConstantReflection(), types, fields, methods, frameKinds, jfrTracing, token);
         truffleCompiler = getSupport().createGuestCompiler(this, known);
     }
 

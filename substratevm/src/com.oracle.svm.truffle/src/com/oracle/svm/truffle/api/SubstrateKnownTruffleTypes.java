@@ -42,6 +42,7 @@ import com.oracle.truffle.compiler.TruffleCompilerRuntime;
 
 import jdk.graal.compiler.truffle.KnownTruffleTypes;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.MetaUtil;
@@ -66,8 +67,13 @@ public final class SubstrateKnownTruffleTypes extends KnownTruffleTypes {
     }
 
     SubstrateKnownTruffleTypes(MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection, ResolvedJavaType[] types,
-                    ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaKind[] frameKinds, ResolvedJavaField jfrTracing) {
-        super(new Prebound(types, fields, methods), metaAccess, constantReflection, frameKinds, jfrTracing);
+                    ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaKind[] frameKinds, ResolvedJavaField jfrTracing, JavaConstant anyLocation) {
+        super(new Prebound(types, fields, methods, anyLocation), metaAccess, constantReflection, frameKinds, jfrTracing);
+    }
+
+    @Override
+    public JavaConstant getUnsafeAccessAnyLocation(ConstantReflectionProvider reflection) {
+        return typeResolver instanceof Prebound bound ? bound.anyLocation() : super.getUnsafeAccessAnyLocation(reflection);
     }
 
     @Override
@@ -130,7 +136,7 @@ public final class SubstrateKnownTruffleTypes extends KnownTruffleTypes {
      * The guest has runtime metadata, which cannot enumerate declared methods or static fields.
      * Reuse the normal known-types constructor with precisely the definitions found by analysis.
      */
-    private record Prebound(ResolvedJavaType[] types, ResolvedJavaField[] fields, ResolvedJavaMethod[] methods) implements TypeResolver {
+    private record Prebound(ResolvedJavaType[] types, ResolvedJavaField[] fields, ResolvedJavaMethod[] methods, JavaConstant anyLocation) implements TypeResolver {
         @Override
         public ResolvedJavaType resolve(MetaAccessProvider metaAccess, String name, boolean required) {
             return resolveDescriptor(MetaUtil.toInternalName(name), required);

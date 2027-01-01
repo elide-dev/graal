@@ -258,6 +258,19 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
         Throwable_jfrTracing = jfrTracing != null ? jfrTracing : getThrowableJFRTracingField(metaAccess);
     }
 
+    /** Identity token used by dynamic object stores that can alias any location. */
+    public JavaConstant getUnsafeAccessAnyLocation(ConstantReflectionProvider reflection) {
+        if (!UnsafeAccess.isInitialized()) {
+            UnsafeAccess.initialize();
+        }
+        for (ResolvedJavaField field : UnsafeAccess.getStaticFields()) {
+            if (field.getName().equals("ANY_LOCATION")) {
+                return reflection.readFieldValue(field, null);
+            }
+        }
+        return null;
+    }
+
     private static ResolvedJavaField getThrowableJFRTracingField(MetaAccessProvider metaAccess) {
         ResolvedJavaType throwableType = metaAccess.lookupJavaType(Throwable.class);
         for (ResolvedJavaField staticField : throwableType.getStaticFields()) {

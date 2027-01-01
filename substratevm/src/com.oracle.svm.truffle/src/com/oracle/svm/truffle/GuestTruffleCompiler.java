@@ -31,6 +31,7 @@ import com.oracle.svm.truffle.api.SubstrateKnownTruffleTypes;
 import com.oracle.svm.truffle.api.SubstrateTruffleRuntime;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -53,10 +54,14 @@ final class GuestTruffleCompiler {
         var javaKind = guest.lookupType(JavaKind.class);
         javaKind.initialize();
         var frameKinds = Arrays.stream(known.FrameSlotKind_tagIndexToJavaKind).map(kind -> JVMCIReflectionUtil.readStaticField(javaKind, kind.name())).toArray(JavaConstant[]::new);
+        // The image hubs do not yet contain class initialization state or static field offsets.
+        var unsafeAccess = OriginalClassProvider.getOriginalType(known.UnsafeAccess);
+        unsafeAccess.initialize();
+        var anyLocation = JVMCIReflectionUtil.readStaticField(unsafeAccess, "ANY_LOCATION");
         var install = guest.lookupMethod(guest.lookupType(SubstrateTruffleRuntime.class), "installGuestCompiler",
-                        ResolvedJavaType[].class, ResolvedJavaField[].class, ResolvedJavaMethod[].class, JavaKind[].class, ResolvedJavaField.class);
+                        ResolvedJavaType[].class, ResolvedJavaField[].class, ResolvedJavaMethod[].class, JavaKind[].class, ResolvedJavaField.class, Object.class);
         guest.invoke(install, TruffleBaseFeature.guestRuntime(), guest.asArrayConstant(guest.lookupType(ResolvedJavaType.class), types),
                         guest.asArrayConstant(guest.lookupType(ResolvedJavaField.class), fields), guest.asArrayConstant(guest.lookupType(ResolvedJavaMethod.class), methods),
-                        guest.asArrayConstant(javaKind, frameKinds), compilation.guestField(known.Throwable_jfrTracing));
+                        guest.asArrayConstant(javaKind, frameKinds), compilation.guestField(known.Throwable_jfrTracing), anyLocation);
     }
 }
