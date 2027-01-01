@@ -46,7 +46,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -294,7 +293,10 @@ public final class TruffleBaseFeature implements InternalFeature {
     private ResolvedJavaField layoutMapField;
     private ResolvedJavaField libraryFactoryCacheField;
 
-    private Map<String, Path> languageHomesToCopy;
+    private record LanguageHome(Path source, Path relativePath) {
+    }
+
+    private final Map<String, LanguageHome> languageHomesToCopy = new LinkedHashMap<>();
 
     private Consumer<ResolvedJavaField> markAsUnsafeAccessed;
     private final ConcurrentMap<JavaConstant, Boolean> processedInlinedFields = new ConcurrentHashMap<>();
@@ -726,34 +728,18 @@ public final class TruffleBaseFeature implements InternalFeature {
             includeLanguageResources = false;
         }
 
-        HomeFinder hf = HomeFinder.getInstance();
         if (copyLanguageResources) {
-            if (!(hf instanceof DefaultHomeFinder)) {
-                VMError.shouldNotReachHere(String.format("HomeFinder %s cannot be used if CopyLanguageResources option of TruffleBaseFeature is enabled", hf.getClass().getName()));
-            }
-            Map<String, Path> languageHomes = hf.getLanguageHomes();
-            Set<String> includedLanguages = invokeStaticMethod("com.oracle.truffle.polyglot.LanguageCache", "collectLanguages",
-                            Collections.emptyList());
-            for (Map.Entry<String, Path> languageHomeEntry : languageHomes.entrySet()) {
-                String languageId = languageHomeEntry.getKey();
-                if (includedLanguages.contains(languageId)) {
-                    Path languageHome = languageHomeEntry.getValue();
-                    Path fileListFile = languageHome.resolve(NATIVE_IMAGE_FILELIST_FILE_NAME);
-                    try {
-                        if (Files.exists(fileListFile) && Files.size(fileListFile) > 0) {
-                            Path homeRelativePath = Paths.get("resources", "languages", languageId);
-                            boolean relativeHomeSet = invokeStaticMethod(DefaultHomeFinder.class.getName(), "setRelativeLanguageHomeIfNotAlreadySet",
-                                            Arrays.asList(new Class<?>[]{String.class, Path.class}), languageId,
-                                            homeRelativePath);
-                            if (relativeHomeSet) {
-                                if (languageHomesToCopy == null) {
-                                    languageHomesToCopy = new LinkedHashMap<>();
-                                }
-                                languageHomesToCopy.put(languageId, homeRelativePath);
-                            }
-                        }
-                    } catch (IOException ioe) {
-                        throw VMError.shouldNotReachHere(String.format("Cannot read the %s file for language %s.", NATIVE_IMAGE_FILELIST_FILE_NAME, languageId), ioe);
+            if (guest.isFullyIsolated()) {
+                prepareGuestLanguageHomes(guest);
+            } else {
+                HomeFinder hf = HomeFinder.getInstance();
+                if (!(hf instanceof DefaultHomeFinder)) {
+                    throw VMError.shouldNotReachHere(String.format("HomeFinder %s cannot be used if CopyLanguageResources option of TruffleBaseFeature is enabled", hf.getClass().getName()));
+                }
+                Set<String> includedLanguages = invokeStaticMethod("com.oracle.truffle.polyglot.LanguageCache", "collectLanguages", Collections.emptyList());
+                for (var entry : hf.getLanguageHomes().entrySet()) {
+                    if (includedLanguages.contains(entry.getKey())) {
+                        prepareLanguageHome(guest, entry.getKey(), entry.getValue());
                     }
                 }
             }
@@ -784,8 +770,7 @@ public final class TruffleBaseFeature implements InternalFeature {
             }
             try {
                 if (guest.isFullyIsolated()) {
-                    var pathOf = guest.lookupMethod(guest.lookupType(Path.class), "of", String.class, String[].class);
-                    JavaConstant directory = guest.invokeStatic(pathOf, guest.asGuestString(resourcesForNativeImageTempDir.toString()), guest.asGuestStringArray(new String[0]));
+                    JavaConstant directory = guestPath(guest, resourcesForNativeImageTempDir);
                     var cache = guest.lookupType("com.oracle.truffle.polyglot.InternalResourceCache");
                     guest.invokeStatic(guest.lookupMethod(cache, "includeResourcesForNativeImage", Path.class, BiConsumer.class), directory,
                                     invokeGuest("com.oracle.svm.guest.hosted.BuildTimeSupport", "resourceConsumer"));
@@ -1503,6 +1488,51 @@ public final class TruffleBaseFeature implements InternalFeature {
         }
     }
 
+    private static JavaConstant guestPath(GuestAccess guest, Path path) {
+        var pathOf = guest.lookupMethod(guest.lookupType(Path.class), "of", String.class, String[].class);
+        return guest.invokeStatic(pathOf, guest.asGuestString(path.toString()), guest.asGuestStringArray(new String[0]));
+    }
+
+    private void prepareGuestLanguageHomes(GuestAccess guest) {
+        JavaConstant finder = invokeGuest(HomeFinder.class.getName(), "getInstance");
+        var home = guest.lookupType(DefaultHomeFinder.class.getName());
+        VMError.guarantee(home.isInstance(finder), "CopyLanguageResources requires DefaultHomeFinder in the application VM");
+        JavaConstant homes = guest.invoke(guest.lookupMethod(home, "getLanguageHomes"), finder);
+        JavaConstant languages = invokeGuest("com.oracle.truffle.polyglot.LanguageCache", "collectLanguages");
+        JavaConstant ids = guest.invoke(guest.lookupMethod(guest.lookupType(Collection.class), "toArray"), languages);
+        var getHome = guest.lookupMethod(guest.lookupType(Map.class), "get", Object.class);
+        for (JavaConstant id : guest.asGuestArrayElements(ids, guest.elements.java_lang_Object).toList()) {
+            JavaConstant path = guest.invoke(getHome, homes, id);
+            if (!path.isNull()) {
+                // Only file names cross into the builder. The application owns the home finder.
+                String source = guest.asHostString(guest.invoke(guest.elements.java_lang_Object_toString, path));
+                prepareLanguageHome(guest, guest.asHostString(id), Path.of(source));
+            }
+        }
+    }
+
+    private void prepareLanguageHome(GuestAccess guest, String languageId, Path languageHome) {
+        Path fileListFile = languageHome.resolve(NATIVE_IMAGE_FILELIST_FILE_NAME);
+        try {
+            if (!Files.exists(fileListFile) || Files.size(fileListFile) == 0) {
+                return;
+            }
+        } catch (IOException ioe) {
+            throw VMError.shouldNotReachHere(String.format("Cannot read the %s file for language %s.", NATIVE_IMAGE_FILELIST_FILE_NAME, languageId), ioe);
+        }
+        Path relative = Paths.get("resources", "languages", languageId);
+        boolean relativeHomeSet;
+        if (guest.isFullyIsolated()) {
+            var setHome = guest.lookupMethod(guest.lookupType(DefaultHomeFinder.class.getName()), "setRelativeLanguageHomeIfNotAlreadySet", String.class, Path.class);
+            relativeHomeSet = guest.invokeStatic(setHome, guest.asGuestString(languageId), guestPath(guest, relative)).asBoolean();
+        } else {
+            relativeHomeSet = invokeStaticMethod(DefaultHomeFinder.class.getName(), "setRelativeLanguageHomeIfNotAlreadySet", List.of(String.class, Path.class), languageId, relative);
+        }
+        if (relativeHomeSet) {
+            languageHomesToCopy.put(languageId, new LanguageHome(languageHome, relative));
+        }
+    }
+
     @Override
     public void afterImageWrite(AfterImageWriteAccess access) {
         if (copyLanguageResources) {
@@ -1518,7 +1548,7 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     private void copyResources(Path buildDir) {
         Path resourcesDir = buildDir.resolve("resources");
-        if (languageHomesToCopy != null) {
+        if (!languageHomesToCopy.isEmpty()) {
             Path languagesDir = resourcesDir.resolve("languages");
             if (Files.exists(languagesDir)) {
                 try (Stream<Path> filesToDelete = Files.walk(languagesDir)) {
@@ -1533,14 +1563,12 @@ public final class TruffleBaseFeature implements InternalFeature {
                     throw VMError.shouldNotReachHere("Deletion of previous language resources directory failed.", ioe);
                 }
             }
-            HomeFinder hf = HomeFinder.getInstance();
-            Map<String, Path> languageHomes = hf.getLanguageHomes();
-            languageHomesToCopy.forEach((s, path) -> {
-                Path copyTo = buildDir.resolve(path);
-                Path copyFrom = languageHomes.get(s);
+            languageHomesToCopy.forEach((s, home) -> {
+                Path copyTo = buildDir.resolve(home.relativePath());
+                Path copyFrom = home.source();
                 Path fileListFile = copyFrom.resolve(NATIVE_IMAGE_FILELIST_FILE_NAME);
-                try {
-                    Files.lines(fileListFile).forEach(fileName -> {
+                try (Stream<String> files = Files.lines(fileListFile)) {
+                    files.forEach(fileName -> {
                         copy(s, copyFrom.resolve(fileName), copyTo.resolve(fileName));
                     });
                 } catch (IOException ioe) {
@@ -1550,7 +1578,15 @@ public final class TruffleBaseFeature implements InternalFeature {
             });
         }
         try {
-            if (Engine.copyResources(resourcesDir)) {
+            GuestAccess guest = GuestAccess.get();
+            boolean copied;
+            if (guest.isFullyIsolated()) {
+                var copy = guest.lookupMethod(guest.lookupType(Engine.class.getName()), "copyResources", Path.class, String[].class);
+                copied = guest.invokeStatic(copy, guestPath(guest, resourcesDir), guest.asGuestStringArray(new String[0])).asBoolean();
+            } else {
+                copied = Engine.copyResources(resourcesDir);
+            }
+            if (copied) {
                 BuildArtifacts.singleton().add(BuildArtifacts.ArtifactType.LANGUAGE_INTERNAL_RESOURCES, resourcesDir);
             }
         } catch (IOException ioe) {
