@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -187,13 +187,8 @@ public class OptimizedFrameInstance implements FrameInstance {
         return FrameInstance.super.getBytecodeIndex();
     }
 
-    int getBytecodeIndex(Frame instrumentableFrame) {
-        if (bytecodeIndex != -1) {
-            return bytecodeIndex;
-        }
-        RootCallTarget target = (RootCallTarget) getCallTarget();
-        RootNode root = target.getRootNode();
-        return OptimizedRuntimeAccessor.NODES.findBytecodeIndex(root, getCallNode(), instrumentableFrame);
+    int getRecordedBytecodeIndex() {
+        return bytecodeIndex;
     }
 
     @TruffleBoundary

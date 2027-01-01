@@ -88,6 +88,31 @@ The gold standard for this is to run the exact same workloads you expect to run 
 
 For a more detailed usage overview, go to [Basic Usage of Profile-Guided Optimization](PGO-Basic-Usage.md) documentation.
 
+### Inspect the Image Heap Layout
+
+For a standalone image, use the experimental option `-H:ImageHeapLayoutReport=heap.tsv` to write one row per image heap object.
+The report includes the byte offset relative to the image heap, object size, partition, relocation and patching information, and class record names.
+The page column uses the configured image page size.
+To analyze residency on a machine with a different page size, use the byte offsets and the image heap address.
+The rank column records each class record's position within its partition before any exchanges.
+The builder also reports profile coverage when profile data is available.
+The report can be large and includes application class names.
+
+To group frequently accessed class records, create a UTF-8 file containing one binary class name and its byte size from the report per line.
+Separate the two fields with a tab and omit the header.
+Use unique names from a representative workload.
+For example, to try the ordering and inspect the result, run the following command.
+
+```shell
+native-image -H:+UnlockExperimentalVMOptions -H:ImageHeapClassProfile=classes.tsv -H:ImageHeapLayoutReport=ordered.tsv -H:-UnlockExperimentalVMOptions -jar application.jar
+```
+
+The builder applies the usual sorting strategy first.
+It exchanges only equally sized class records in the same partition and primary ordering group.
+Missing, ambiguous, hidden, and size-mismatched records are ignored.
+The selected column indicates matches, including records that already occupied suitable slots.
+Measure startup time, page faults, and memory usage on other workloads before adopting a profile.
+
 ### Further Reading
 
 * [Basic Usage of Profile-Guided Optimization](PGO-Basic-Usage.md)

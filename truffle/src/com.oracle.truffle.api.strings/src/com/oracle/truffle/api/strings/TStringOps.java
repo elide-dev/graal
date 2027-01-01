@@ -605,6 +605,7 @@ final class TStringOps {
         final int b1 = readValue(arrayB, offsetB, lengthB, strideB, 1);
         final int mask0 = maskB == null ? 0 : readValue(maskB, offsetMask, lengthB, strideB, 0);
         final int mask1 = maskB == null ? 0 : readValue(maskB, offsetMask, lengthB, strideB, 1);
+        int loopCount = 0;
         while (index < max - 1) {
             if (maskB == null) {
                 index = indexOf2ConsecutiveWithStrideIntl(location, arrayA, offsetA, max, strideA, index, b0, b1);
@@ -620,7 +621,7 @@ final class TStringOps {
                 return index;
             }
             index++;
-            TStringConstants.truffleSafePointPoll(location, index);
+            TStringConstants.truffleSafePointPoll(location, ++loopCount);
         }
         return -1;
     }
@@ -671,6 +672,7 @@ final class TStringOps {
         final int mask0 = maskB == null ? 0 : readValue(maskB, offsetMask, lengthB, strideB, lengthB - 2);
         final int mask1 = maskB == null ? 0 : readValue(maskB, offsetMask, lengthB, strideB, lengthB - 1);
         final int toIndex2Consecutive = toIndex + lengthB - 2;
+        int loopCount = 0;
         while (index > toIndex2Consecutive) {
             index = lastIndexOf2ConsecutiveWithOrMaskWithStrideIntl(location, arrayA, offsetA, strideA, index, toIndex2Consecutive, b0, b1, mask0, mask1);
             if (index < 0) {
@@ -683,7 +685,7 @@ final class TStringOps {
                 return index - lengthB;
             }
             index--;
-            TStringConstants.truffleSafePointPoll(location, index);
+            TStringConstants.truffleSafePointPoll(location, ++loopCount);
         }
         return -1;
     }
@@ -1058,7 +1060,7 @@ final class TStringOps {
                 }
                 TStringConstants.truffleSafePointPoll(location, j + 1);
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1072,7 +1074,7 @@ final class TStringOps {
                 }
                 TStringConstants.truffleSafePointPoll(location, j + 1);
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1086,7 +1088,7 @@ final class TStringOps {
                 }
                 TStringConstants.truffleSafePointPoll(location, j + 1);
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1097,9 +1099,9 @@ final class TStringOps {
                 if (inRange(ranges[j], ranges[j + 1], readValue(array, offset, stride, i))) {
                     return i;
                 }
-                TStringConstants.truffleSafePointPoll(location, j + 1);
+                TStringConstants.truffleSafePointPoll(location, (j >> 1) + 1);
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1110,9 +1112,9 @@ final class TStringOps {
                 if (inRange(ranges[j], ranges[j + 1], reverseBytes(readValue(array, offset, stride, i), stride))) {
                     return i;
                 }
-                TStringConstants.truffleSafePointPoll(location, j + 1);
+                TStringConstants.truffleSafePointPoll(location, (j >> 1) + 1);
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1130,7 +1132,7 @@ final class TStringOps {
             if (readValue(array, offset, stride, i) == v0) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1145,7 +1147,7 @@ final class TStringOps {
             if (value == v0 || value == v1) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1160,7 +1162,7 @@ final class TStringOps {
             if (value == v0 || value == v1 || value == v2) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1175,7 +1177,7 @@ final class TStringOps {
             if (value == v0 || value == v1 || value == v2 || value == v3) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1189,7 +1191,7 @@ final class TStringOps {
             if (inRange(v0, v1, readValue(array, offset, stride, i))) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1204,7 +1206,7 @@ final class TStringOps {
             if (inRange(v0, v1, value) || inRange(v2, v3, value)) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1219,7 +1221,7 @@ final class TStringOps {
             if (inRange(v0, v1, value)) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1235,7 +1237,7 @@ final class TStringOps {
             if (inRange(v0, v1, value) || inRange(v2, v3, value)) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1250,7 +1252,7 @@ final class TStringOps {
             if (performTableLookup(tables, value)) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1265,7 +1267,7 @@ final class TStringOps {
             if (performTableLookup(tables, value)) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1310,7 +1312,7 @@ final class TStringOps {
             if (candidate != 0) {
                 return packIndexOfTablesResult(i - 1, candidate);
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex);
         }
         return packIndexOfTablesResult(-1, 0);
     }
@@ -1327,7 +1329,7 @@ final class TStringOps {
             if (candidate != 0) {
                 return packIndexOfTablesResult(i - 1, candidate);
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex);
         }
         return packIndexOfTablesResult(-1, 0);
     }
@@ -1344,7 +1346,7 @@ final class TStringOps {
             if (candidate != 0) {
                 return packIndexOfTablesResult(i - 2, candidate);
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex - 1);
         }
         return packIndexOfTablesResult(-1, 0);
     }
@@ -1362,7 +1364,7 @@ final class TStringOps {
             if (candidate != 0) {
                 return packIndexOfTablesResult(i - 2, candidate);
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex - 1);
         }
         return packIndexOfTablesResult(-1, 0);
     }
@@ -1380,7 +1382,7 @@ final class TStringOps {
             if (candidate != 0) {
                 return packIndexOfTablesResult(i - 3, candidate);
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex - 2);
         }
         return packIndexOfTablesResult(-1, 0);
     }
@@ -1399,7 +1401,7 @@ final class TStringOps {
             if (candidate != 0) {
                 return packIndexOfTablesResult(i - 3, candidate);
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex - 2);
         }
         return packIndexOfTablesResult(-1, 0);
     }
@@ -1414,7 +1416,7 @@ final class TStringOps {
             if ((readValue(array, offset, stride, i) | mask) == needle) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         return -1;
     }
@@ -1424,7 +1426,7 @@ final class TStringOps {
             if ((readValue(array, offset, stride, i) | mask) == needle) {
                 return i;
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, fromIndex - i);
         }
         return -1;
     }
@@ -1438,7 +1440,7 @@ final class TStringOps {
             if (readValue(array, offset, stride, i - 1) == c1 && readValue(array, offset, stride, i) == c2) {
                 return i - 1;
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex);
         }
         return -1;
     }
@@ -1453,7 +1455,7 @@ final class TStringOps {
             if ((readValue(array, offset, stride, i - 1) | mask1) == c1 && (readValue(array, offset, stride, i) | mask2) == c2) {
                 return i - 1;
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex);
         }
         return -1;
     }
@@ -1464,7 +1466,7 @@ final class TStringOps {
             if ((readValue(array, offset, stride, i - 1) | mask1) == c1 && (readValue(array, offset, stride, i) | mask2) == c2) {
                 return i - 1;
             }
-            TStringConstants.truffleSafePointPoll(location, i);
+            TStringConstants.truffleSafePointPoll(location, fromIndex - i);
         }
         return -1;
     }
@@ -1900,6 +1902,7 @@ final class TStringOps {
             }
             return StringAttributes.create(nCodePoints, TSCodeRange.getValidMultiByte());
         } else {
+            int loopCount = i;
             for (; i < length; i++) {
                 char c = readValueS1C(array, offset, i);
                 if (Encodings.isUTF16Surrogate(c)) {
@@ -1910,7 +1913,7 @@ final class TStringOps {
                         nCodePoints--;
                     }
                 }
-                TStringConstants.truffleSafePointPoll(location, i + 1);
+                TStringConstants.truffleSafePointPoll(location, ++loopCount);
             }
             return StringAttributes.create(nCodePoints, codeRange);
         }
@@ -1964,6 +1967,7 @@ final class TStringOps {
             }
             return StringAttributes.create(nCodePoints, TSCodeRange.getValidMultiByte());
         } else {
+            int loopCount = i;
             for (; i < length; i++) {
                 char c = readValueS1(array, offset, i);
                 if (Encodings.isUTF16FESurrogate(c)) {
@@ -1974,7 +1978,7 @@ final class TStringOps {
                         nCodePoints--;
                     }
                 }
-                TStringConstants.truffleSafePointPoll(location, i + 1);
+                TStringConstants.truffleSafePointPoll(location, ++loopCount);
             }
             return StringAttributes.create(nCodePoints, codeRange);
         }

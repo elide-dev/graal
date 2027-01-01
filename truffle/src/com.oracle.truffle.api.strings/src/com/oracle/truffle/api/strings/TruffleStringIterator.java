@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -958,7 +958,7 @@ public final class TruffleStringIterator {
                 return aCodepointIndex;
             }
             aCodepointIndex++;
-            TStringConstants.truffleSafePointPoll(location, aCodepointIndex);
+            TStringConstants.truffleSafePointPoll(location, aCodepointIndex - fromIndex);
         }
         return -1;
     }
@@ -1107,13 +1107,13 @@ public final class TruffleStringIterator {
                     if (!bIt.hasPrevious() && aCurCodePointIndex >= toIndex) {
                         return aCurCodePointIndex;
                     }
-                    TStringConstants.truffleSafePointPoll(node, aCurCodePointIndex);
+                    TStringConstants.truffleSafePointPoll(node, aCodepointIndex - aCurCodePointIndex);
                 }
                 aIt.setRawIndex(aCurIndex);
                 bIt.setRawIndex(bSecondIndex);
             }
             aCodepointIndex--;
-            TStringConstants.truffleSafePointPoll(node, aCodepointIndex);
+            TStringConstants.truffleSafePointPoll(node, lastMatchIndex - aCodepointIndex);
         }
         return -1;
     }

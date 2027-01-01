@@ -130,7 +130,7 @@ final class IndexOfStringSetAhoCorasick extends IndexOfStringSet.SearchPlan {
             if (bestMatchStart >= 0 && i - bestMatchStart >= maxPatternLength - 1) {
                 break;
             }
-            TStringConstants.truffleSafePointPoll(location, i + 1);
+            TStringConstants.truffleSafePointPoll(location, i - fromIndex + 1);
         }
         if (bestMatchStart < 0) {
             return TruffleString.ByteIndexOfStringSetNode.NO_MATCH;

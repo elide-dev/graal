@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -323,13 +323,8 @@ public final class DefaultTruffleRuntime implements TruffleRuntime {
             return FrameInstance.super.getBytecodeIndex();
         }
 
-        int getBytecodeIndex(Frame readOnlyFrame) {
-            if (bytecodeIndex != -1) {
-                return bytecodeIndex;
-            }
-            RootCallTarget rootTarget = (RootCallTarget) target;
-            RootNode root = rootTarget.getRootNode();
-            return DefaultRuntimeAccessor.NODES.findBytecodeIndex(root, callNode, readOnlyFrame);
+        int getRecordedBytecodeIndex() {
+            return bytecodeIndex;
         }
 
         @Override

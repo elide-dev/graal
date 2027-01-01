@@ -2219,11 +2219,11 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                     boolean allowHostLookup,
                     Object hostAccess, Object polyglotAccess,
                     boolean allowNativeAccess, boolean allowCreateThread, Consumer<String> threadAccessDeniedHandler, boolean allowHostClassLoading, boolean allowContextOptions,
-                    boolean allowExperimentalOptions,
+                    boolean contextAllowExperimentalOptions,
                     Predicate<String> classFilter, Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguagesArray, Object ioAccess, Object handler,
                     boolean allowCreateProcess, ProcessHandler processHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
                     String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
-                    boolean registerInActiveContexts, Consumer<PolyglotException> exceptionHandler) {
+                    boolean registerInActiveContexts, Consumer<PolyglotException> contextExceptionHandler) {
         PolyglotContextImpl context;
         Context contextAPI;
         boolean replayEvents;
@@ -2237,7 +2237,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                 }
             }
 
-            if (!boundEngine && exceptionHandler != null && exceptionHandler != this.exceptionHandler) {
+            if (!boundEngine && contextExceptionHandler != null && contextExceptionHandler != this.exceptionHandler) {
                 throw PolyglotEngineException.illegalArgument("Contexts with explicit engines must not specify a different exception handler than the engine. " +
                                 "Use Engine.newBuilder().exceptionHandler(...).build() to  configure the exception handler and pass the same handler to the context, or set the context exception handler to null to inherit it from the engine.");
             }
@@ -2340,7 +2340,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
             PolyglotLimits polyglotLimits = (PolyglotLimits) limitsImpl;
             PolyglotContextConfig config = new PolyglotContextConfig(this, contextSandboxPolicy, null, useOut, useErr, useIn,
                             allowHostLookup, polyglotAccess, allowNativeAccess, allowCreateThread, threadAccessDeniedHandler, allowHostClassLoading, allowContextOptions,
-                            allowExperimentalOptions, classFilter, arguments, allowedLanguages, options, fileSystemConfig, useHandler, allowCreateProcess, useProcessHandler,
+                            contextAllowExperimentalOptions, classFilter, arguments, allowedLanguages, options, fileSystemConfig, useHandler, allowCreateProcess, useProcessHandler,
                             environmentAccess, environment, zone, polyglotLimits, hostClassLoader, preloadedHostClasses, hostAccess, allowValueSharing, useSystemExit, null, null, null, null);
             contextAPI = loadPreinitializedContext(config, engineAPI, registerInActiveContexts);
             replayEvents = false;
