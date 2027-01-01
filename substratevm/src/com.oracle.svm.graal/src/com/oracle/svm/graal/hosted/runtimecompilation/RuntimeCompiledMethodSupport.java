@@ -32,7 +32,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -180,7 +180,8 @@ public class RuntimeCompiledMethodSupport {
 
         SubstrateCompilationDirectives.singleton().resetDeoptEntries();
 
-        CompilationState compilationState = new CompilationState(objectReplacer, graphEncoder, hUniverse, runtimeCompilationProviders, imageScanner, new ConcurrentHashMap<>(),
+        CompilationState compilationState = new CompilationState(objectReplacer, graphEncoder, hUniverse, runtimeCompilationProviders, imageScanner,
+                        new ConcurrentSkipListMap<>(HostedUniverse.METHOD_COMPARATOR),
                         registeredRuntimeCompilations);
 
         /*
@@ -316,9 +317,6 @@ public class RuntimeCompiledMethodSupport {
                             }));
 
             assert verifyNodes(graph);
-            var previous = compilationState.runtimeGraphs.put(method, graph);
-            assert previous == null;
-
             /*
              * Any escape analysis artifacts (VirtualObjectNodes, VirtualObjectStates, etc.) in the
              * graph must be patched, because they were built with the instance field order of the
@@ -338,10 +336,8 @@ public class RuntimeCompiledMethodSupport {
              */
             AnalysisToHostedGraphTransplanter.patchEscapeAnalysisState(graph, compilationState.hUniverse, aType -> hostedOrderedFields(aType, compilationState.hUniverse));
 
-            // graph encoder is not currently threadsafe
-            synchronized (compilationState.graphEncoder) {
-                compilationState.graphEncoder.prepare(graph);
-            }
+            var previous = compilationState.runtimeGraphs.put(method, graph);
+            assert previous == null;
         }
 
         private static ResolvedJavaField[] hostedOrderedFields(AnalysisType aType, HostedUniverse universe) {
@@ -398,6 +394,14 @@ public class RuntimeCompiledMethodSupport {
     }
 
     private static void encodeRuntimeCompiledMethods(HostedUniverse hUniverse, CompilationState compilationState) {
+        /*
+         * Optimization is parallel, but preparation assigns node class IDs and breaks ties in
+         * the object dictionary by first use. Prepare in the same hosted method order used for
+         * the records below, after all workers have published their graphs.
+         */
+        for (StructuredGraph graph : compilationState.runtimeGraphs.values()) {
+            compilationState.graphEncoder.prepare(graph);
+        }
         compilationState.graphEncoder.finishPrepare();
 
         // at this point no new deoptimization entrypoints can be registered.
@@ -498,12 +502,12 @@ public class RuntimeCompiledMethodSupport {
      */
     @SuppressWarnings("javadoc")
     public static class RuntimeCompilationGraphEncoder extends GraphEncoder {
-        public static final NodeClassMap RUNTIME_NODE_CLASS_MAP = new NodeClassMap();
-
         protected final ImageHeapScanner heapScanner;
 
         public RuntimeCompilationGraphEncoder(Architecture architecture, ImageHeapScanner heapScanner) {
-            super(architecture, null, RUNTIME_NODE_CLASS_MAP, SubstrateOptions.IncludeNodeSourcePositions.getValue());
+            // Snippets, analysis and final encoding have separate dictionaries. Analysis discovers
+            // classes in parallel and can include nodes absent from the optimized graphs.
+            super(architecture, null, new NodeClassMap(), SubstrateOptions.IncludeNodeSourcePositions.getValue());
             this.heapScanner = heapScanner;
         }
 

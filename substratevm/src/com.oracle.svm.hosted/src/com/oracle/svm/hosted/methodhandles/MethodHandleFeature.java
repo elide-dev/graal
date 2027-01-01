@@ -36,7 +36,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -157,6 +159,17 @@ public class MethodHandleFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         var access = (BeforeAnalysisAccessImpl) a;
+
+        /*
+         * MethodType can share its immutable parameter array when changing the return type.
+         * Whether this happened in the builder depends on which method type was interned first.
+         * Canonicalize the image field only, keeping class identity and parameter order intact.
+         */
+        var parameterArrays = new ConcurrentHashMap<List<Class<?>>, Class<?>[]>();
+        access.registerFieldValueTransformer(ReflectionUtil.lookupField(MethodType.class, "ptypes"), (_, original) -> {
+            Class<?>[] types = (Class<?>[]) original;
+            return types.length == 0 ? types : parameterArrays.computeIfAbsent(Arrays.asList(types), _ -> types.clone());
+        });
 
         eagerlyInitializeMHImplFunctions();
         eagerlyInitializeMHImplConstantHandles();

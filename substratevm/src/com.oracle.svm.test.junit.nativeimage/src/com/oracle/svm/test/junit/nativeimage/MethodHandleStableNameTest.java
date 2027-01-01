@@ -472,6 +472,16 @@ public class MethodHandleStableNameTest {
     }
 
     @Test
+    public void testParameterArraysArePrivateAcrossReturnTypes() {
+        assertSame(ARRAY_PREDICATE, ARRAY_UNARY.changeReturnType(boolean.class));
+        Class<?>[] copy = ARRAY_UNARY.parameterArray();
+        copy[0] = Object.class;
+        assertSame(int[].class, ARRAY_UNARY.parameterType(0));
+        assertSame(int[].class, ARRAY_PREDICATE.parameterType(0));
+        assertSame(ARRAY_UNARY, ARRAY_PREDICATE.changeReturnType(int.class));
+    }
+
+    @Test
     public void testBoundArbitraryReceiver() throws Throwable {
         assertEquals(42, (int) BOUND_RECEIVER.invokeExact());
     }
