@@ -124,6 +124,7 @@ public class Hello {
     static final String VM = System.getProperty("java.vm.name");
 
     public static void main(String[] args) throws Exception {
+        FieldAccess.check(args.length);
         if (!"LATIN SMALL LETTER P".equals(Character.getName(args[0].charAt(0)))) {
             throw new AssertionError("Missing character name data");
         }
@@ -208,7 +209,9 @@ module terminus.probe {
     if override:
         add_trust_probe(inputs)
     classes = inputs / "classes"
-    subprocess.run([home / "bin/javac", "-d", classes, *sorted(inputs.glob("*.java"))], check=True)
+    fields = Path(__file__).resolve().with_name("FieldAccess.java")
+    export = "--add-exports=java.base/jdk.internal.misc=" + ("terminus.probe" if modular else "ALL-UNNAMED")
+    subprocess.run([home / "bin/javac", export, "-d", classes, fields, *sorted(inputs.glob("*.java"))], check=True)
     (classes / "plugin/message.txt").write_text("from resource")
     (classes / "plugin/Messages.properties").write_text("greeting=from bundle")
     metadata = classes / "META-INF/native-image/terminus/probe/reachability-metadata.json"
@@ -221,7 +224,7 @@ module terminus.probe {
         return str(path)
 
     if modular:
-        return ["--module-path", jar("probe.jar", "."), "-m", "terminus.probe/probe.Hello"]
+        return [export, "--module-path", jar("probe.jar", "."), "-m", "terminus.probe/probe.Hello"]
     service = classes / "META-INF/services/probe.Greeting"
     service.parent.mkdir()
     service.write_text("plugin.Excluded\nplugin.Provider\n")
@@ -231,7 +234,7 @@ module terminus.probe {
     app = jar("app.jar", "probe", "plugin/message.txt")
     (classes / "plugin/message.txt").write_text("from provider")
     provider = jar("provider.jar", "plugin", "META-INF")
-    classpath = ["-cp", f"{app}:{provider}"]
+    classpath = [export, "-cp", f"{app}:{provider}"]
     if override:
         security = inputs / "probe.security"
         security.write_text("terminus.probe.origin=guest\n")
