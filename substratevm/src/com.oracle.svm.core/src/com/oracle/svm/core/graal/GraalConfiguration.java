@@ -30,6 +30,8 @@ import java.util.ListIterator;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -123,6 +125,9 @@ public class GraalConfiguration {
         }
     }
 
+    // Conditional intrinsics and their foreign-call stubs must use the same application target.
+    // A native generator can itself have been compiled for a different CPU feature set.
+    @Platforms(Platform.HOSTED_ONLY.class)
     public LoweringProvider createLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider) {
         return ImageSingletons.lookup(SubstrateLoweringProviderFactory.class).newLoweringProvider(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider,

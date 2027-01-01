@@ -120,6 +120,7 @@ public class Labels extends java.util.ListResourceBundle {
 package probe;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.ServiceLoader;
 
 public class Hello {
@@ -127,6 +128,12 @@ public class Hello {
 
     public static void main(String[] args) throws Exception {
         FieldAccess.check(args.length);
+        // Keep the conditional encode/decode intrinsics reachable even on a baseline target.
+        byte[] message = args[0].getBytes(StandardCharsets.UTF_8);
+        byte[] decoded = Base64.getDecoder().decode(Base64.getEncoder().encode(message));
+        if (!java.util.Arrays.equals(message, decoded)) {
+            throw new AssertionError("Base64 round trip failed");
+        }
         try {
             // The implementation method of this invokedynamic call site is absent at link time.
             Runnable optional = OptionalDependency::run;
@@ -223,6 +230,33 @@ module terminus.probe {
         resources.append({"module": "jdk.httpserver", "glob": "com/sun/net/httpserver/HttpServer.class"})
     else:
         resources.append({"glob": "META-INF/services/probe.Greeting"})
+        (inputs / "OffsetFeature.java").write_text("""
+package probe;
+
+import java.lang.reflect.Field;
+import org.graalvm.nativeimage.hosted.Feature;
+
+public final class OffsetFeature implements Feature {
+    private Field field;
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        try {
+            field = FieldAccess.class.getDeclaredField("instance");
+        } catch (NoSuchFieldException e) {
+            throw new AssertionError(e);
+        }
+        access.registerAsUnsafeAccessed(field);
+    }
+
+    @Override
+    public void beforeCompilation(BeforeCompilationAccess access) {
+        if (access.objectFieldOffset(field) <= 0) {
+            throw new AssertionError("Expected an image field offset for " + field);
+        }
+    }
+}
+""")
     if override:
         add_trust_probe(inputs)
     classes = inputs / "classes"
@@ -256,7 +290,7 @@ module terminus.probe {
     app = jar("app.jar", "probe", "plugin/message.txt")
     (classes / "plugin/message.txt").write_text("from provider")
     provider = jar("provider.jar", "plugin", "META-INF")
-    classpath = [export, "-cp", f"{app}:{provider}"]
+    classpath = [export, "--features=probe.OffsetFeature", "-cp", f"{app}:{provider}"]
     if override:
         security = inputs / "probe.security"
         security.write_text("terminus.probe.origin=guest\n")
@@ -320,7 +354,9 @@ def check(home, work, hosted=False, trust=False, without_hotspot=False, librarie
         override = work / "override.jks" if trust and not modular else None
         with tempfile.TemporaryDirectory(prefix="inputs-", dir=work) as tmp:
             application = package_application(home, Path(tmp), modular, override)
-            generate(["-H:+UnlockExperimentalVMOptions", "-H:ServiceLoaderFeatureExcludeServiceProviders=plugin.Excluded",
+            # Exercise the default CPU target and a portable one with the same native generator.
+            target = ["-march=compatibility"] if not modular else []
+            generate([*target, "-H:+UnlockExperimentalVMOptions", "-H:ServiceLoaderFeatureExcludeServiceProviders=plugin.Excluded",
                       "-H:-UnlockExperimentalVMOptions", "--initialize-at-build-time=probe.Hello", "-o", output, *application])
         # No input classes, JARs, resource files or build-time trust store remain on disk.
         if modular:
