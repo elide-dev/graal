@@ -50,6 +50,7 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 
+import jdk.graal.compiler.core.common.NativeImageSupport;
 import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.graphio.GraphOutput;
 import jdk.graal.compiler.nodes.StructuredGraph;
@@ -2033,7 +2034,7 @@ public final class DebugContext implements AutoCloseable {
      * There are paths where construction of formatted class names are common and the code below is
      * surprisingly expensive, so compute it once and cache it.
      */
-    private static final ClassValue<String> formattedClassName = new ClassValue<>() {
+    private static final class FormattedClassName extends ClassValue<String> {
         @Override
         protected String computeValue(Class<?> c) {
             String baseName = getBaseName(c);
@@ -2053,11 +2054,21 @@ public final class DebugContext implements AutoCloseable {
                 return baseName;
             }
         }
-    };
+    }
+
+    private static final ClassValue<String> formattedClassName = new FormattedClassName();
+
+    /*
+     * The image builder exercises debug scopes in compilation order. Give the image its own
+     * cache so the builder's incidental ClassValue entries never become part of the image heap.
+     */
+    private static final class ImageRuntime {
+        static final ClassValue<String> FORMATTED_CLASS_NAME = new FormattedClassName();
+    }
 
     public static Object convertFormatArg(Object arg) {
-        if (arg instanceof Class) {
-            return formattedClassName.get((Class<?>) arg);
+        if (arg instanceof Class<?> c) {
+            return (NativeImageSupport.inRuntimeCode() ? ImageRuntime.FORMATTED_CLASS_NAME : formattedClassName).get(c);
         }
         return arg;
     }

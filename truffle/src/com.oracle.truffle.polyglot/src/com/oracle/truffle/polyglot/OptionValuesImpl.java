@@ -42,11 +42,9 @@ package com.oracle.truffle.polyglot;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Formatter;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -91,11 +89,19 @@ final class OptionValuesImpl implements OptionValues {
     }
 
     /** The built-in option types, whose converters depend only on the string. */
-    private static final Set<OptionType<?>> PURE_OPTION_TYPES = Collections.newSetFromMap(new IdentityHashMap<>());
-    static {
-        for (Class<?> type : List.of(Boolean.class, Byte.class, Integer.class, Long.class, Float.class, Double.class, String.class)) {
-            PURE_OPTION_TYPES.add(OptionType.defaultType(type));
+    private static final OptionType<?>[] PURE_OPTION_TYPES = {
+                    OptionType.defaultType(Boolean.class), OptionType.defaultType(Byte.class), OptionType.defaultType(Integer.class),
+                    OptionType.defaultType(Long.class), OptionType.defaultType(Float.class), OptionType.defaultType(Double.class), OptionType.defaultType(String.class)
+    };
+
+    private static boolean isPureOptionType(OptionType<?> type) {
+        // Only the built-in instances qualify, even if a custom converter uses the same name.
+        for (OptionType<?> builtin : PURE_OPTION_TYPES) {
+            if (type == builtin) {
+                return true;
+            }
         }
+        return false;
     }
 
     OptionValuesImpl(OptionDescriptors descriptors, SandboxPolicy sandboxPolicy, boolean trackDeprecatedOptions) {
@@ -257,7 +263,7 @@ final class OptionValuesImpl implements OptionValues {
         }
         values.put(descriptor.getKey(), convertedValue);
         if (parsedOptions != null && !descriptor.isOptionMap()) {
-            parsedOptions.put(key, new ParsedOption(value, descriptor, PURE_OPTION_TYPES.contains(optionKey.getType()) ? convertedValue : null));
+            parsedOptions.put(key, new ParsedOption(value, descriptor, isPureOptionType(optionKey.getType()) ? convertedValue : null));
         }
         return descriptor;
     }
