@@ -521,14 +521,17 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
 
         int maxBaseID = types.keySet().stream().filter(t -> t.isInSharedLayer() && hUniverse.contains(t)).mapToInt(t -> hUniverse.lookup(t).getTypeID()).max().orElse(-1);
         SubstrateType[] baseTypes = maxBaseID < 0 ? null : new SubstrateType[maxBaseID + 1];
-        for (Map.Entry<AnalysisType, SubstrateType> entry : types.entrySet()) {
-            AnalysisType aType = entry.getKey();
-            SubstrateType sType = entry.getValue();
-
-            if (!hUniverse.contains(aType)) {
+        /*
+         * TypeCheckBuilder orders the hosted universe by height. Finalize each superclass before
+         * its subclasses so createAllInstanceFields always sees its final, location-ordered array.
+         * Iterating the concurrent type map could share an obsolete analysis array or miss sharing.
+         */
+        for (HostedType hType : hUniverse.getTypes()) {
+            AnalysisType aType = hType.getWrapped();
+            SubstrateType sType = types.get(aType);
+            if (sType == null) {
                 continue;
             }
-            HostedType hType = hUniverse.lookup(aType);
 
             if (aType.isInSharedLayer()) {
                 baseTypes[hType.getTypeID()] = sType;

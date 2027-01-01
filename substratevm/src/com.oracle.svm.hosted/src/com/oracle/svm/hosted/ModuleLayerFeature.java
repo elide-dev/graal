@@ -80,6 +80,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.LayeredModuleSingleton;
+import com.oracle.svm.core.jdk.ModuleNameMap;
 import com.oracle.svm.core.jdk.ModuleTargetSet;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.RuntimeClassLoaderValueSupport;
@@ -213,6 +214,13 @@ public class ModuleLayerFeature implements InternalFeature {
             AnalysisType futureType = access.getMetaAccess().lookupJavaType(HashMap.class);
             access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleOpenPackagesField, new LayerPackagesTransformer(PackageType.OPENED, futureType));
             access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleExportedPackagesField, new LayerPackagesTransformer(PackageType.EXPORTED, futureType));
+        } else {
+            // The JDK stores the same local modules in two independently hashed tables.
+            var indexes = new ConcurrentHashMap<Configuration, ModuleNameMap>();
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(Configuration.class, "nameToModule"),
+                            (receiver, original) -> indexes.computeIfAbsent((Configuration) receiver, ModuleNameMap::new));
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(Configuration.class, "modules"),
+                            (receiver, original) -> indexes.computeIfAbsent((Configuration) receiver, ModuleNameMap::new).moduleSet());
         }
 
         ModuleLayer runtimeBootLayerPrototype = scanRuntimeBootLayerPrototype(access);
@@ -331,7 +339,22 @@ public class ModuleLayerFeature implements InternalFeature {
             }
         }
         /* Only scan the value if module support is enabled and bootLayer field is reachable. */
-        accessImpl.registerReachabilityHandler((a) -> accessImpl.rescanObject(runtimeBootLayer, scanReason), ReflectionUtil.lookupField(RuntimeModuleSupport.class, "bootLayer"));
+        accessImpl.registerReachabilityHandler(a -> {
+            accessImpl.rescanObject(runtimeBootLayer, scanReason);
+            /*
+             * A single prototype lets graph strengthening mistake its configuration, name index
+             * or readability graph for a unique constant. The actual boot configuration is built
+             * after analysis. Scan a second layer with an independent configuration so that the
+             * analysis sees distinct identities all the way from ModuleLayer.cf to the resolved
+             * modules. Neither prototype is installed in the runtime image.
+             */
+            var minimal = Configuration.empty().resolve(ModuleFinder.ofSystem(), ModuleFinder.of(), Set.of("java.base"));
+            try {
+                accessImpl.rescanObject(moduleLayerFeatureUtils.createNewModuleLayerInstance(minimal), scanReason);
+            } catch (ReflectiveOperationException ex) {
+                throw VMError.shouldNotReachHere(ex);
+            }
+        }, ReflectionUtil.lookupField(RuntimeModuleSupport.class, "bootLayer"));
         return runtimeBootLayer;
     }
 
