@@ -38,6 +38,8 @@ import java.nio.ByteOrder;
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
@@ -45,9 +47,12 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.graal.snippets.OpenTypeWorldTypeCheck;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.snippets.SnippetRuntime;
@@ -81,6 +86,7 @@ import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.InstanceOfSnippetsTemplates;
 import jdk.graal.compiler.replacements.ReplacementsUtil;
 import jdk.graal.compiler.replacements.SnippetTemplate;
+import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.replacements.Snippets;
 import jdk.graal.compiler.replacements.nodes.ExplodeLoopNode;
 import jdk.vm.ci.meta.Assumptions;
@@ -91,16 +97,23 @@ import jdk.vm.ci.meta.JavaTypeProfile;
  * GR-51603 Once this snippet logic reaches a steady-state merge with {@link TypeSnippets}.
  */
 public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippets {
-    private static final SubstrateForeignCallDescriptor OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK = SnippetRuntime.findForeignCall(
-                    OpenTypeWorldTypeCheck.class, "outlinedIterativeInterfaceTypeCheck", NO_SIDE_EFFECT);
+    /** Guest lowerings already have the foreign call embedded in the encoded snippet. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static final class ForeignCalls {
+        private ForeignCalls() {
+        }
+
+        private static final SubstrateForeignCallDescriptor OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK = SnippetRuntime.findForeignCall(
+                        OpenTypeWorldTypeCheck.class, "outlinedIterativeInterfaceTypeCheck", NO_SIDE_EFFECT);
+    }
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
-        foreignCalls.register(OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK);
+        foreignCalls.register(ForeignCalls.OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK);
     }
 
     @Fold
     static ForeignCallDescriptor interfaceTypeCheckDescriptor() {
-        return OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK;
+        return ForeignCalls.OUTLINED_ITERATIVE_INTERFACE_TYPE_CHECK;
     }
 
     // Invocation plugins match the substituted signature, where DynamicHub is java.lang.Class.
@@ -349,10 +362,10 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
         lowerings.put(ClassIsAssignableFromNode.class, new ClassIsAssignableFromLowering(options, providers));
     }
 
-    final SnippetTemplate.SnippetInfo instanceOf;
-    final SnippetTemplate.SnippetInfo instanceOfDynamic;
-    final SnippetTemplate.SnippetInfo typeEquality;
-    final SnippetTemplate.SnippetInfo assignableTypeCheck;
+    final SnippetInfo instanceOf;
+    final SnippetInfo instanceOfDynamic;
+    final SnippetInfo typeEquality;
+    final SnippetInfo assignableTypeCheck;
 
     @SuppressWarnings("this-escape")
     protected OpenTypeWorldSnippets(OptionValues options, Providers providers) {
@@ -364,10 +377,37 @@ public class OpenTypeWorldSnippets extends SubstrateTemplates implements Snippet
         this.assignableTypeCheck = snippet(providers, OpenTypeWorldSnippets.class, "classIsAssignableFromSnippet");
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static SnippetInfo[] getRuntimeSnippets(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        return ((InstanceOfLowering) lowerings.get(InstanceOfNode.class)).snippetInfos();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void registerGuestLowerings(RuntimeConfiguration runtimeConfig, SnippetInfo[] snippets) {
+        Providers providers = runtimeConfig.getProviders();
+        var lowerer = (SubstrateLoweringProvider) providers.getLowerer();
+        new OpenTypeWorldSnippets(providers, snippets).registerLowerings(lowerer.getLowerings(), providers);
+    }
+
+    /** Bind the guest's encoded snippets without registering them again against runtime metadata. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private OpenTypeWorldSnippets(Providers providers, SnippetInfo[] snippets) {
+        super(RuntimeOptionValues.singleton().get(), providers);
+        this.instanceOf = snippets[0];
+        this.instanceOfDynamic = snippets[1];
+        this.typeEquality = snippets[2];
+        this.assignableTypeCheck = snippets[3];
+    }
+
     protected class InstanceOfLowering extends InstanceOfSnippetsTemplates implements NodeLoweringProvider<FloatingNode> {
 
         public InstanceOfLowering(OptionValues options, Providers providers) {
             super(options, providers);
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private SnippetInfo[] snippetInfos() {
+            return new SnippetInfo[]{instanceOf, instanceOfDynamic, typeEquality, assignableTypeCheck};
         }
 
         @Override
