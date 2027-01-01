@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -334,8 +334,8 @@ public class BytecodeDSLParser extends AbstractParser<BytecodeDSLModels> {
         List<? extends AnnotationMirror> annotations = typeElement.getAnnotationMirrors();
         List<AnnotationValue> boxingEliminatedTypes = (List<AnnotationValue>) ElementUtils.getAnnotationValue(generateBytecodeMirror, "boxingEliminationTypes").getValue();
         model.generateAOT = ElementUtils.findAnnotationMirror(annotations, types.GenerateAOT) != null;
-        if (model.generateAOT && (model.enableYield || model.enableTagInstrumentation || model.enableTailCallHandlers)) {
-            model.addError(typeElement, "Bytecode DSL AOT preparation does not support yield, tag instrumentation or tail call handlers.");
+        if (model.generateAOT && (model.enableYield || model.enableTagInstrumentation)) {
+            model.addError(typeElement, "Bytecode DSL AOT preparation does not support yield or tag instrumentation.");
         }
         checkUnsupportedAnnotation(model, annotations, types.GenerateInline, null);
         checkUnsupportedAnnotation(model, annotations, types.GenerateCached, "Bytecode DSL always generates a cached interpreter.");

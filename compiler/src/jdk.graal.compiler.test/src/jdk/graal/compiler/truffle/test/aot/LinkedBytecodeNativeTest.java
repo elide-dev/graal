@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -49,6 +49,13 @@ public class LinkedBytecodeNativeTest {
         run(0, true, false);
     }
 
+    private static String forceCachedLoop(Value entry) {
+        for (int i = 0; i < 20; i++) {
+            assertEquals(10, entry.execute(5).asInt());
+        }
+        return LinkedBytecode.callee().getBytecodeNode().getClass().getSimpleName();
+    }
+
     static void run(int first, boolean enabled, boolean handoff) {
         TruffleTestAssumptions.assumeAOT();
         ByteArrayOutputStream log = new ByteArrayOutputStream();
@@ -75,6 +82,7 @@ public class LinkedBytecodeNativeTest {
             assertEquals(trace, enabled && first != 0 ? 6 : 0, LinkedBytecode.COMPILED_CONDITIONS.get());
             assertEquals(trace, enabled && first != 0 ? 1 : 0, enters(trace, "linkedLoop"));
             assertEquals(trace, enabled ? 0 : 7, LinkedBytecode.INTERPRETED.get());
+            assertEquals("UncachedBytecodeNodeTailCall", LinkedBytecode.callee().getBytecodeNode().getClass().getSimpleName());
             assertEquals(first == 0 ? 10 : 42, entry.execute(5 - first).asInt());
             if (handoff) {
                 assertEquals(text(log), 1, unlinks(text(log), "linked", "AOT tier threshold reached"));
@@ -85,6 +93,9 @@ public class LinkedBytecodeNativeTest {
                 assertEquals(0, LinkedBytecode.INTERPRETED.get());
                 assertEquals(0, unlinks(text(log), "linked"));
             }
+            LinkedBytecode.callee().types.invalidate();
+            assertEquals(10, entry.execute(5).asInt());
+            assertEquals("CachedBytecodeNodeTailCall", forceCachedLoop(entry));
             context.enter();
             try {
                 LinkedBytecode.replaceCallee();
