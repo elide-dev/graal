@@ -219,10 +219,20 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
     protected final ConstantReflectionProvider constantReflection;
 
     public KnownTruffleTypes(TruffleCompilerRuntime runtime, MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection) {
-        super(runtime::resolveType, metaAccess);
+        this(runtime::resolveType, metaAccess, constantReflection);
+    }
+
+    protected KnownTruffleTypes(TypeResolver typeResolver, MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection) {
+        this(typeResolver, metaAccess, constantReflection, null, null);
+    }
+
+    /** Prebound tables can be reconstructed before runtime field offsets are available. */
+    protected KnownTruffleTypes(TypeResolver typeResolver, MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection,
+                    JavaKind[] frameKinds, ResolvedJavaField jfrTracing) {
+        super(typeResolver, metaAccess);
         this.constantReflection = constantReflection;
 
-        FrameSlotKind_tagIndexToJavaKind = createJavaKindByTagIndex(new ResolvedJavaField[]{
+        FrameSlotKind_tagIndexToJavaKind = frameKinds != null ? frameKinds : createJavaKindByTagIndex(new ResolvedJavaField[]{
                         FrameSlotKind_Object,
                         FrameSlotKind_Long,
                         FrameSlotKind_Int,
@@ -244,7 +254,7 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
                         JavaKind.Illegal,
         });
         FrameSlotKind_javaKindToTagIndex = createJavaKindMap(FrameSlotKind_tagIndexToJavaKind);
-        Throwable_jfrTracing = getThrowableJFRTracingField(metaAccess);
+        Throwable_jfrTracing = jfrTracing != null ? jfrTracing : getThrowableJFRTracingField(metaAccess);
     }
 
     private static ResolvedJavaField getThrowableJFRTracingField(MetaAccessProvider metaAccess) {

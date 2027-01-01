@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -107,6 +107,21 @@ public final class SnippetParameterInfo {
     private final int constantParametersBits;
     private final int varargsParametersBits;
     private final int nonNullParametersBits;
+
+    /**
+     * Restore the parameter annotations of an already parsed snippet. A compiler running in an
+     * isolated image only has the runtime method, which need not retain its annotations or locals.
+     */
+    SnippetParameterInfo(String[] parameterNames, int constant, int varargs, int nonNull) {
+        if (parameterNames.length > Integer.SIZE || (constant & varargs) != 0) {
+            throw new IllegalArgumentException("Invalid snippet parameter metadata");
+        }
+        this.count = parameterNames.length;
+        this.names = parameterNames.clone();
+        this.constantParametersBits = constant;
+        this.varargsParametersBits = varargs;
+        this.nonNullParametersBits = nonNull;
+    }
 
     public int getParameterCount() {
         return count;

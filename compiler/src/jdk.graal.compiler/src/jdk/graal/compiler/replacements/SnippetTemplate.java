@@ -516,6 +516,13 @@ public class SnippetTemplate {
 
         private final SnippetParameterInfo snippetParameterInfo;
 
+        /** Reconstitute a static inlined snippet without parsing it again in the runtime VM. */
+        SnippetInfo(ResolvedJavaMethod method, LocationIdentity[] privateLocations, SnippetParameterInfo snippetParameterInfo) {
+            this(method, null, privateLocations, null, snippetParameterInfo, SnippetType.INLINED_SNIPPET);
+            GraalError.guarantee(method.isStatic() && method.getSignature().getParameterCount(false) == snippetParameterInfo.getParameterCount(),
+                            "Inconsistent static snippet metadata for %s", method);
+        }
+
         private SnippetInfo(ResolvedJavaMethod method, ResolvedJavaMethod original, LocationIdentity[] privateLocations, Object receiver, SnippetParameterInfo snippetParameterInfo,
                         Snippet.SnippetType type) {
             this.method = method;
@@ -528,6 +535,10 @@ public class SnippetTemplate {
             this.receiver = receiver;
             this.type = type;
             this.snippetParameterInfo = snippetParameterInfo;
+        }
+
+        public LocationIdentity[] getPrivateLocations() {
+            return privateLocations.clone();
         }
 
         public boolean isPrivateLocation(LocationIdentity identity) {

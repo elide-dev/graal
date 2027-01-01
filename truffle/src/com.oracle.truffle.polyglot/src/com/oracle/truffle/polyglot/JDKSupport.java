@@ -127,6 +127,13 @@ final class JDKSupport {
 
     @SuppressWarnings("restricted")
     private static Pair<ModulesAccessor, String> initializeModuleAccessor() {
+        // An embedding VM can grant the same qualified exports when it creates the layer.
+        // In that case no native attach library is needed to set up the direct accessor.
+        Module target = ModulesAccessor.class.getModule();
+        Module base = Object.class.getModule();
+        if (target.isNamed() && base.isExported("jdk.internal.module", target) && base.isExported("jdk.internal.access", target) && base.isExported("jdk.internal.misc", target)) {
+            return Pair.create(new DirectImpl(ModulesAccessor.class), null);
+        }
         Path libAttach;
         String attachLibPath = System.getProperty("truffle.attach.library");
         if (attachLibPath == null) {
