@@ -736,7 +736,7 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         if (model.generateAOT && model.enableTagInstrumentation) {
             // Record the dependency even when this call is inlined into another prepared root.
             b.startIf().string("bytecode.getTagTree() == null && !noTags_.isValid()").end().startBlock();
-            b.tree(GeneratorUtils.createNeverPartOfCompilation());
+            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
             b.end();
         }
         boolean checkGuards = model.generateAOT && hasAOTProvider();
