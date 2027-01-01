@@ -3600,6 +3600,10 @@ suite = {
             },
             # Packages relative to com.oracle.svm. Nested classes are listed explicitly.
             "guestClasses" : {
+                # Reachability marker for the guest language resource configuration.
+                "TRUFFLE_RUNTIME_SVM" : {
+                    "truffle" : ["NeedsAllEncodings"],
+                },
                 "NATIVE_IMAGE_BASE" : {
                     "util" : [
                         "GlobUtils", "GlobUtils.GlobToken", "GlobUtils.GlobToken.Kind",
