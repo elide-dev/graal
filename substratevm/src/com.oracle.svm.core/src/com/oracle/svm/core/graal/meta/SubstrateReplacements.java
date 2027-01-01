@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -112,16 +114,20 @@ public class SubstrateReplacements extends ReplacementsImpl {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    private record SnippetGraph(ResolvedJavaMethod method, StructuredGraph graph, String sortKey) {
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     protected static class Builder {
         protected final GraphMakerFactory graphMakerFactory;
-        protected final Map<ResolvedJavaMethod, StructuredGraph> graphs;
+        private final List<SnippetGraph> graphs;
         protected final Deque<Runnable> deferred;
         protected final EconomicSet<ResolvedJavaMethod> registered;
         protected final EconomicSet<ResolvedJavaMethod> delayedInvocationPluginMethods;
 
         protected Builder(GraphMakerFactory graphMakerFactory) {
             this.graphMakerFactory = graphMakerFactory;
-            this.graphs = new HashMap<>();
+            this.graphs = new ArrayList<>();
             this.deferred = new ArrayDeque<>();
             this.registered = EconomicSet.create();
             this.delayedInvocationPluginMethods = EconomicSet.create();
@@ -153,7 +159,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
     private byte[] snippetEncoding;
     private Object[] snippetObjects;
     private NodeClassMap snippetNodeClasses;
-    private Map<ResolvedJavaMethod, Integer> snippetStartOffsets;
+    private EconomicMap<ResolvedJavaMethod, Integer> snippetStartOffsets;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateReplacements(Providers providers, BytecodeProvider bytecodeProvider, TargetDescription target, GraphMakerFactory graphMakerFactory) {
@@ -190,7 +196,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
     @Platforms(Platform.HOSTED_ONLY.class)
     public Collection<StructuredGraph> getSnippetGraphs(boolean trackNodeSourcePosition, OptionValues options, Function<Object, Object> objectTransformer) {
         List<StructuredGraph> result = new ArrayList<>(snippetStartOffsets.size());
-        for (ResolvedJavaMethod method : snippetStartOffsets.keySet()) {
+        for (ResolvedJavaMethod method : snippetStartOffsets.getKeys()) {
             result.add(getSnippet(method, null, trackNodeSourcePosition, options, objectTransformer, snippetInvocationPlugins));
         }
         return result;
@@ -203,7 +209,9 @@ public class SubstrateReplacements extends ReplacementsImpl {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public Collection<ResolvedJavaMethod> getSnippetMethods() {
-        return snippetStartOffsets.keySet();
+        List<ResolvedJavaMethod> methods = new ArrayList<>(snippetStartOffsets.size());
+        snippetStartOffsets.getKeys().forEach(methods::add);
+        return methods;
     }
 
     @Override
@@ -295,7 +303,6 @@ public class SubstrateReplacements extends ReplacementsImpl {
     public void registerSnippet(ResolvedJavaMethod method, ResolvedJavaMethod original, Object receiver, boolean trackNodeSourcePosition, OptionValues options) {
         assert GuestAnnotationAccess.isAnnotationPresent(method, Snippet.class) : "Snippet must be annotated with @" + Snippet.class.getSimpleName() + " " + method;
         assert method.hasBytecodes() : "Snippet must not be abstract or native";
-        assert builder.graphs.get(method) == null : "snippet registered twice: " + method.getName();
         assert builder.registered.add(method) : "snippet registered twice: " + method.getName();
 
         // Defer the processing until encodeSnippets
@@ -315,7 +322,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
                         }
                     }
 
-                    builder.graphs.put(method, graph);
+                    builder.graphs.add(new SnippetGraph(method, graph, method.format("%H.%n(%P)%R")));
                 }
             }
         };
@@ -332,14 +339,20 @@ public class SubstrateReplacements extends ReplacementsImpl {
         while (!builder.deferred.isEmpty()) {
             builder.deferred.pop().run();
         }
-        for (StructuredGraph graph : builder.graphs.values()) {
-            encoder.prepare(graph);
+        /*
+         * Equal-frequency objects get indices in first-seen order. Prepare and encode in the
+         * same symbolic method order so both the shared dictionary and graph offsets are stable.
+         * Sorting a list also retains distinct methods with identical names in different loaders.
+         */
+        builder.graphs.sort(Comparator.comparing(SnippetGraph::sortKey));
+        for (SnippetGraph snippet : builder.graphs) {
+            encoder.prepare(snippet.graph());
         }
         encoder.finishPrepare();
 
-        snippetStartOffsets = new HashMap<>();
-        for (Map.Entry<ResolvedJavaMethod, StructuredGraph> entry : builder.graphs.entrySet()) {
-            snippetStartOffsets.put(entry.getKey(), encoder.encode(entry.getValue()));
+        snippetStartOffsets = EconomicMap.create(builder.graphs.size());
+        for (SnippetGraph snippet : builder.graphs) {
+            snippetStartOffsets.put(snippet.method(), encoder.encode(snippet.graph()));
         }
         snippetEncoding = encoder.getEncoding();
         snippetObjects = encoder.getObjects();
@@ -373,9 +386,10 @@ public class SubstrateReplacements extends ReplacementsImpl {
         for (int i = 0; i < snippetObjects.length; i++) {
             snippetObjects[i] = objectReplacer.apply(copyFrom.snippetObjects[i]);
         }
-        snippetStartOffsets = new HashMap<>(copyFrom.snippetStartOffsets.size());
-        for (Map.Entry<ResolvedJavaMethod, Integer> entry : copyFrom.snippetStartOffsets.entrySet()) {
-            snippetStartOffsets.put((ResolvedJavaMethod) objectReplacer.apply(entry.getKey()), entry.getValue());
+        snippetStartOffsets = EconomicMap.create(copyFrom.snippetStartOffsets.size());
+        var entries = copyFrom.snippetStartOffsets.getEntries();
+        while (entries.advance()) {
+            snippetStartOffsets.put((ResolvedJavaMethod) objectReplacer.apply(entries.getKey()), entries.getValue());
         }
     }
 
