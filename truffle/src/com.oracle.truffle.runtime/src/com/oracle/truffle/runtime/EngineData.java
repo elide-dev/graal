@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -52,6 +52,7 @@ import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.CompileImmediat
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.CompileOnly;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.FirstTierCompilationThreshold;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.FirstTierMinInvokeThreshold;
+import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.FirstTierMinProgress;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.LastTierCompilationThreshold;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.MaximumCompilations;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.MinInvokeThreshold;
@@ -189,6 +190,7 @@ public final class EngineData {
     // computed fields.
     @CompilationFinal public int callThresholdInInterpreter;
     @CompilationFinal public int callAndLoopThresholdInInterpreter;
+    @CompilationFinal public int firstTierMinProgress;
     @CompilationFinal public int callThresholdInFirstTier;
     @CompilationFinal public int callAndLoopThresholdInFirstTier;
     @CompilationFinal public long interpreterCallStackHeadRoom;
@@ -359,7 +361,13 @@ public final class EngineData {
         weightingBothTiers = options.get(TraversingQueueWeightingBothTiers);
         traversingFirstTierPriority = options.get(TraversingQueueFirstTierPriority);
         // See usage of traversingFirstTierBonus for explanation of this formula.
-        traversingFirstTierBonus = options.get(TraversingQueueFirstTierBonus) * options.get(LastTierCompilationThreshold) / options.get(FirstTierCompilationThreshold);
+        firstTierMinProgress = multiTier ? Math.max(0, options.get(FirstTierMinProgress)) : 0;
+        int firstThreshold = options.get(FirstTierCompilationThreshold);
+        int lastThreshold = options.get(LastTierCompilationThreshold);
+        if (firstTierMinProgress > 0) {
+            lastThreshold = (int) Math.min(Integer.MAX_VALUE, Math.max(lastThreshold, (long) firstThreshold + firstTierMinProgress));
+        }
+        traversingFirstTierBonus = options.get(TraversingQueueFirstTierBonus) * lastThreshold / firstThreshold;
         maximumCompilations = options.get(MaximumCompilations);
         traversingInvalidatedBonus = options.get(TraversingQueueInvalidatedBonus);
         traversingOSRBonus = options.get(TraversingQueueOSRBonus);

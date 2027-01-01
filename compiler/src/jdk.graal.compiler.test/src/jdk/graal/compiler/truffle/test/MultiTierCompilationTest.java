@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,6 +27,9 @@ package jdk.graal.compiler.truffle.test;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.FirstTierCompilationThreshold;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.LastTierCompilationThreshold;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 import org.graalvm.polyglot.Context;
 import org.junit.Assert;
 import org.junit.Test;
@@ -40,7 +43,11 @@ import com.oracle.truffle.api.nodes.LoopNode;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RepeatingNode;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.compiler.TruffleCompilerListener;
+import com.oracle.truffle.runtime.AbstractCompilationTask;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
+import com.oracle.truffle.runtime.OptimizedTruffleRuntime;
+import com.oracle.truffle.runtime.OptimizedTruffleRuntimeListener;
 
 public class MultiTierCompilationTest extends PartialEvaluationTest {
 
@@ -180,6 +187,102 @@ public class MultiTierCompilationTest extends PartialEvaluationTest {
 
     @CompilerDirectives.TruffleBoundary
     private static void boundary() {
+    }
+
+    @Test
+    public void testProgressDuringFirstTierInstallation() throws InterruptedException {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "true").option("engine.MultiTier",
+                        "true").option("engine.FirstTierCompilationThreshold", "10").option("engine.LastTierCompilationThreshold", "10").option("engine.FirstTierMinProgress", "5").build());
+        OptimizedCallTarget target = (OptimizedCallTarget) new MultiTierCalleeNode().getCallTarget();
+        CountDownLatch installed = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        OptimizedTruffleRuntime runtime = OptimizedTruffleRuntime.getRuntime();
+        OptimizedTruffleRuntimeListener listener = new OptimizedTruffleRuntimeListener() {
+            @Override
+            public void onCompilationSuccess(OptimizedCallTarget compiled, AbstractCompilationTask task, TruffleCompilerListener.GraphInfo graph,
+                            TruffleCompilerListener.CompilationResultInfo result) {
+                if (compiled == target && !task.isLastTier()) {
+                    installed.countDown();
+                    try {
+                        Assert.assertTrue(resume.await(30, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+            }
+        };
+        runtime.addListener(listener);
+        try {
+            for (int i = 0; i < 10; i++) {
+                target.call();
+            }
+            Assert.assertTrue(installed.await(30, TimeUnit.SECONDS));
+            Assert.assertTrue(target.isValid());
+            Assert.assertTrue(target.isSubmittedForCompilation());
+            for (int i = 0; i < 8; i++) {
+                Assert.assertEquals("callee:first-tier", target.call());
+            }
+        } finally {
+            resume.countDown();
+            runtime.removeListener(listener);
+        }
+        target.waitForCompilation();
+        for (int i = 0; i < 4; i++) {
+            Assert.assertEquals("callee:first-tier", target.call());
+            Assert.assertFalse(target.isSubmittedForCompilation());
+            Assert.assertFalse(target.isValidLastTier());
+        }
+        target.call();
+        target.waitForCompilation();
+        Assert.assertTrue(target.isValidLastTier());
+    }
+
+    @Test
+    public void testEarlyInvalidationPreservesRemainingProgress() {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "false").option("engine.MultiTier",
+                        "true").option("engine.FirstTierCompilationThreshold", "10").option("engine.LastTierCompilationThreshold", "10").option("engine.FirstTierMinProgress", "5").build());
+        OptimizedCallTarget target = (OptimizedCallTarget) new MultiTierCalleeNode().getCallTarget();
+        for (int i = 0; i < 12; i++) {
+            target.call();
+        }
+        Assert.assertTrue(target.isValid());
+        Assert.assertFalse(target.isValidLastTier());
+        target.invalidate("test");
+        Assert.assertFalse(target.shouldCompile());
+        while (target.getCallAndLoopCount() < 14) {
+            target.call();
+            Assert.assertFalse(target.isValid());
+        }
+        target.call();
+        Assert.assertTrue(target.isValid());
+        Assert.assertFalse(target.isValidLastTier());
+        target.invalidate("explicit");
+        Assert.assertFalse(target.shouldCompile());
+        target.compile(true);
+        Assert.assertTrue(target.isValidLastTier());
+        target.invalidate("last tier");
+        Assert.assertTrue(target.shouldCompile());
+    }
+
+    @Test
+    public void testPromotionRequiresFreshProgress() {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "false").option("engine.MultiTier",
+                        "true").option("engine.FirstTierCompilationThreshold", "10").option("engine.LastTierCompilationThreshold", "10").option("engine.FirstTierMinProgress", "5").build());
+        OptimizedCallTarget target = (OptimizedCallTarget) new MultiTierCalleeNode().getCallTarget();
+        for (int i = 0; i < 9; i++) {
+            target.call();
+        }
+        Assert.assertFalse(target.isValid());
+        target.call();
+        Assert.assertTrue(target.isValid());
+        Assert.assertFalse(target.isValidLastTier());
+        for (int i = target.getCallAndLoopCount(); i < 14; i++) {
+            target.call();
+            Assert.assertFalse(target.isValidLastTier());
+        }
+        target.call();
+        Assert.assertTrue(target.isValidLastTier());
     }
 
     @Test

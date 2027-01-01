@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -210,6 +210,9 @@ public final class OptimizedRuntimeOptions {
 
     @Option(help = "Minimum number of calls before a call target is compiled in the first tier (default: 1)", usageSyntax = "[1, inf)", category = OptionCategory.EXPERT) //
     public static final OptionKey<Integer> FirstTierMinInvokeThreshold = new OptionKey<>(1);
+
+    @Option(help = "Minimum additional calls or reported loop iterations after first-tier installation before automatic promotion or recompilation (default: 0).", usageSyntax = "[0, inf)", category = OptionCategory.EXPERT) //
+    public static final OptionKey<Integer> FirstTierMinProgress = new OptionKey<>(0);
 
     @Option(help = "Number of invocations or loop iterations needed to compile a guest language root in first tier under normal compilation load." + //
                     "Might be reduced/increased when compilation load is low/high if DynamicCompilationThresholds is enabled. (default: 10000).", //

@@ -86,6 +86,10 @@ The accepted values are:
 - `--engine.FirstTierBackedgeCounts=true|false` : Whether to emit look-back-edge counters in the first-tier compilations. (default: true)
 - `--engine.FirstTierCompilationThreshold=[1, inf)` : Number of invocations or loop iterations needed to compile a guest language root in first tier under normal compilation load.Might be reduced/increased when compilation load is low/high if DynamicCompilationThresholds is enabled. (default: 400).
 - `--engine.FirstTierMinInvokeThreshold=[1, inf)` : Minimum number of calls before a call target is compiled in the first tier (default: 1)
+- `--engine.FirstTierMinProgress=[0, inf)` requires additional calls or reported loop iterations after first-tier installation before automatic promotion or recompilation.
+  Early invalidation preserves the remaining interval.
+  The default of 0 preserves the cumulative threshold.
+  Explicit compilation and loop OSR keep their existing policies.
 - `--engine.LastTierCompilationThreshold=[1, inf)` : Number of invocations or loop iterations needed to compile a guest language root in first tier under normal compilation load.Might be reduced/increased when compilation load is low/high if DynamicCompilationThresholds is enabled. (default: 10000).
 - `--engine.MaximumCompilations=(-inf, inf)` : Maximum number of successful compilations for a single call target before a permanent bailout. Exceeding the limit will result in a compilation failure with the appropriate reason and there will be no further attempts to compile the call target. (negative integer means no limit, default: 100)
 - `--engine.MinInvokeThreshold=[1, inf)` : Minimum number of calls before a call target is compiled (default: 3).
@@ -183,7 +187,14 @@ OSR roots themselves are not forced to compile.
 - `--engine.ThrowOnMaxOSRCompilationReAttemptsReached=true|false` : Whether an AssertionError is thrown when the maximum number of OSR compilation attempts is reached for a given method (default 'false'). This should only be set to 'true' in testing environments.
 - `--engine.TraceAssumptions` : Print stack trace on assumption invalidation
 - `--engine.TraceCompilationAST` : Print the entire AST after each compilation
-- `--engine.TraceCompilationDetails` : Print information for compilation queuing.
+- `--engine.TraceCompilationDetails` prints compilation queue events, invocation and combined loop counts, installation counts, and whether a target is an OSR target.
+  For installed code it reports compiled root and inlined entries separately.
+  `FirstEntryUs` measures the delay from the installation callback to the first compiled root entry, or -1 if none has been observed.
+  Events before a replacement is installed describe the previous installation.
+  Counts are approximate when threads share a target.
+  Engine shutdown reports targets still reachable at that point.
+  Loop node OSR transfers also report iterations spent waiting for compilation.
+  Use this option for diagnosis only, because counting entries affects execution time.
 - `--engine.TraceCompilationPolymorphism` : Print all polymorphic and generic nodes after each compilation
 - `--engine.TraceDeoptimizeFrame` : Print stack trace when deoptimizing a frame from the stack with `FrameInstance#getFrame(READ_WRITE|MATERIALIZE)`.
 - `--engine.TraceSplitting` : Print information for splitting decisions.

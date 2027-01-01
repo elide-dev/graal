@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -265,6 +265,9 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
                     }
                     if (!target.isSubmittedForCompilation()) {
                         if (target.isValid()) {
+                            if (target.engine.traceCompilationDetails) {
+                                OptimizedTruffleRuntime.getRuntime().log(target, "opt osr    engine=" + target.engineId() + " id=" + target.id + "|PendingIterations " + iterations);
+                            }
                             return callOSR(target, frame);
                         }
                         invalidateOSRTarget("OSR compilation failed or cancelled");
