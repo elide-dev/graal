@@ -255,6 +255,7 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
         RepeatingNode loopBody = repeatingNode;
         long iterations = 0;
         boolean pollCompilation = true;
+        OptimizedCallTarget pending = null;
         try {
             Object status;
             do {
@@ -266,12 +267,16 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
                     if (!target.isSubmittedForCompilation()) {
                         if (target.isValid()) {
                             if (target.engine.traceCompilationDetails) {
-                                OptimizedTruffleRuntime.getRuntime().log(target, "opt osr    engine=" + target.engineId() + " id=" + target.id + "|PendingIterations " + iterations);
+                                tracePending(target, iterations, "transfer");
+                                pending = null;
                             }
                             return callOSR(target, frame);
                         }
                         invalidateOSRTarget("OSR compilation failed or cancelled");
                         return loopBody.initialLoopStatus();
+                    }
+                    if (target.engine.traceCompilationDetails) {
+                        pending = target;
                     }
                 }
                 iterations++;
@@ -281,7 +286,14 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
             return status;
         } finally {
             reportLoopIterations(iterations);
+            if (pending != null) {
+                tracePending(pending, iterations, "no-transfer");
+            }
         }
+    }
+
+    private static void tracePending(OptimizedCallTarget target, long iterations, String outcome) {
+        target.log("opt osr    engine=" + target.engineId() + " id=" + target.id + "|PendingIterations " + iterations + "|Outcome " + outcome);
     }
 
     private Object callOSR(OptimizedCallTarget target, VirtualFrame frame) {

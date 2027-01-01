@@ -286,6 +286,22 @@ public class MultiTierCompilationTest extends PartialEvaluationTest {
     }
 
     @Test
+    public void testTraceInstalledCodeEntries() {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "false").option("engine.MultiTier",
+                        "true").option("engine.FirstTierCompilationThreshold", "10").option("engine.LastTierCompilationThreshold", "100").option("engine.TraceCompilationDetails", "true").build());
+        OptimizedCallTarget target = (OptimizedCallTarget) new MultiTierCalleeNode().getCallTarget();
+        for (int i = 0; i < 11; i++) {
+            target.call();
+        }
+        String details = target.getCompilationTraceDetails();
+        Assert.assertTrue(details, details.contains("|InstalledTier 1"));
+        Assert.assertFalse(details, details.contains("|Entries 0|"));
+        Assert.assertFalse(details, details.contains("|FirstEntryUs -1"));
+        target.call();
+        Assert.assertNotEquals(details, target.getCompilationTraceDetails());
+    }
+
+    @Test
     public void testDefault() {
         setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "false").option("engine.MultiTier",
                         "true").option("compiler.FirstTierInliningPolicy", "None").option("engine.Splitting", "false").option("engine.FirstTierCompilationThreshold", "100").option(

@@ -193,7 +193,8 @@ OSR roots themselves are not forced to compile.
   Events before a replacement is installed describe the previous installation.
   Counts are approximate when threads share a target.
   Engine shutdown reports targets still reachable at that point.
-  Loop node OSR transfers also report iterations spent waiting for compilation.
+  Loop nodes report iterations spent waiting for OSR compilation, including loops that finish without transferring.
+  Individual loop reports of at least 1,048,576 iterations include the reporting node class.
   Use this option for diagnosis only, because counting entries affects execution time.
 - `--engine.TraceCompilationPolymorphism` : Print all polymorphic and generic nodes after each compilation
 - `--engine.TraceDeoptimizeFrame` : Print stack trace when deoptimizing a frame from the stack with `FrameInstance#getFrame(READ_WRITE|MATERIALIZE)`.

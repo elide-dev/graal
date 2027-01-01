@@ -191,10 +191,18 @@ final class OptimizedRuntimeSupport extends RuntimeSupport {
         }
         if (parentNode instanceof RootNode) {
             CallTarget target = OptimizedRuntimeAccessor.NODES.getCallTargetWithoutInitialization((RootNode) parentNode);
-            if (target instanceof OptimizedCallTarget) {
-                ((OptimizedCallTarget) target).onLoopCount(count);
+            if (target instanceof OptimizedCallTarget optimized) {
+                optimized.onLoopCount(count);
+                if (optimized.engine.traceCompilationDetails && count >= (1 << 20)) {
+                    traceLoopReport(optimized, source, count);
+                }
             }
         }
+    }
+
+    @TruffleBoundary
+    private static void traceLoopReport(OptimizedCallTarget target, Node source, int count) {
+        target.log("opt loop   engine=" + target.engineId() + " id=" + target.id + "|Iterations " + count + "|Source " + source.getClass().getName() + target.getCompilationTraceDetails());
     }
 
     @Override
