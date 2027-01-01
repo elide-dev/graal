@@ -68,6 +68,7 @@ import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.oracle.svm.core.GuestRuntimeHooks;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
@@ -100,7 +101,7 @@ final class RuntimeBootModuleLayerFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (SubstrateOptions.StrictRuntimeJavaOptions.getValue()) {
-            RuntimeSupport.getRuntimeSupport().addStartupHook(new RuntimeBootModuleLayerStartupHook());
+            GuestRuntimeHooks.addStartupHook(RuntimeBootModuleLayerStartupHook.class);
         }
     }
 }
