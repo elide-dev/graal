@@ -181,7 +181,7 @@ public abstract class RootNode extends ExecutableNode {
         return root;
     }
 
-    private static void resetFieldsAfterCopy(RootNode root) {
+    static void resetFieldsAfterCopy(RootNode root) {
         root.callTarget = null;
         root.instrumentationBits = 0;
         root.lock = null;
@@ -401,6 +401,69 @@ public abstract class RootNode extends ExecutableNode {
         throw new UnsupportedOperationException();
     }
 
+    /**
+     * Creates the copy of this root that is prepared ({@link #prepareForAOT()}) and compiled at image
+     * build time instead of this root. The runtime only calls this method for roots whose call target
+     * has never been executed, so the copy is always made from the uninitialized AST.
+     * <p>
+     * The default copy ({@link #cloneUninitialized()}, or otherwise a deep copy of the node tree)
+     * duplicates every {@link Node} but shares every non-{@link Node} field by reference with this
+     * root, including the {@link FrameDescriptor} and any array or other mutable object referenced
+     * from a field. Override this method whenever preparing or executing the returned tree could
+     * mutate state shared that way (for example frame-slot kinds in a shared {@link FrameDescriptor}):
+     * preparing or executing the returned tree must never change state observable by this root. Return
+     * {@code null} if this root must not be compiled ahead of time.
+     * <p>
+     * The runtime checks the copy and does not compile this root ahead of time, leaving it
+     * unchanged, if this method or {@link #prepareForAOT()} throws, if the copy is this root or
+     * shares an adoptable {@link Node} with it (nodes that are never adopted, for example uncached
+     * nodes, may be shared), or if {@link #prepareForAOT()} changed the kind of a slot of, or added
+     * a slot to, a {@link FrameDescriptor} that the copy shares with this root. In the last case the
+     * slot kinds are restored. So a root whose {@link #prepareForAOT()} initializes slot kinds must
+     * override this method and give the copy its own {@link FrameDescriptor#copy() copy} of the
+     * descriptor.
+     * <p>
+     * The copy is compiled without ever being executed, so speculative state that is still
+     * uninitialized when it is compiled deoptimizes and invalidates the compiled code the first
+     * time it is used, which permanently unlinks that code. The runtime therefore starts some
+     * profiles of the copy in their generic state, after {@link #prepareForAOT()}: the argument,
+     * return and exception profiles of its call target, the exception profiles of its call nodes,
+     * and every {@link NodeCloneable} profile
+     * referenced by a field of one of its nodes, which it replaces by a disabled copy (so profile
+     * instances that the copy shares with this root are not changed). The DSL disables the profiles
+     * of cached values when it prepares a node for AOT. Any other such state of the copy, for
+     * example inlined profiles or {@code CompilationFinal} fields initialized on the first
+     * execution, must be initialized by {@link #prepareForAOT()}. The argument and return types of
+     * the {@link ExecutionSignature} that {@link #prepareForAOT()} returns for the copy are not
+     * trusted: the compiled code of the copy is called with arguments nobody checked against them.
+     *
+     * @since 25.7
+     */
+    protected RootNode cloneForAOT() {
+        if (isCloneUninitializedSupported()) {
+            return cloneUninitialized();
+        }
+        if (isCloningAllowed()) {
+            return NodeUtil.cloneNode(this);
+        }
+        return null;
+    }
+
+    /**
+     * Performs a shallow {@link #copy()} with an independent frame descriptor. For use by
+     * {@link #cloneForAOT()} implementations that replace their children before adoption.
+     *
+     * @since 25.7
+     */
+    protected final RootNode copyWithFrameDescriptor() {
+        RootNode clone = (RootNode) copy();
+        if (clone == this) {
+            throw new IllegalStateException("copy returned the live root");
+        }
+        clone.frameDescriptor = frameDescriptor.copy();
+        return clone;
+    }
+
     final RootNode cloneUninitializedImpl(CallTarget sourceCallTarget, RootNode uninitializedRootNode) {
         RootNode clonedRoot;
         if (isCloneUninitializedSupported()) {
@@ -420,17 +483,25 @@ public abstract class RootNode extends ExecutableNode {
             assert clonedRoot.lock == null;
         }
 
+        createClonedCallTarget(sourceCallTarget, clonedRoot);
+        return clonedRoot;
+    }
+
+    /**
+     * Creates and sets up the call target of {@code clonedRoot}, a fresh copy of the root of
+     * {@code sourceCallTarget}, so that the new target is a clone of {@code sourceCallTarget}.
+     */
+    static RootCallTarget createClonedCallTarget(CallTarget sourceCallTarget, RootNode clonedRoot) {
         RuntimeCallTarget clonedTarget = NodeAccessor.RUNTIME.newCallTarget(sourceCallTarget, clonedRoot);
 
         ReentrantLock l = clonedRoot.getLazyLock();
         l.lock();
         try {
-            clonedRoot.setupCallTarget(clonedTarget, "callTarget not null. Was getCallTarget on the result of RootNode.cloneUninitialized called?");
+            clonedRoot.setupCallTarget(clonedTarget, "callTarget not null. Was getCallTarget on the result of RootNode.cloneUninitialized or RootNode.cloneForAOT called?");
         } finally {
             l.unlock();
         }
-
-        return clonedRoot;
+        return clonedTarget;
     }
 
     /**
@@ -770,6 +841,10 @@ public abstract class RootNode extends ExecutableNode {
      * create new {@link CallTarget call targets} during preparation of the root node or perform
      * modifications to the {@link TruffleLanguage language} of this root node.
      * <p>
+     * When a native image is built with the Truffle AOT tier, this method is invoked on the copy
+     * that {@link #cloneForAOT()} returns, never on this root. The default copy shares this root's
+     * {@link FrameDescriptor}, so to initialize local variable types, override
+     * {@link #cloneForAOT()} too, see there.
      *
      * @see #prepareForCompilation(boolean, int, boolean)
      * @since 20.3

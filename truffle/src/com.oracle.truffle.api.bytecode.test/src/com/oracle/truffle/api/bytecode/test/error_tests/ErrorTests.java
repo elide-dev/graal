@@ -370,12 +370,12 @@ public class ErrorTests {
     }
 
     @ExpectError({
+                    "Bytecode DSL AOT preparation does not support yield, tag instrumentation or tail call handlers.",
                     "Bytecode DSL always generates a cached interpreter.",
                     "Set GenerateBytecode#enableUncachedInterpreter to generate an uncached interpreter.",
-                    "Bytecode DSL AOT preparation requires a boxed interpreter without quickening, yield, tag instrumentation or tail call handlers.",
                     "Bytecode DSL interpreters do not support the GenerateInline annotation."
     })
-    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = ErrorLanguage.class)
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = ErrorLanguage.class, enableYield = true)
     @GenerateCached
     @GenerateUncached
     @GenerateAOT

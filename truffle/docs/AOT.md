@@ -40,8 +40,8 @@ The example is executable as mx unittest using `mx unittest AOTTutorial`.
 
 ## Preparing Bytecode DSL Roots on GraalVM
 
-To opt in to experimental host compilation before the first guest call, annotate a Bytecode DSL root with `@GenerateAOT` and set `enableQuickening = false` in `@GenerateBytecode`.
-Use boxed values and leave yielding, tag instrumentation, and tail call handlers disabled.
+To opt in, annotate a Bytecode DSL root with `@GenerateAOT`.
+Leave yielding, tag instrumentation, and tail call handlers disabled.
 You can enable the uncached interpreter for ordinary execution.
 
 Finish linking before you request compilation.
@@ -76,3 +76,122 @@ The root reports the instruction and keeps its previous interpreter so you can f
 Preparation is per root, so a failure does not roll back other roots.
 
 The compiler test `BytecodeDSLPreparationTest` demonstrates the linked call, a counted loop, and target replacement.
+
+### Optional representation facts
+
+A root can implement `BytecodeAOT.Provider` to describe the values its language accepts.
+Use the locals and instructions supplied to the callback.
+For example, a language that guarantees integer loop counters can request primitive storage for each counter.
+
+```java
+@Override
+public void prepareBytecode(BytecodeAOT facts) {
+    for (var local : facts.locals()) {
+        if ("counter".equals(local.getName())) {
+            facts.local(local, FrameSlotKind.Int);
+        }
+    }
+}
+```
+
+Enable the corresponding `boxingEliminationTypes` in `@GenerateBytecode`.
+Use `facts.operand(instruction, index, kind)` to describe a dynamic input.
+The planner matches producer and consumer representations in bytecode order and selects them backwards from uses.
+A conditional merge needs compatible producers on both paths.
+Stores to a logical local use the same representation on entry and on the loop backedge.
+Missing or unsupported representations can stay boxed.
+A type change uses the interpreter's normal widening path.
+
+Use `facts.condition(branch, value)` only for a proven condition.
+If a fact depends on a binding, pass its version assumption as the last argument to `local`, `operand`, or `condition`.
+Invalidate the assumption before changing the binding.
+Compiled code depends on the assumption and the next entry discards the stale plan.
+For a likelihood estimate, use `facts.probability(branch, 0.9)`.
+Both outcomes remain reachable.
+Conflicting facts fail preparation before publication.
+
+### Bytecode roots in a native executable
+
+The generated shadow has an independent frame descriptor, instruction array, operation children, local tags, profiles and caches.
+It stays outside the live root's split-clone list.
+The roots share read-only parse metadata and constant operands, including links with explicit invalidation.
+Keep guest receivers, threads, active frames and context-specific values out of constants and cache initializers.
+The runtime checks for shared adoptable nodes before preparing the copy.
+A failed link or unsupported operation leaves the live root available for ordinary execution.
+Use `-H:+TruffleAOTPrintSummary` to inspect the reason for a skipped root.
+
+Run these commands from the `substratevm` suite for the linked fixture.
+Each run starts a fresh process with runtime compilation disabled.
+The control builds a separate executable with the image tier disabled.
+
+```shell
+mx build --build-logs=silent
+mx truffle-linked-aot-tests -Ob
+mx truffle-linked-aot-tests --control -Ob
+```
+
+## AOT Tier
+
+The AOT tier compiles AOT-prepared *shadow* copies of shared call targets at Native Image build time.
+A shadow is a clone of a call target's root node that is prepared and compiled before the target has ever run, while the live root node stays untouched.
+At run time the AOT-compiled shadow code runs from the very first call, so an application skips the interpreter for that call target.
+The runtime counts calls and loop iterations against `engine.AOTTierThreshold` and, once the threshold is reached, unlinks the AOT code and hands the call target over to the interpreter, which then warms up towards the just-in-time (JIT) compiler as usual.
+The threshold is checked only when the call target is called, and AOT code has no on-stack replacement (OSR), so a single long-running activation stays in the AOT code until it returns.
+
+For example, an engine option controls when the hand-over happens:
+
+```shell
+--engine.AOTTierThreshold=5000
+```
+
+### Preparing a Language for the AOT Tier
+
+A root needs an independent copy and an implementation of [RootNode.prepareForAOT()](https://www.graalvm.org/truffle/javadoc/com/oracle/truffle/api/nodes/RootNode.html#prepareForAOT--).
+The default `cloneForAOT()` calls `cloneUninitialized()` if supported, or clones the tree if `isCloningAllowed()` returns `true`.
+The Bytecode DSL generates its own implementation for `@GenerateAOT` roots.
+
+Override `cloneForAOT()` if the default copy would share mutable speculative state with the live root.
+For example, a root whose only child is a function body can use `copyWithFrameDescriptor()` to isolate frame slot kinds.
+The helper makes a shallow copy, so replace every adoptable child before returning it.
+
+```java
+@Override
+protected RootNode cloneForAOT() {
+    FunctionRootNode copy = (FunctionRootNode) copyWithFrameDescriptor();
+    copy.body = NodeUtil.cloneNode(body);
+    return copy;
+}
+```
+
+Returning `null` from `cloneForAOT()` opts the root node out of the AOT tier.
+The runtime calls `cloneForAOT()` only for a call target that has never executed.
+
+The runtime checks the copy, and leaves a root node out of the AOT tier, unchanged, in the following cases:
+
+* `cloneForAOT()` or `prepareForAOT()` throws an exception. The build summary reports the exception.
+* The copy is the live root node, or shares an adoptable node with it. Nodes that are never adopted, for example uncached nodes, may be shared.
+* `prepareForAOT()` changed the kind of a frame slot of, or added a slot to, a `FrameDescriptor` that the copy shares with the live root node. The runtime restores the slot kinds.
+
+### Profiles in the Shadow
+
+The shadow is compiled without ever running, so a profile that is still in its uninitialized state when it is compiled would fold into an invalidating deoptimization the first time compiled code takes the profiled path, for example on the first guest exception, permanently unlinking the AOT code.
+To avoid this, the runtime starts some of the shadow's profiles in their generic state:
+
+* The argument, return, and exception profiles of the shadow's call target, and the exception profiles of the call nodes in its AST, start generic. So the argument and return types of the `ExecutionSignature` that `prepareForAOT()` returns are not trusted by the shadow's compiled code.
+* Every `com.oracle.truffle.api.profiles.Profile` instance referenced from a non-inlined `NodeCloneable` field of a node in the shadow's AST is replaced by a disabled copy, so a profile instance shared with the live AST, or with any other AST, is not changed.
+
+Any other speculative state of the shadow, for example an inlined profile or a `CompilationFinal` field that is otherwise initialized only on first execution, is the responsibility of `prepareForAOT()`.
+Truffle DSL already disables the profiles of cached values when it prepares a node for AOT.
+If such state is still uninitialized when the shadow's compiled code first reaches it, the code deoptimizes and the target's AOT code is unlinked permanently, once.
+The result of that call is still correct; the call target simply moves to the interpreter, and from there warms up to the JIT compiler like an ordinary call target.
+
+The live abstract syntax tree (AST) is never prepared for AOT at build time.
+AOT preparation state is sticky, and preparing the live AST would lower its JIT peak performance once it eventually warms up.
+
+### Frames of AOT Code
+
+In frames of AOT code, `FrameInstance.getCallTarget()`, `Node.getRootNode()`, and `TruffleStackTraceElement.getTarget()` return the shadow, not the live call target.
+Like a split call target, the shadow is a different object with equal source sections.
+A language that compares call targets or root nodes by identity, for example to find its own frames in a stack walk, must compare them in a way that also matches the shadow.
+
+See [Truffle Build-Time Compilation](../../docs/reference-manual/native-image/TruffleBuildTimeCompilation.md) for the build options, registering sources for pre-initialization, and diagnostics.

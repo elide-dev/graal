@@ -1,6 +1,21 @@
 #Signature file v4.1
 #Version 
 
+CLSS public final com.oracle.truffle.api.bytecode.BytecodeAOT
+innr public abstract interface static Provider
+meth public !varargs void condition(com.oracle.truffle.api.bytecode.Instruction,boolean,com.oracle.truffle.api.Assumption[])
+meth public !varargs void local(com.oracle.truffle.api.bytecode.LocalVariable,com.oracle.truffle.api.frame.FrameSlotKind,com.oracle.truffle.api.Assumption[])
+meth public !varargs void operand(com.oracle.truffle.api.bytecode.Instruction,int,com.oracle.truffle.api.frame.FrameSlotKind,com.oracle.truffle.api.Assumption[])
+meth public java.util.List<com.oracle.truffle.api.bytecode.Instruction> instructions()
+meth public java.util.List<com.oracle.truffle.api.bytecode.LocalVariable> locals()
+meth public void probability(com.oracle.truffle.api.bytecode.Instruction,double)
+supr java.lang.Object
+hfds branches,descriptors,guards,instructions,locals,operands,sites,storage
+
+CLSS public abstract interface static com.oracle.truffle.api.bytecode.BytecodeAOT$Provider
+ outer com.oracle.truffle.api.bytecode.BytecodeAOT
+meth public abstract void prepareBytecode(com.oracle.truffle.api.bytecode.BytecodeAOT)
+
 CLSS public abstract com.oracle.truffle.api.bytecode.BytecodeBuilder
 cons protected init(java.lang.Object)
 supr java.lang.Object
@@ -287,10 +302,23 @@ supr java.lang.Object
 hfds parser
 
 CLSS public final com.oracle.truffle.api.bytecode.BytecodeSupport
+innr public final static AOTPlan
 innr public final static CloneReferenceList
 innr public final static ConstantsBuffer
 innr public final static LazyCyclicAssumption
 supr java.lang.Object
+
+CLSS public final static com.oracle.truffle.api.bytecode.BytecodeSupport$AOTPlan
+ outer com.oracle.truffle.api.bytecode.BytecodeSupport
+cons public !varargs init(com.oracle.truffle.api.bytecode.BytecodeRootNode,com.oracle.truffle.api.bytecode.BytecodeNode,com.oracle.truffle.api.frame.FrameSlotKind[])
+meth public !varargs void variant(short,boolean,com.oracle.truffle.api.frame.FrameSlotKind,com.oracle.truffle.api.frame.FrameSlotKind,com.oracle.truffle.api.frame.FrameSlotKind[])
+meth public com.oracle.truffle.api.Assumption[] finish(byte[])
+meth public double probability(com.oracle.truffle.api.bytecode.Instruction)
+meth public short opcode(int,short)
+meth public void begin(com.oracle.truffle.api.bytecode.Instruction,int,boolean,boolean)
+supr java.lang.Object
+hfds current,facts,sites
+hcls Site,Variant
 
 CLSS public final static com.oracle.truffle.api.bytecode.BytecodeSupport$CloneReferenceList<%0 extends java.lang.Object>
  outer com.oracle.truffle.api.bytecode.BytecodeSupport
@@ -1125,7 +1153,9 @@ meth protected boolean prepareForCompilation(boolean,int,boolean)
 meth protected com.oracle.truffle.api.frame.FrameDescriptor getParentFrameDescriptor()
 meth protected com.oracle.truffle.api.nodes.ExecutionSignature prepareForAOT()
 meth protected com.oracle.truffle.api.nodes.Node findInstrumentableCallNode(com.oracle.truffle.api.nodes.Node,com.oracle.truffle.api.frame.Frame,int)
+meth protected com.oracle.truffle.api.nodes.RootNode cloneForAOT()
 meth protected com.oracle.truffle.api.nodes.RootNode cloneUninitialized()
+meth protected final com.oracle.truffle.api.nodes.RootNode copyWithFrameDescriptor()
 meth protected int computeSize()
 meth protected int findBytecodeIndex(com.oracle.truffle.api.nodes.Node,com.oracle.truffle.api.frame.Frame)
 meth protected java.lang.Object translateStackTraceElement(com.oracle.truffle.api.TruffleStackTraceElement)

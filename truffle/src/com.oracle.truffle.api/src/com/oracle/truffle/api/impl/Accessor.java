@@ -141,6 +141,7 @@ import com.oracle.truffle.api.nodes.IndirectCallNode;
 import com.oracle.truffle.api.nodes.LanguageInfo;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.NodeVisitor;
+import com.oracle.truffle.api.nodes.NodeCloneable;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.api.provider.InternalResourceProvider;
 import com.oracle.truffle.api.provider.TruffleLanguageProvider;
@@ -220,6 +221,17 @@ public abstract class Accessor {
         public abstract Object translateStackTraceElement(TruffleStackTraceElement stackTraceLement);
 
         public abstract ExecutionSignature prepareForAOT(RootNode rootNode);
+
+        public abstract RootNode cloneForAOT(RootNode root);
+
+        /**
+         * Replaces, in every node of the tree of {@code root}, each {@link NodeCloneable} field value
+         * that {@code filter} accepts by a clone of it, which {@code prepareCopy} gets before it is
+         * stored. The replaced values themselves are not changed.
+         */
+        public abstract void replaceCloneableFieldValues(Node root, Predicate<NodeCloneable> filter, Consumer<NodeCloneable> prepareCopy);
+
+        public abstract CallTarget newCallTargetForClone(CallTarget source, RootNode clonedRoot);
 
         public abstract void setSharingLayer(RootNode rootNode, Object engine);
 
@@ -727,6 +739,12 @@ public abstract class Accessor {
 
         public abstract Object getContext(Object polyglotLanguageContext);
 
+        /**
+         * The context object that the language created for {@code polyglotLanguageContext}, as
+         * context references return it, or {@code null} if it was not created.
+         */
+        public abstract Object getLanguageContextObject(Object polyglotLanguageContext);
+
         public abstract Object getStaticObjectClassLoaders(Object polyglotLanguageInstance, Class<?> referenceClass);
 
         public abstract void setStaticObjectClassLoaders(Object polyglotLanguageInstance, Class<?> referenceClass, Object value);
@@ -858,6 +876,15 @@ public abstract class Accessor {
         public abstract InputStream getEngineIn(Object engine);
 
         public abstract void forEachLoadedRootNode(Object sharingLayer, Consumer<RootNode> rootNodeUpdater);
+
+        /**
+         * Hosted only: the loaded root nodes of the pre-initialized engine that a context of the
+         * image can use: those of every SHARED-policy layer and, if the engine is bound (code
+         * sharing disabled), those of the layer of its pre-initialized context, plus the roots of
+         * its parsed pre-initialized sources in those layers. Returns an empty list if there is no
+         * pre-initialized engine.
+         */
+        public abstract List<RootNode> getPreinitializedRoots();
 
         public abstract Object getSharingLayer(Object languageInstance);
 
@@ -1407,6 +1434,13 @@ public abstract class Accessor {
         public abstract void onEnginePatch(Object runtimeData, OptionValues runtimeOptions, Function<String, TruffleLogger> logSupplier, SandboxPolicy sandboxPolicy);
 
         public abstract void onEnginePatchSuccess(Object runtimeData);
+
+        /**
+         * Called after the pre-initialized context of an engine was patched successfully, before
+         * the context is used. Code patching ran in the context before this call.
+         */
+        public void onPreinitializedContextPatched(@SuppressWarnings("unused") Object runtimeData) {
+        }
 
         public abstract boolean onEngineClosing(Object runtimeData);
 

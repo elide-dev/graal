@@ -334,9 +334,8 @@ public class BytecodeDSLParser extends AbstractParser<BytecodeDSLModels> {
         List<? extends AnnotationMirror> annotations = typeElement.getAnnotationMirrors();
         List<AnnotationValue> boxingEliminatedTypes = (List<AnnotationValue>) ElementUtils.getAnnotationValue(generateBytecodeMirror, "boxingEliminationTypes").getValue();
         model.generateAOT = ElementUtils.findAnnotationMirror(annotations, types.GenerateAOT) != null;
-        if (model.generateAOT && (model.enableQuickening || model.enableYield || model.enableTagInstrumentation || model.enableTailCallHandlers ||
-                        !boxingEliminatedTypes.isEmpty())) {
-            model.addError(typeElement, "Bytecode DSL AOT preparation requires a boxed interpreter without quickening, yield, tag instrumentation or tail call handlers.");
+        if (model.generateAOT && (model.enableYield || model.enableTagInstrumentation || model.enableTailCallHandlers)) {
+            model.addError(typeElement, "Bytecode DSL AOT preparation does not support yield, tag instrumentation or tail call handlers.");
         }
         checkUnsupportedAnnotation(model, annotations, types.GenerateInline, null);
         checkUnsupportedAnnotation(model, annotations, types.GenerateCached, "Bytecode DSL always generates a cached interpreter.");

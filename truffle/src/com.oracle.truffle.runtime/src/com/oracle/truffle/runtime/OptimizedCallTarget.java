@@ -44,10 +44,13 @@ import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
@@ -72,6 +75,7 @@ import com.oracle.truffle.api.TruffleOptions;
 import com.oracle.truffle.api.TruffleSafepoint;
 import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.frame.FrameDescriptor;
+import com.oracle.truffle.api.frame.FrameSlotKind;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.impl.FrameWithoutBoxing;
 import com.oracle.truffle.api.impl.RuntimeCallTarget;
@@ -84,6 +88,7 @@ import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.NodeUtil;
 import com.oracle.truffle.api.nodes.NodeVisitor;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.api.profiles.Profile;
 import com.oracle.truffle.compiler.TruffleCompilable;
 import com.oracle.truffle.runtime.OptimizedBlockNode.PartialBlockRootNode;
 import com.oracle.truffle.runtime.OptimizedRuntimeOptions.ExceptionAction;
@@ -134,6 +139,16 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
     private static final String NODE_REWRITING_ASSUMPTION_NAME = "nodeRewritingAssumption";
     private static final String VALID_ROOT_ASSUMPTION_NAME = "validRootAssumption";
     static final String EXECUTE_ROOT_NODE_METHOD_NAME = "executeRootNode";
+    private static final AtomicReferenceFieldUpdater<OptimizedCallTarget, AOTCode> AOT_CODE_UPDATER = AtomicReferenceFieldUpdater.newUpdater(OptimizedCallTarget.class,
+                    AOTCode.class, "aotCode");
+    /**
+     * The root node of the shadow that {@link #createAOTShadow()} is creating the call target for
+     * on this thread, so that {@link OptimizedRuntimeSupport#notifyOnLoad} can tell the shadow
+     * apart before {@link #aotShadow} is set. Holding the root rather than a flag keeps other call
+     * targets created on this thread meanwhile (for example by {@link RootNode#prepareForCall()}
+     * hooks) from being mistaken for the shadow.
+     */
+    static final ThreadLocal<RootNode> CREATING_AOT_SHADOW = new ThreadLocal<>();
     private static final AtomicReferenceFieldUpdater<OptimizedCallTarget, SpeculationLog> SPECULATION_LOG_UPDATER = AtomicReferenceFieldUpdater.newUpdater(OptimizedCallTarget.class,
                     SpeculationLog.class, "speculationLog");
     private static final AtomicReferenceFieldUpdater<OptimizedCallTarget, Assumption> NODE_REWRITING_ASSUMPTION_UPDATER = AtomicReferenceFieldUpdater.newUpdater(OptimizedCallTarget.class,
@@ -211,6 +226,23 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
      */
     private volatile boolean dequeueInlined;
     private volatile boolean aotInitialized;
+    /**
+     * Whether this target is the AOT shadow of its {@link #sourceCallTarget}: an AOT-prepared clone
+     * that is compiled at image build time in place of the live target. See
+     * {@link #createAOTShadow()}.
+     */
+    @CompilationFinal private boolean aotShadow;
+    /**
+     * Valid until the first AOT shadow is created: until then, no call can reach a shadow, and the
+     * redirection of indirect calls of shadows ({@link #callIndirect}) folds away, so that it costs
+     * nothing where the AOT tier is not used. Only invalidated at image build time or by tests.
+     */
+    private static final Assumption NO_AOT_SHADOWS = Assumption.create("no AOT shadows");
+    /**
+     * Build-time compiled code of this (live) target, or {@code null} if it has none or it was
+     * unlinked. See {@link #unlinkAOT(CharSequence)}.
+     */
+    private volatile AOTCode aotCode;
 
     public static final class ArgumentsProfile {
         private static final String ARGUMENT_TYPES_ASSUMPTION_NAME = "Profiled Argument Types";
@@ -632,6 +664,19 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
 
     // Note: {@code PartialEvaluator} looks up this method by name and signature.
     public final Object callIndirect(Node location, int bytecodeIndex, Object[] args) {
+        if (!NO_AOT_SHADOWS.isValid() && aotShadow) {
+            /*
+             * A call to an AOT shadow is a call to its live target (see callSourceOfAOTShadow). For
+             * a target that is not a PE constant, aotShadow does not fold: behind a boundary, so
+             * that partial evaluation does not inline callIndirect again, recursively.
+             */
+            try {
+                return callSourceOfAOTShadowIndirect(location, bytecodeIndex, args);
+            } finally {
+                Reference.reachabilityFence(location);
+                reachabilityFence(bytecodeIndex);
+            }
+        }
         /*
          * Indirect calls should not invalidate existing compilations of the callee, and the callee
          * should still be able to use profiled arguments until an incompatible argument is passed.
@@ -656,6 +701,18 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
     public final Object callDirect(Node location, int bytecodeIndex, Object[] args) {
         // Stack walking reads bytecodeIndex from this host Java frame, not the Truffle frame.
         CompilerAsserts.partialEvaluationConstant(this);
+        if (aotShadow) {
+            try {
+                return callSourceOfAOTShadow(location, bytecodeIndex, args);
+            } finally {
+                /*
+                 * As below: the frame of this method provides the call node of the caller when
+                 * frames are iterated.
+                 */
+                Reference.reachabilityFence(location);
+                reachabilityFence(bytecodeIndex);
+            }
+        }
         try {
             profileArguments(args);
             Object result = doInvoke(args);
@@ -667,6 +724,27 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
             Reference.reachabilityFence(location);
             reachabilityFence(bytecodeIndex);
         }
+    }
+
+    /**
+     * A call to an AOT shadow, e.g., by a root that calls itself through {@code getCallTarget()} in
+     * the shadow's AST, is a call to the live target: a shadow is never compiled or linked itself,
+     * it only provides the AST of the live target's AOT tier code. The call goes through the live
+     * target's own entry, so that the live target profiles its arguments before any of its
+     * compiled code can rely on its argument profile. {@link #aotShadow} is a PE constant, so this
+     * folds away for all other constant targets.
+     * <p>
+     * Calls inlined by partial evaluation ({@link #callInlined}) are not redirected: they run the
+     * shadow's AST as part of the caller's code, and never enter the live target's code.
+     */
+    private Object callSourceOfAOTShadow(Node location, int bytecodeIndex, Object[] args) {
+        return sourceCallTarget.callIndirect(location, bytecodeIndex, args);
+    }
+
+    /** {@link #callSourceOfAOTShadow}, for {@link #callIndirect}. */
+    @TruffleBoundary(transferToInterpreterOnException = false)
+    private Object callSourceOfAOTShadowIndirect(Node location, int bytecodeIndex, Object[] args) {
+        return callSourceOfAOTShadow(location, bytecodeIndex, args);
     }
 
     // Note: {@code PartialEvaluator} looks up this method by name and signature.
@@ -786,6 +864,10 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
                          * Compilation of OSR loop nodes is managed separately.
                          */
                         && !isOSR() //
+                        /*
+                         * AOT shadows are compiled only at image build time, never by hotness.
+                         */
+                        && !aotShadow //
                         && intCallCount >= engine.callThresholdInInterpreter //
                         && intLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInInterpreter); //
     }
@@ -825,6 +907,18 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
         firstTierLoopCallCount = (firstTierLoopCallCount + 1) + ((firstTierLoopCallCount + 1) >> 31);
         this.callCount = firstTierCallCount;
         this.callAndLoopCount = firstTierLoopCallCount;
+        if (aotShadow) {
+            /*
+             * Build-time compiled code of a shadow is the AOT tier of the live target: at the
+             * threshold it hands the live target over to the regular tiers instead of compiling
+             * the shadow in the last tier. aotShadow is a PE constant, so for all other targets
+             * this branch folds away.
+             */
+            if (firstTierLoopCallCount >= engine.aotTierThreshold) {
+                sourceCallTarget.unlinkAOTFromCompiledCode();
+            }
+            return false;
+        }
         if (firstTierCallCount >= engine.callThresholdInFirstTier //
                         && firstTierLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInFirstTier) //
                         && !compilationFailed //
@@ -837,6 +931,11 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
     @TruffleBoundary
     private boolean lastTierCompile() {
         return compileQueuedByHotness(true);
+    }
+
+    @TruffleBoundary
+    private void unlinkAOTFromCompiledCode() {
+        unlinkAOT("AOT tier threshold reached");
     }
 
     @HostCompilerDirectives.InliningCutoff
@@ -1190,6 +1289,245 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
         ensureInitialized();
         RootNode clonedRoot = OptimizedRuntimeAccessor.NODES.cloneUninitialized(this, rootNode, uninitializedRootNode);
         return (OptimizedCallTarget) clonedRoot.getCallTarget();
+    }
+
+    /**
+     * Creates the AOT shadow of this target: a clone of its never-executed root node
+     * ({@link RootNode#cloneForAOT()}) that is structurally a split of this target and is prepared
+     * for AOT. The shadow, not this target, is compiled at image build time; this target and its
+     * AST stay untouched. Hosted use only.
+     *
+     * Preparing the copy must not change this target's state. So the copy must not share nodes with
+     * this root, and if it shares this root's {@link FrameDescriptor}, preparing it must not change
+     * the descriptor; otherwise the shadow is not created.
+     *
+     * @return the prepared shadow, or {@code null} if the root refuses AOT compilation or its copy
+     *         cannot be prepared
+     * @throws IllegalStateException if this target was already executed, if the copy shares nodes
+     *             with this root, or if preparing the copy changed the shared frame descriptor
+     */
+    public final OptimizedCallTarget createAOTShadow() {
+        CompilerAsserts.neverPartOfCompilation();
+        assert !isSplit() && !aotShadow : "Cannot create an AOT shadow of a split or of a shadow.";
+        if (wasExecuted()) {
+            throw new IllegalStateException("Cannot create an AOT shadow of a call target that was already executed.");
+        }
+        RootNode clonedRoot = OptimizedRuntimeAccessor.NODES.cloneForAOT(rootNode);
+        if (clonedRoot == null) {
+            return null;
+        }
+        /*
+         * Checked before the copy is adopted by its call target: adopting a node of this root would
+         * already change its parent.
+         */
+        checkNoSharedNodes(rootNode, clonedRoot);
+        FrameDescriptor sharedDescriptor = clonedRoot.getFrameDescriptor() == rootNode.getFrameDescriptor() ? rootNode.getFrameDescriptor() : null;
+        FrameSlotKind[] slotKinds = sharedDescriptor == null ? null : slotKinds(sharedDescriptor);
+        int auxiliarySlots = sharedDescriptor == null ? 0 : sharedDescriptor.getNumberOfAuxiliarySlots();
+        OptimizedCallTarget shadow;
+        CREATING_AOT_SHADOW.set(clonedRoot);
+        try {
+            shadow = (OptimizedCallTarget) OptimizedRuntimeAccessor.NODES.newCallTargetForClone(this, clonedRoot);
+        } finally {
+            CREATING_AOT_SHADOW.remove();
+        }
+        NO_AOT_SHADOWS.invalidate();
+        shadow.aotShadow = true;
+        boolean prepared;
+        boolean descriptorChanged = false;
+        try {
+            prepared = shadow.prepareForAOT();
+        } finally {
+            if (sharedDescriptor != null) {
+                descriptorChanged = restoreSlotKinds(sharedDescriptor, slotKinds) || sharedDescriptor.getNumberOfAuxiliarySlots() != auxiliarySlots;
+            }
+        }
+        if (descriptorChanged) {
+            throw new IllegalStateException("prepareForAOT changed the FrameDescriptor that the copy of cloneForAOT shares with the live root; cloneForAOT must copy it");
+        }
+        if (!prepared) {
+            return null;
+        }
+        shadow.startProfilesGenericForAOT();
+        return shadow;
+    }
+
+    private static void checkNoSharedNodes(RootNode live, RootNode copy) {
+        Set<Node> liveNodes = Collections.newSetFromMap(new IdentityHashMap<>());
+        live.accept(node -> {
+            liveNodes.add(node);
+            return true;
+        });
+        copy.accept(node -> {
+            /* A node that is never adopted, e.g., an uncached node, can be shared by any trees. */
+            if (node.isAdoptable() && liveNodes.contains(node)) {
+                throw new IllegalStateException("cloneForAOT returned a tree that shares node " + node.getClass().getName() + " with the live root; it must return a copy");
+            }
+            return true;
+        });
+    }
+
+    private static FrameSlotKind[] slotKinds(FrameDescriptor descriptor) {
+        FrameSlotKind[] kinds = new FrameSlotKind[descriptor.getNumberOfSlots()];
+        for (int i = 0; i < kinds.length; i++) {
+            kinds[i] = descriptor.getSlotKind(i);
+        }
+        return kinds;
+    }
+
+    /**
+     * Restores the slot kinds of {@code descriptor}, shared by the live root and the copy that was
+     * just prepared, and returns whether preparing the copy changed them. (Auxiliary slots it added
+     * cannot be removed again.)
+     */
+    private static boolean restoreSlotKinds(FrameDescriptor descriptor, FrameSlotKind[] kinds) {
+        boolean changed = false;
+        for (int i = 0; i < kinds.length; i++) {
+            if (descriptor.getSlotKind(i) != kinds[i]) {
+                descriptor.setSlotKind(i, kinds[i]);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * The shadow is compiled without ever being executed, so a profile that is still uninitialized
+     * when it is compiled folds into an invalidating deoptimization: the first time the code takes
+     * the profiled path, e.g., on the first guest exception, it would permanently unlink the AOT
+     * tier code of the live target. So the shadow's profiles start in their generic state instead:
+     * <ul>
+     * <li>the exception profile of the shadow target;
+     * <li>the exception profiles of the call nodes in the shadow's AST;
+     * <li>every {@link Profile} in a (non-inlined) {@link com.oracle.truffle.api.nodes.NodeCloneable}
+     * field of a node of the shadow's AST, replaced by a disabled copy: the copy of the AST may
+     * share profile instances with the live AST, which must not change, or with any other AST.
+     * </ul>
+     * Profiles that are not referenced by such a field, e.g., inlined profiles, are the
+     * responsibility of the root's {@link RootNode#prepareForAOT() prepareForAOT} (the DSL already
+     * disables the profiles of its cached values when it prepares a node for AOT).
+     * <p>
+     * The argument and return profiles of the shadow are generic too, whatever
+     * {@link ExecutionSignature} prepareForAOT returned. Compiled code trusts the argument types of
+     * a valid argument profile, and only calls of the target itself check them against the profile
+     * and invalidate it. But no call ever reaches the shadow: calls go to the live target, which
+     * checks its own profile, not the shadow's. A typed profile of the shadow would therefore never
+     * be checked, and the AOT tier code would treat arguments of other types as the profiled types.
+     */
+    private void startProfilesGenericForAOT() {
+        assert aotShadow;
+        argumentsProfile = ArgumentsProfile.INVALID;
+        returnProfile = ReturnProfile.INVALID;
+        startExecutionProfilesGenericForAOT();
+    }
+
+    /**
+     * Starts the exception profiles of this target and of the call nodes of its AST, and the
+     * {@link Profile profiles} of its AST, in their generic state, like for an AOT shadow (see
+     * {@link #startProfilesGenericForAOT()}): for code compiled before the AST was ever executed.
+     * Used for the shadow and, with {@code engine.CompileAOTOnCreate}, for a live target that is
+     * compiled when it is created, so that such code behaves like the AOT tier code of a shadow.
+     */
+    void startExecutionProfilesGenericForAOT() {
+        exceptionProfile = PROFILE_GENERIC;
+        rootNode.accept(node -> {
+            if (node instanceof OptimizedDirectCallNode directCall) {
+                directCall.startExceptionProfileGeneric();
+            } else if (node instanceof OptimizedIndirectCallNode indirectCall) {
+                indirectCall.startExceptionProfileGeneric();
+            }
+            return true;
+        });
+        OptimizedRuntimeAccessor.NODES.replaceCloneableFieldValues(rootNode, value -> value instanceof Profile, copy -> ((Profile) copy).disable());
+    }
+
+    /**
+     * Whether this target is the AOT shadow of its {@linkplain #getSourceCallTarget() source}. See
+     * {@link #createAOTShadow()}.
+     */
+    public final boolean isAOTShadow() {
+        return aotShadow;
+    }
+
+    /**
+     * The build-time compiled code of this target, or {@code null} if it has none or it was
+     * unlinked.
+     */
+    public final AOTCode getAOTCode() {
+        return aotCode;
+    }
+
+    /**
+     * Attaches build-time compiled code to this (live) target. Build time only.
+     */
+    public final void setAOTCode(AOTCode code) {
+        assert !aotShadow : "AOT code is attached to the live target, not to its shadow.";
+        this.aotCode = code;
+        /*
+         * Its shadow was prepared for AOT in its place. The AOT code counts calls on the shadow, so
+         * this target may look like it was never executed; compile must never prepare its AST. A
+         * target whose code is dropped at build time never ran it.
+         */
+        this.aotInitialized = code != null;
+    }
+
+    /**
+     * Links build-time compiled code that was not linked in the image: code that folded state of
+     * the pre-initialized context, once patching the context left that state unchanged. Run time
+     * only, before the context is used.
+     */
+    public final void linkAOTCode(AOTCode code) {
+        CompilerAsserts.neverPartOfCompilation();
+        assert !aotShadow : "AOT code is attached to the live target, not to its shadow.";
+        this.aotInitialized = true;
+        AOT_CODE_UPDATER.compareAndSet(this, null, code);
+    }
+
+    /** Traces {@code message} with the {@code [aot]} prefix if {@code engine.TraceAOT} is set. */
+    public final void traceAOT(String message) {
+        CompilerAsserts.neverPartOfCompilation();
+        if (engine.traceAOT) {
+            log("[aot] " + message);
+        }
+    }
+
+    /**
+     * Unlinks the build-time compiled code of this target, if any, so that the next call runs in
+     * the interpreter and the target goes through the regular tiers. Idempotent.
+     */
+    public final void unlinkAOT(CharSequence reason) {
+        CompilerAsserts.neverPartOfCompilation();
+        if (unlinkAOTQuietly(reason)) {
+            traceUnlinkAOT(reason);
+        }
+    }
+
+    /**
+     * Like {@link #unlinkAOT(CharSequence)}, but without tracing, for callers that must not log,
+     * e.g., a VM operation at a safepoint, where no synchronization is allowed. Returns whether the
+     * code was linked until now, in which case the caller traces with
+     * {@link #traceUnlinkAOT(CharSequence)} once it can.
+     */
+    public final boolean unlinkAOTQuietly(CharSequence reason) {
+        if (aotCode == null) {
+            // Fast path for calls that race past the threshold after the code was unlinked.
+            return false;
+        }
+        AOTCode code = AOT_CODE_UPDATER.getAndSet(this, null);
+        if (code != null) {
+            code.unlink(reason);
+            return true;
+        }
+        return false;
+    }
+
+    /** Traces that {@link #unlinkAOTQuietly(CharSequence)} unlinked the code. */
+    public final void traceUnlinkAOT(CharSequence reason) {
+        CompilerAsserts.neverPartOfCompilation();
+        if (engine.traceAOT) {
+            String name = rootNode.getName();
+            log("[aot] unlink " + (name != null ? name : rootNode.toString()) + ": " + reason);
+        }
     }
 
     /**

@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.code;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +34,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.code.FrameInfoEncoder;
+import com.oracle.svm.core.deopt.DeoptSourceMethods;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
@@ -47,9 +49,9 @@ import jdk.graal.compiler.nodes.ValueNode;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
-@AutomaticallyRegisteredImageSingleton
+@AutomaticallyRegisteredImageSingleton({SubstrateCompilationDirectives.class, DeoptSourceMethods.class})
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
-public class SubstrateCompilationDirectives {
+public class SubstrateCompilationDirectives implements DeoptSourceMethods {
 
     public static boolean isRuntimeCompiledMethod(ResolvedJavaMethod method) {
         if (method instanceof MethodVariant methodVariant) {
@@ -187,6 +189,23 @@ public class SubstrateCompilationDirectives {
      */
     private Map<AnalysisMethod, Map<Long, DeoptSourceFrameInfo>> deoptEntries = new ConcurrentHashMap<>();
     private final Set<AnalysisMethod> deoptForTestingMethods = ConcurrentHashMap.newKeySet();
+    /**
+     * Builder-compiled methods whose frames (including all inlined frames) must be deoptimizable.
+     * Unlike {@link #deoptForTestingMethods}, a deopt source does not need a deopt target of its
+     * own for correctness of inner frames, and {@link #resetDeoptEntries()} registers the deopt
+     * entries of its frames again, from its graph as the analysis left it.
+     */
+    private final Set<AnalysisMethod> deoptSourceMethods = ConcurrentHashMap.newKeySet();
+    /**
+     * Deopt-target methods that received entries on behalf of a deopt source, mapped to one of the
+     * deopt sources they received entries for (used for error reporting).
+     */
+    private final Map<AnalysisMethod, AnalysisMethod> deoptSourceTargets = new ConcurrentHashMap<>();
+    /**
+     * The entries (encoded bcis) registered on behalf of deopt sources, per deopt target (see
+     * {@link #getDeoptSourceEntries()}).
+     */
+    private final Map<AnalysisMethod, Set<Long>> deoptSourceEntries = new ConcurrentHashMap<>();
     private final Set<AnalysisMethod> deoptInliningExcludes = ConcurrentHashMap.newKeySet();
 
     public static SubstrateCompilationDirectives singleton() {
@@ -249,6 +268,14 @@ public class SubstrateCompilationDirectives {
      * @return whether this was a new frame state seen.
      */
     public boolean registerDeoptEntry(FrameState state, ResolvedJavaMethod method) {
+        return registerDeoptEntry(state, method, false);
+    }
+
+    /**
+     * Registers {@code state} as a deoptimization entry of {@code method}, a deopt target, on behalf
+     * of a deopt source if {@code forDeoptSource} is set (see {@link #registerDeoptSource}).
+     */
+    public boolean registerDeoptEntry(FrameState state, ResolvedJavaMethod method, boolean forDeoptSource) {
         assert deoptInfoModifiable();
         assert state.bci >= 0;
         long encodedBci = FrameInfoEncoder.encodeBci(state.bci, state.getStackState());
@@ -259,6 +286,9 @@ public class SubstrateCompilationDirectives {
 
         sourceFrameInfoMap.compute(encodedBci, (_, v) -> v == null ? DeoptSourceFrameInfo.create(state) : v.mergeStateInfo(state));
 
+        if (forDeoptSource) {
+            deoptSourceEntries.computeIfAbsent(toAnalysisMethod(method), _ -> ConcurrentHashMap.newKeySet()).add(encodedBci);
+        }
         return newEntry;
     }
 
@@ -272,6 +302,61 @@ public class SubstrateCompilationDirectives {
 
     public boolean isRegisteredForDeoptTesting(ResolvedJavaMethod method) {
         return deoptForTestingMethods.contains(toAnalysisMethod(method));
+    }
+
+    /**
+     * Registers a builder-compiled method as a deoptimization source: every frame state in its
+     * graph, including the states of inlined frames, becomes a deoptimization entry of the
+     * {@link #DEOPT_TARGET_METHOD} variant of the frame's method. Must be called before analysis
+     * finishes, and requires runtime compilation support (the entries are registered when the
+     * analysis validates the source's graph).
+     * <p>
+     * Precondition: registering entries does not make a {@code D} variant reachable. The
+     * {@code D} variant of every frame in the source's graph must be reachable independently:
+     * <ul>
+     * <li>for inlined frames, e.g., because they come from {@link #RUNTIME_COMPILED_METHOD} graphs,
+     * whose {@code D} variants are linked by the runtime compilation analysis;</li>
+     * <li>for the source's own frame, the caller must root the source's {@code D} variant (a
+     * source that is only called from other image code gets a linked {@code D} stub from its
+     * callers).</li>
+     * </ul>
+     * The precondition is checked after analysis by {@link #resetDeoptEntries()}.
+     */
+    public void registerDeoptSource(AnalysisMethod method) {
+        assert deoptInfoModifiable();
+        deoptSourceMethods.add(method);
+    }
+
+    public boolean isRegisteredDeoptSource(ResolvedJavaMethod method) {
+        return deoptSourceMethods.contains(toAnalysisMethod(method));
+    }
+
+    /**
+     * Like {@link #isRegisteredDeoptSource}, but also accepts {@code null} and methods that are
+     * neither analysis nor hosted methods (e.g., of graphs built outside the universe), for which it
+     * returns false.
+     */
+    @Override
+    public boolean isDeoptSource(ResolvedJavaMethod method) {
+        if (method instanceof AnalysisMethod || method instanceof HostedMethod) {
+            return isRegisteredDeoptSource(method);
+        }
+        return false;
+    }
+
+    void recordDeoptSourceTarget(ResolvedJavaMethod deoptTarget, AnalysisMethod deoptSource) {
+        assert deoptInfoModifiable();
+        assert isDeoptTarget(deoptTarget) : deoptTarget;
+        deoptSourceTargets.putIfAbsent(toAnalysisMethod(deoptTarget), deoptSource);
+    }
+
+    /**
+     * Returns whether image code of the method can deoptimize, i.e., whether the method is
+     * registered for deoptimization testing or as a deoptimization source. Optimizations that rely
+     * on image code never deoptimizing must be disabled for such methods.
+     */
+    public boolean isRegisteredAsDeoptimizable(ResolvedJavaMethod method) {
+        return isRegisteredForDeoptTesting(method) || isRegisteredDeoptSource(method);
     }
 
     public boolean isRegisteredDeoptTarget(ResolvedJavaMethod method) {
@@ -312,6 +397,23 @@ public class SubstrateCompilationDirectives {
         return deoptEntries;
     }
 
+    /**
+     * The subset of {@link #getDeoptEntries()} registered on behalf of deopt sources: the entries
+     * that the frames of deopt sources need.
+     */
+    public Map<AnalysisMethod, Map<Long, DeoptSourceFrameInfo>> getDeoptSourceEntries() {
+        Map<AnalysisMethod, Map<Long, DeoptSourceFrameInfo>> result = new HashMap<>();
+        for (var sourceEntries : deoptSourceEntries.entrySet()) {
+            Map<Long, DeoptSourceFrameInfo> entries = deoptEntries.get(sourceEntries.getKey());
+            Map<Long, DeoptSourceFrameInfo> selected = new HashMap<>();
+            for (Long encodedBci : sourceEntries.getValue()) {
+                selected.put(encodedBci, entries.get(encodedBci));
+            }
+            result.put(sourceEntries.getKey(), selected);
+        }
+        return result;
+    }
+
     private static AnalysisMethod toAnalysisMethod(ResolvedJavaMethod method) {
         if (method instanceof AnalysisMethod) {
             return (AnalysisMethod) method;
@@ -327,12 +429,26 @@ public class SubstrateCompilationDirectives {
     }
 
     /**
+     * Checks the precondition of {@link #registerDeoptSource}: every deopt target that received
+     * entries on behalf of a deopt source must have been reached and parsed by the analysis.
+     * Otherwise, it would only fail later, when the compile queue finds no graph for it.
+     */
+    private void verifyDeoptSourceTargetsReachable() {
+        deoptSourceTargets.forEach((target, source) -> VMError.guarantee(target.isImplementationInvoked() && target.getAnalyzedGraph() != null,
+                        "The deoptimization target %s of a frame of %s in deoptimization source %s was not reached by the analysis. " +
+                                        "The deoptimization targets of all frames of a deoptimization source must be reachable independently of the source, see %s.registerDeoptSource.",
+                        target.format("%H.%n(%p)"), target.getMethodVariant(MethodVariant.ORIGINAL_METHOD).format("%H.%n(%p)"), source.format("%H.%n(%p)"),
+                        SubstrateCompilationDirectives.class.getSimpleName()));
+    }
+
+    /**
      * We record the deoptimization information twice: once during analysis and then again during
      * compilation. The information recorded during compilation will be strictly a subset of the
      * information recorded during analysis.
      */
     public void resetDeoptEntries() {
         assert !deoptInfoSealed;
+        verifyDeoptSourceTargetsReachable();
         // all methods which are registered for deopt testing cannot be cleared
         Map<AnalysisMethod, Map<Long, DeoptSourceFrameInfo>> newDeoptEntries = new ConcurrentHashMap<>();
         for (var deoptForTestingMethod : deoptForTestingMethods) {
@@ -342,6 +458,17 @@ public class SubstrateCompilationDirectives {
             newDeoptEntries.put(key, value);
         }
         deoptEntries = newDeoptEntries;
+        /*
+         * The entries of the deopt sources are cleared too, and registered again from their graphs
+         * as the analysis left them. The runtime compiled methods register theirs again when they
+         * are compiled. An entry that only an analysis-time graph needed (e.g., the state after a
+         * call that the analysis found never returns, or after a loop over a field that is never
+         * written) has no deoptimization entry point in the deopt target either.
+         */
+        deoptSourceEntries.clear();
+        for (AnalysisMethod source : deoptSourceMethods) {
+            DeoptimizationUtils.registerDeoptEntriesForDeoptSourceAfterAnalysis(source);
+        }
         // all methods whose frame information is matched via a deopt target must have one
         frameInformationRequiredViaDeoptTarget.forEach(m -> {
             assert m.isOriginalMethod();

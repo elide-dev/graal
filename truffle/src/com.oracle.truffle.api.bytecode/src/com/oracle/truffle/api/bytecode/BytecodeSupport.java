@@ -41,13 +41,18 @@
 package com.oracle.truffle.api.bytecode;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Consumer;
 
 import com.oracle.truffle.api.Assumption;
 import com.oracle.truffle.api.CompilerAsserts;
+import com.oracle.truffle.api.frame.FrameSlotKind;
 
 /**
  * Contains code to support Bytecode DSL interpreters. This code should not be used directly by
@@ -59,6 +64,215 @@ public final class BytecodeSupport {
 
     private BytecodeSupport() {
         // no instances
+    }
+
+    /**
+     * Representation selection for generated interpreters. Internal use only.
+     *
+     * @since 25.7
+     */
+    public static final class AOTPlan {
+        private final BytecodeAOT facts;
+        private final Map<Integer, Site> sites = new LinkedHashMap<>();
+        private Site current;
+
+        private record Variant(short opcode, boolean generic, FrameSlotKind result, FrameSlotKind[] inputs) {
+        }
+
+        private static final class Site {
+            final Map<Integer, FrameSlotKind> requested;
+            final List<Variant> choices = new ArrayList<>();
+            final List<Site> children = new ArrayList<>();
+            final List<Integer> indices = new ArrayList<>();
+            final FrameSlotKind storage;
+            final Object constant;
+            final boolean hasConstant;
+            final boolean merge;
+            final boolean typed;
+            int uses;
+            Variant selected;
+
+            Site(BytecodeAOT facts, Instruction instruction, int arity, boolean local, boolean merge, Map<Integer, Site> sites) {
+                this.merge = merge;
+                requested = facts.operands.getOrDefault(instruction, Map.of());
+                for (int index : requested.keySet()) {
+                    if (index >= arity) {
+                        throw new IllegalArgumentException("Invalid operand of " + instruction.getName());
+                    }
+                }
+                int slot = -1;
+                int index = -1;
+                Object value = null;
+                boolean found = false;
+                for (Instruction.Argument argument : instruction.getArguments()) {
+                    switch (argument.getKind()) {
+                        case LOCAL_INDEX -> index = argument.asLocalIndex();
+                        case LOCAL_OFFSET -> slot = argument.asLocalOffset();
+                        case BYTECODE_INDEX -> {
+                            if (argument.getName().startsWith("child")) {
+                                Site child = sites.get(argument.asBytecodeIndex());
+                                if (child != null) {
+                                    child.uses++;
+                                }
+                                children.add(child);
+                                indices.add(Integer.parseInt(argument.getName().substring(5)));
+                            }
+                        }
+                        case CONSTANT -> {
+                            found = true;
+                            value = argument.asConstant();
+                        }
+                    }
+                }
+                hasConstant = found && arity == 0 && !local;
+                constant = value;
+                storage = local ? facts.storage.getOrDefault(index < 0 ? slot : index, FrameSlotKind.Object) : FrameSlotKind.Object;
+                typed = storage != FrameSlotKind.Object || !requested.isEmpty() || children.stream().anyMatch(child -> child != null && child.typed);
+            }
+
+            boolean accepts(FrameSlotKind[] inputs) {
+                for (int i = 0; i < children.size(); i++) {
+                    int index = indices.get(i);
+                    FrameSlotKind input = inputs[merge ? 1 : index];
+                    if (input == FrameSlotKind.Object) {
+                        continue;
+                    }
+                    Site child = children.get(i);
+                    if (child == null || requested.getOrDefault(index, input) != input || child.choices.stream().noneMatch(v -> v.result == input)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            void choose(FrameSlotKind result) {
+                int best = -1;
+                for (Variant choice : choices) {
+                    if (choice.result != result || (!choice.generic && result == FrameSlotKind.Object && !typed)) {
+                        continue;
+                    }
+                    int score = choice.generic ? 1 : 0;
+                    for (int index : indices) {
+                        FrameSlotKind input = choice.inputs[merge ? 1 : index];
+                        if (input != FrameSlotKind.Object) {
+                            score += requested.containsKey(index) ? 3 : 2;
+                        }
+                    }
+                    if (score > best && (storage != FrameSlotKind.Object || result != FrameSlotKind.Object || score > 0)) {
+                        best = score;
+                        selected = choice;
+                    }
+                }
+            }
+        }
+
+        /**
+         * Collects facts before modifying the private bytecode copy.
+         *
+         * @since 25.7
+         */
+        public AOTPlan(BytecodeRootNode root, BytecodeNode node, FrameSlotKind... supported) {
+            facts = new BytecodeAOT(node);
+            if (root instanceof BytecodeAOT.Provider provider) {
+                provider.prepareBytecode(facts);
+                List<FrameSlotKind> supportedTypes = Arrays.asList(supported);
+                facts.storage.values().removeIf(kind -> !supportedTypes.contains(kind));
+            }
+        }
+
+        /**
+         * Registers a use site in bytecode order. Relative offsets always refer backwards.
+         *
+         * @since 25.7
+         */
+        public void begin(Instruction instruction, int arity, boolean local, boolean merge) {
+            current = new Site(facts, instruction, arity, local, merge, sites);
+            sites.put(instruction.getBytecodeIndex(), current);
+        }
+
+        /**
+         * Records a legal representation when all contributing producers can supply it.
+         *
+         * @since 25.7
+         */
+        public void variant(short opcode, boolean generic, FrameSlotKind storage, FrameSlotKind result, FrameSlotKind... inputs) {
+            if (storage != current.storage || !current.accepts(inputs)) {
+                return;
+            }
+            if (current.hasConstant && result != FrameSlotKind.Object && !fits(result, current.constant)) {
+                return;
+            }
+            current.choices.add(new Variant(opcode, generic, result, inputs));
+        }
+
+        private static boolean fits(FrameSlotKind kind, Object value) {
+            return switch (kind) {
+                case Int -> value instanceof Integer;
+                case Long -> value instanceof Long;
+                case Float -> value instanceof Float;
+                case Double -> value instanceof Double;
+                case Boolean -> value instanceof Boolean;
+                case Byte -> value instanceof Byte;
+                default -> false;
+            };
+        }
+
+        /**
+         * Selects matching representations backwards from consumers. The two inputs of a
+         * conditional merge must supply the same value type. A local has a single representation
+         * across all stores, including the loop latch.
+         *
+         * @since 25.7
+         */
+        public Assumption[] finish(byte[] tags) {
+            if (!facts.guards.stream().allMatch(Assumption::isValid)) {
+                return null;
+            }
+            // Multiple consumers of one stack value need a joint choice. Stay boxed if the
+            // bytecode describes a shared producer instead of a tree.
+            if (sites.values().stream().anyMatch(site -> site.uses > 1)) {
+                return null;
+            }
+            List<Site> ordered = new ArrayList<>(sites.values());
+            for (int n = ordered.size() - 1; n >= 0; n--) {
+                Site site = ordered.get(n);
+                if (site.selected == null) {
+                    site.choose(FrameSlotKind.Object);
+                }
+                if (site.selected == null) {
+                    continue;
+                }
+                for (int i = 0; i < site.children.size(); i++) {
+                    Site child = site.children.get(i);
+                    if (child != null) {
+                        child.choose(site.selected.inputs[site.merge ? 1 : site.indices.get(i)]);
+                    }
+                }
+            }
+            if (tags != null) {
+                facts.storage.forEach((index, type) -> tags[index] = type.tag);
+            }
+            return facts.guards.toArray(Assumption[]::new);
+        }
+
+        /**
+         * Returns the selected opcode or the original instruction.
+         *
+         * @since 25.7
+         */
+        public short opcode(int bci, short original) {
+            Site site = sites.get(bci);
+            return site == null || site.selected == null ? original : site.selected.opcode;
+        }
+
+        /**
+         * Returns the branch probability or NaN for an unprofiled condition.
+         *
+         * @since 25.7
+         */
+        public double probability(Instruction instruction) {
+            return facts.branches.getOrDefault(instruction, Double.NaN);
+        }
     }
 
     /**

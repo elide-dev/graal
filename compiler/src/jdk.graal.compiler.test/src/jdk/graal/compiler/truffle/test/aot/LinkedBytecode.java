@@ -1,0 +1,246 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package jdk.graal.compiler.truffle.test.aot;
+
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.oracle.truffle.api.Assumption;
+import com.oracle.truffle.api.CompilerDirectives;
+import com.oracle.truffle.api.RootCallTarget;
+import com.oracle.truffle.api.bytecode.BytecodeConfig;
+import com.oracle.truffle.api.bytecode.BytecodeLocal;
+import com.oracle.truffle.api.bytecode.BytecodeRootNode;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
+import com.oracle.truffle.api.bytecode.ConstantOperand;
+import com.oracle.truffle.api.bytecode.GenerateBytecode;
+import com.oracle.truffle.api.bytecode.Operation;
+import com.oracle.truffle.api.bytecode.OperationProxy;
+import com.oracle.truffle.api.dsl.Cached;
+import com.oracle.truffle.api.dsl.GenerateAOT;
+import com.oracle.truffle.api.dsl.Specialization;
+import com.oracle.truffle.api.frame.FrameDescriptor;
+import com.oracle.truffle.api.nodes.DirectCallNode;
+import com.oracle.truffle.api.nodes.Node;
+import com.oracle.truffle.api.nodes.RootNode;
+
+/** Two linked Bytecode DSL roots, built without executing either root. */
+final class LinkedBytecode {
+    static final AtomicInteger INTERPRETED = new AtomicInteger();
+    static final AtomicInteger COMPILED_ENTRIES = new AtomicInteger();
+    static final AtomicInteger COMPILED_CONDITIONS = new AtomicInteger();
+    private static final Link LINK = new Link();
+
+    private LinkedBytecode() {
+    }
+
+    static RootNode entry() {
+        LINK.install(sum(0).getCallTarget());
+        return entryRoot(LINK);
+    }
+
+    static void replaceCallee() {
+        LINK.install(sum(1).getCallTarget());
+    }
+
+    private static LinkedLoop sum(int offset) {
+        return LinkedLoopGen.create(AOTTestLanguage.get(), BytecodeConfig.DEFAULT, b -> {
+            b.beginRoot();
+            BytecodeLocal i = b.createLocal();
+            BytecodeLocal sum = b.createLocal();
+            b.beginStoreLocal(i);
+            b.emitLoadConstant(0);
+            b.endStoreLocal();
+            b.beginStoreLocal(sum);
+            b.emitLoadConstant(offset);
+            b.endStoreLocal();
+            b.beginWhile();
+            b.beginLess();
+            b.emitLoadLocal(i);
+            b.emitLoadArgument(0);
+            b.endLess();
+            b.beginBlock();
+            b.beginStoreLocal(sum);
+            b.beginAdd();
+            b.emitLoadLocal(sum);
+            b.emitLoadLocal(i);
+            b.endAdd();
+            b.endStoreLocal();
+            b.beginStoreLocal(i);
+            b.beginAdd();
+            b.emitLoadLocal(i);
+            b.emitLoadConstant(1);
+            b.endAdd();
+            b.endStoreLocal();
+            b.endBlock();
+            b.endWhile();
+            b.beginReturn();
+            b.emitLoadLocal(sum);
+            b.endReturn();
+            b.endRoot();
+        }).getNode(0);
+    }
+
+    record Binding(Assumption valid, RootCallTarget target) {
+    }
+
+    static final class Link {
+        private volatile Binding binding;
+
+        Binding snapshot() {
+            Binding current = binding;
+            if (current == null) {
+                throw new IllegalStateException("unresolved call");
+            }
+            return current;
+        }
+
+        synchronized void install(RootCallTarget target) {
+            Binding old = binding;
+            binding = new Binding(Assumption.create(), target);
+            if (old != null) {
+                old.valid.invalidate();
+            }
+        }
+    }
+
+    private static LinkedEntry entryRoot(Link link) {
+        return LinkedEntryGen.create(AOTTestLanguage.get(), BytecodeConfig.DEFAULT, b -> {
+            b.beginRoot();
+            b.beginIfThen();
+            b.beginZero();
+            b.beginIdentity();
+            b.emitLoadArgument(0);
+            b.endIdentity();
+            b.endZero();
+            b.beginReturn();
+            b.emitLoadConstant(42);
+            b.endReturn();
+            b.endIfThen();
+            b.beginReturn();
+            b.beginInvoke(link);
+            b.emitLoadArgument(0);
+            b.endInvoke();
+            b.endReturn();
+            b.endRoot();
+        }).getNode(0);
+    }
+
+    @GenerateAOT
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = AOTTestLanguage.class, enableQuickening = false)
+    public abstract static class LinkedEntry extends RootNode implements BytecodeRootNode {
+        @Override
+        public String getName() {
+            return "linked";
+        }
+
+        protected LinkedEntry(AOTTestLanguage language, FrameDescriptor.Builder descriptor) {
+            super(language, descriptor.build());
+        }
+
+        @Operation
+        static final class Identity {
+            @Specialization(guards = "value == cached", limit = "1")
+            static int cached(int value, @Cached("value") int cached) {
+                return value;
+            }
+
+            @Specialization(replaces = "cached")
+            static int generic(int value) {
+                return value;
+            }
+        }
+
+        @Operation
+        static final class Zero {
+            @Specialization
+            static boolean zero(int value) {
+                if (CompilerDirectives.inInterpreter()) {
+                    INTERPRETED.incrementAndGet();
+                } else {
+                    COMPILED_ENTRIES.incrementAndGet();
+                }
+                if (value < 0) {
+                    throw new AOTTestLanguage.AOTTestException("negative input", null);
+                }
+                return value == 0;
+            }
+        }
+
+        @Operation
+        @ConstantOperand(type = Link.class)
+        static final class Invoke {
+            @Specialization(assumptions = "binding.valid()")
+            static Object invoke(@SuppressWarnings("unused") Link link, int value,
+                            @Cached(value = "link.snapshot()", neverDefault = true) Binding binding,
+                            @Cached("create(binding.target())") DirectCallNode call) {
+                return call.call(value);
+            }
+        }
+    }
+
+    @GenerateAOT
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = AOTTestLanguage.class, enableQuickening = false, enableUncachedInterpreter = true)
+    @OperationProxy(Add.class)
+    public abstract static class LinkedLoop extends RootNode implements BytecodeRootNode {
+        @Override
+        public String getName() {
+            return "linkedLoop";
+        }
+
+        protected LinkedLoop(AOTTestLanguage language, FrameDescriptor.Builder descriptor) {
+            super(language, descriptor.build());
+        }
+
+        @Operation
+        static final class Less {
+            @Specialization
+            static boolean less(int a, int b) {
+                if (CompilerDirectives.inInterpreter()) {
+                    INTERPRETED.incrementAndGet();
+                } else {
+                    COMPILED_CONDITIONS.incrementAndGet();
+                }
+                return a < b;
+            }
+        }
+
+    }
+
+    @SuppressWarnings("truffle-inlining")
+    @OperationProxy.Proxyable(allowUncached = true)
+    public abstract static class Add extends Node {
+        abstract Object execute(Object left, Object right);
+
+        @Specialization
+        static int add(int a, int b) {
+            return a + b;
+        }
+
+        @Specialization
+        static long add(long a, long b) {
+            return a + b;
+        }
+    }
+}

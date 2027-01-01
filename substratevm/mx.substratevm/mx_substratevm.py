@@ -34,6 +34,7 @@ import shutil
 import tempfile
 import textwrap
 import zlib
+import zipfile
 from glob import glob
 from contextlib import contextmanager
 from itertools import islice
@@ -528,6 +529,12 @@ def truffle_unittest_task(extra_build_args=None):
     # mapped at the first compilation, and without them Truffle runs interpreter-only.
     native_unittest(['com.oracle.svm.truffle.test.OutlinedJitDataRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
 
+    # Run the image tier once. The JIT smoke test below is repeated with multiple
+    # unrelated configurations (NMT, PLT/GOT, Ristretto, JDWP and collectors).
+    truffle_aot_tier_native_tests(extra_build_args)
+    truffle_linked_aot_tests(extra_build_args)
+    truffle_linked_aot_tests(['--control'] + extra_build_args)
+
     _truffle_runtime_compilation_test(extra_build_args)
     # Compilation isolates hand the installed code's metadata over to the client isolate, which
     # must keep native memory tracking consistent (elide-dev/graal#194).
@@ -608,6 +615,267 @@ def _truffle_runtime_compilation_test(extra_build_args, extra_tests=None, extra_
     finally:
         if success:
             os.unlink(logfile_name)
+
+
+def _truffle_test_image_args_without_preinitialization():
+    """
+    truffle-test.jar (on the class path of every compiler native unit test) sets
+    polyglot.image-build-time.PreinitializeContexts in its native-image.properties, which the image builder applies after,
+    and so overrides, the command line. Excludes that file and passes its other arguments explicitly instead.
+    """
+    properties_path = 'META-INF/native-image/native-image.properties'
+    with zipfile.ZipFile(mx.distribution('truffle:TRUFFLE_TEST').path) as jar:
+        text = jar.read(properties_path).decode('utf-8')
+    # Continuation lines end with a backslash; Args is then a single line.
+    args_value = next((line.split('=', 1)[1] for line in text.replace('\\\n', ' ').splitlines() if line.strip().startswith('Args')), '')
+    args = [a for a in shlex.split(args_value) if not a.startswith('-Dpolyglot.image-build-time.PreinitializeContexts=')]
+    # Explicit engine fixtures preinitialize a different language and consume the global sources.
+    args = [",".join(x for x in arg.split(",") if "ContextPreInitializationNativeImageTest$" not in x) for arg in args]
+    return ['--exclude-config', '.*/truffle-test.jar', properties_path] + args
+
+
+class _NativeImageBuildFailed(Exception):
+    """An image build of native_unittest failed (see _capturing_image_build)."""
+
+
+def _capturing_image_build(lines):
+    """
+    A native_image_wrapper for native_unittest: the image builds echo their output and also append it to `lines`, line by
+    line, and a failing build raises _NativeImageBuildFailed instead of aborting mx.
+    """
+    def wrap(native_image):
+        def build(args, **kwargs):
+            def collect(line):
+                line = line.rstrip('\r\n')
+                lines.append(line)
+                mx.log(line)
+            image = native_image(args, out=collect, err=collect, nonZeroIsFatal=False, **kwargs)
+            # The image is built into a new directory, so it only exists if this build succeeded.
+            if not exists(image) and not exists(image + '.exe'):
+                raise _NativeImageBuildFailed(image)
+            return image
+        return build
+    return wrap
+
+
+_TRUFFLE_AOT_SUMMARY_PREFIX = '[truffle-aot] '
+
+
+def _check_truffle_aot_summary(output, expected):
+    """
+    Checks the `[truffle-aot]` build summary in the build output `output`: it has one line per root, exactly for the roots
+    of `expected` (root name -> expected line, without the prefix and the root name), with the expected line. For a
+    compiled root, the expected line is 'compiled', which matches any compilation statistics. Returns the errors.
+    """
+    compiled = re.compile(r'^ nodes=\d+ allocs=\d+ assumptions=\d+ as \S+ codeSize=\d+$')
+    kept = re.compile(r'^ nodes=\d+ allocs=\d+ assumptions=\d+ as \S+ codeSize=\d+(: .*)$')
+    errors = []
+    lines = {}
+    for line in output:
+        if not line.startswith(_TRUFFLE_AOT_SUMMARY_PREFIX):
+            continue
+        status, _, rest = line[len(_TRUFFLE_AOT_SUMMARY_PREFIX):].partition(' ')
+        name = re.match(r'[^ :]*', rest).group(0)
+        if status not in ('compiled', 'skipped', 'kept') or not name:
+            errors.append(f'unexpected Truffle AOT tier summary line: {line}')
+        elif name in lines:
+            errors.append(f'root {name} is in the Truffle AOT tier summary more than once: {lines[name]} and {line}')
+        elif name not in expected:
+            errors.append(f'unexpected root in the Truffle AOT tier summary: {line}')
+        else:
+            lines[name] = line
+    for name, expected_line in expected.items():
+        line = lines.get(name)
+        if line is None:
+            errors.append(f'root {name} is not in the Truffle AOT tier summary, expected: {expected_line}')
+            continue
+        status, _, rest = line[len(_TRUFFLE_AOT_SUMMARY_PREFIX):].partition(' ')
+        details = rest[len(name):]
+        expected_status, _, expected_details = expected_line.partition(' ')
+        if expected_status != status:
+            ok = False
+        elif status == 'compiled':
+            ok = compiled.match(details) is not None
+        elif status == 'kept':
+            match = kept.match(details)
+            ok = match is not None and match.group(1) == ': ' + expected_details
+        else:
+            ok = details == ': ' + expected_details
+        if not ok:
+            errors.append(f'root {name}: expected "{expected_line}" in the Truffle AOT tier summary, found: {line}')
+    return errors
+
+
+# The size of AOT tier code the test images may compile per root: nodes after partial evaluation, and allocation sites
+# (see TruffleBuildTimeCompilationFeature.allocationSites). A root above its limit fails the tests, to catch node and
+# allocation explosions early. An exception names the root with its limit and the sites that need it. Allocations in
+# callees that stay out of line (e.g., TruffleString operations) are not counted.
+_AOT_MAX_NODES = 250
+_AOT_MAX_NODES_EXCEPTIONS = {}
+_AOT_MAX_ALLOCS = 0
+_AOT_RESULT_BOX = 'Box(int): the result, boxed by the Object return of the root'
+_AOT_THROW = 'Materialize(AOTTestException)x3, Materialize(TruffleStackTrace$LazyStackTrace), Materialize(TruffleStackTrace$TracebackElement): the thrown exception'
+_AOT_MAX_ALLOCS_EXCEPTIONS = {
+    **{name: (1, _AOT_RESULT_BOX) for name in ('assume', 'branch', 'ctxstable', 'deopt', 'instr', 'instrfirst', 'lateinval', 'twoassume', 'inlined')},
+    **{name: (1, 'Box(long): the result, boxed by the Object return of the root') for name in ('assumeloop', 'loop', 'pollspin', 'spin')},
+    **{f'add{i}': (2, 'Box(int), Box(long): the result, boxed by the Object return of the root, as an int or, on overflow, a long') for i in range(1, 8)},
+    **{name: (3, 'Box(int)x2: results; Materialize(Object[]): the arguments of the recursive call') for name in ('recurse', 'drecurse')},
+    **{name: (5, _AOT_THROW) for name in ('throw', 'thrower', 'throwinvalcallee', 'callapithrower')},
+}
+
+
+def _check_truffle_aot_sizes(output):
+    """Checks the node and allocation counts of every compiled root in the `[truffle-aot]` summary of `output`."""
+    errors = []
+    for line in output:
+        m = re.match(re.escape(_TRUFFLE_AOT_SUMMARY_PREFIX) + r'(?:compiled|kept) (\S+) nodes=(\d+) allocs=(\d+) ', line)
+        if not m:
+            continue
+        name, nodes, allocs = m.group(1), int(m.group(2)), int(m.group(3))
+        mx.log(f'[truffle-aot-size] {name} nodes={nodes} allocs={allocs}')
+        max_nodes = _AOT_MAX_NODES_EXCEPTIONS.get(name, (_AOT_MAX_NODES,))[0]
+        max_allocs = _AOT_MAX_ALLOCS_EXCEPTIONS.get(name, (_AOT_MAX_ALLOCS,))[0]
+        if nodes > max_nodes:
+            errors.append(f'root {name} compiles to {nodes} nodes, more than {max_nodes}')
+        if allocs > max_allocs:
+            errors.append(f'root {name} allocates at {allocs} sites, more than {max_allocs}')
+    return errors
+
+
+def truffle_aot_tier_native_tests(extra_build_args=None, run_args=None):
+    """
+    Builds a test image that compiles pre-initialized Truffle call targets at build time (the AOT tier), checks its
+    build summary, and runs the AOT tier native tests. Then checks that -H:+TruffleAOTFailOnError fails the build.
+    """
+    with tempfile.TemporaryDirectory(prefix='truffle-aot-') as tmp:
+        _run_truffle_aot_tier_native_tests(tmp, extra_build_args or [], run_args)
+
+
+def _run_truffle_aot_tier_native_tests(tmp, extra_build_args, run_args):
+    fixtures = {}
+    for name, code in [('add1', 'add:1'), ('add2', 'add:2'), ('add3', 'add:3'), ('refuse', 'refuse'), ('throw', 'throw'), ('recurse', 'recurse'), ('call', 'call'),
+                       ('add4', 'add:4'), ('assume', 'assume'), ('buildinval', 'buildinval'), ('spin', 'spin'), ('add5', 'add:5'), ('add6', 'add:6'),
+                       ('throwcall', 'throwcall'), ('deopt', 'deopt'), ('drecurse', 'drecurse'), ('branch', 'branch'), ('pollspin', 'pollspin'),
+                       ('instr', 'instr'), ('instrfirst', 'instrfirst'), ('assumeloop', 'assumeloop'), ('loop', 'loop'), ('throwinval', 'throwinval'),
+                       ('lateinval', 'lateinval'), ('typed', 'typed'), ('typedcall', 'typedcall'),
+                       ('twoassume', 'twoassume'), ('callapi', 'callapi'), ('retcall', 'retcall'), ('strcat', 'strcat'), ('inlined', 'inlined')]:
+        path = os.path.join(tmp, name + '.aot')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(code)
+        fixtures[name] = path
+    sources = ','.join('AOTTierTestLanguage:' + p for p in fixtures.values())
+    image_options = ['-H:MaxRuntimeCompileMethods=5500', '-H:-SupportCompileInIsolates', '-H:+TruffleAOTPrintSummary',
+                     # Fails the build if a deoptimization target lacks an entry point that AOT tier code needs.
+                     '-H:+VerifyDeoptSourceEntryPoints']
+    build_args = extra_build_args + svm_experimental_options(image_options) + _truffle_test_image_args_without_preinitialization() + [
+        '-Dpolyglot.image-build-time.PreinitializeContexts=AOTTierTestLanguage',
+        '-Dpolyglot.image-build-time.PreinitializeCodeSharing=true',
+        '-Dpolyglot.image-build-time.PreinitializeSources=' + sources,
+        '-Dpolyglot.image-build-time.AOTCompile=true',
+        # AOTTestBuildTimeInvalidationFeature invalidates an assumption of the "buildinval" root after it was compiled, and
+        # one of "lateinval" after the image heap snapshot was sealed. AOTTestPreinitializedSourcesFeature registers the
+        # "add7" source with a MIME type (org.graalvm.polyglot.PreinitializedSources).
+        '--features=jdk.graal.compiler.truffle.test.aot.AOTTestBuildTimeInvalidationFeature,jdk.graal.compiler.truffle.test.aot.AOTTestPreinitializedSourcesFeature',
+    ]
+    # The final state of each root in the build summary, which has no other roots: all fixtures are compiled, except these.
+    # "call", "throwcall", "throwinval", "typedcall", "callapi" and "retcall" also create the roots "callee", "thrower",
+    # "throwinvalcallee", "typedcallee", "callapithrower" and "retcallee". The engine's
+    # RootNode.Constant root has no guest language, so it is not in the summary.
+    expected_summary = {name: 'compiled' for name in list(fixtures) + ['thrower', 'throwinvalcallee', 'typedcallee', 'callapithrower', 'add7']}
+    expected_summary.update({
+        'refuse': 'skipped root refused AOT (cloneForAOT or prepareForAOT)',
+        'callee': 'skipped executed at build time',
+        'retcallee': 'skipped executed at build time',
+        'buildinval': 'skipped assumption invalidated during build: aot-build-test',
+        'lateinval': 'kept assumption invalidated after heap snapshot: aot-late-test',
+    })
+    # Each test class runs in an image run of its own (of the same image): only the first engine of a run that can use the
+    # pre-initialized context adopts the pre-initialized engine, and some classes need that engine to have other options.
+    test_classes = ['jdk.graal.compiler.truffle.test.aot.' + c for c in ['AOTTierNativeTest', 'AOTTierThresholdOneNativeTest', 'AOTTierConcurrencyNativeTest',
+                                                                           'AOTTierDeepRecursionNativeTest', 'AOTTierPreinitRefusedNativeTest',
+                                                                           'AOTTierIncompatibleOptionsNativeTest', 'AOTTierBoundEngineNativeTest', 'AOTTierPatchNativeTest']]
+    build_output = []
+    try:
+        native_unittest(test_classes + ['--test-classes-per-run', '1'] + truffle_args(build_args) + (run_args or []),
+                        native_image_wrapper=_capturing_image_build(build_output))
+    except _NativeImageBuildFailed:
+        mx.abort('The Truffle AOT tier test image failed to build')
+    errors = _check_truffle_aot_summary(build_output, expected_summary)
+    # Node and allocation explosions, e.g., "strcat" if TruffleString operations were inlined (1178 nodes instead of
+    # 132, see BuildTimePEGraphDecoder.isOutOfLine).
+    errors += _check_truffle_aot_sizes(build_output)
+
+    # Without code sharing, the AOT code belongs to the pre-initialized context itself, which the first context of the
+    # image run adopts and patches ("bound" pre-initialization). "patchstate" and "ctxstable" fold context state that
+    # patching changes and leaves unchanged.
+    bound_fixtures = {'add1': fixtures['add1']}
+    for name in ('patchstate', 'ctxstable'):
+        bound_fixtures[name] = os.path.join(tmp, name + '.aot')
+        with open(bound_fixtures[name], 'w', encoding='utf-8') as f:
+            f.write(name)
+    bound_args = [a for a in build_args if not a.startswith(('-Dpolyglot.image-build-time.PreinitializeCodeSharing=', '-Dpolyglot.image-build-time.PreinitializeSources=', '--features='))]
+    bound_args += ['-Dpolyglot.image-build-time.PreinitializeSources=' + ','.join('AOTTierTestLanguage:' + p for p in bound_fixtures.values())]
+    bound_output = []
+    try:
+        native_unittest(['jdk.graal.compiler.truffle.test.aot.AOTTierBoundPreinitNativeTest'] + truffle_args(bound_args) + (run_args or []),
+                        native_image_wrapper=_capturing_image_build(bound_output))
+    except _NativeImageBuildFailed:
+        mx.abort('The Truffle AOT tier test image without code sharing failed to build')
+    errors += _check_truffle_aot_summary(bound_output, {name: 'compiled' for name in bound_fixtures})
+    errors += _check_truffle_aot_sizes(bound_output)
+
+    # A root that is not compiled fails the build with -H:+TruffleAOTFailOnError: "refuse" refuses AOT. Roots executed at
+    # build time do not. So does a root above -H:TruffleAOTMaxRootNodes ("recurse": 198 nodes) or
+    # -H:TruffleAOTMaxRootAllocations ("throw": 5 sites).
+    fail_args = build_args + svm_experimental_options(['-H:+TruffleAOTFailOnError', '-H:TruffleAOTMaxRootNodes=150', '-H:TruffleAOTMaxRootAllocations=4'])
+    fail_output = []
+    expected_errors = ["Truffle AOT tier: root 'refuse' was not compiled: root refused AOT (cloneForAOT or prepareForAOT)",
+                       "Truffle AOT tier: root 'recurse' has ",
+                       "Truffle AOT tier: root 'throw' allocates at 5 sites, more than -H:TruffleAOTMaxRootAllocations=4: Materialize(AOTTestLanguage$AOTTestException)x3, "]
+    # "callee" was executed at build time: not eligible by design, so not an error. The engine's RootNode.Constant root has
+    # no guest language, so it is not even selected.
+    unexpected_errors = ["Truffle AOT tier: root 'callee' was not compiled", "Truffle AOT tier: root 'RootNode.Constant"]
+    try:
+        native_unittest(['jdk.graal.compiler.truffle.test.aot.AOTTierNativeTest'] + truffle_args(fail_args),
+                        native_image_wrapper=_capturing_image_build(fail_output))
+    except _NativeImageBuildFailed:
+        mx.log('TruffleAOTFailOnError failed the build as expected')
+        for expected_error in expected_errors:
+            if not any(expected_error in line for line in fail_output):
+                errors.append(f'expected the build output of -H:+TruffleAOTFailOnError to contain: {expected_error}')
+        for unexpected_error in unexpected_errors:
+            if any(unexpected_error in line for line in fail_output):
+                errors.append(f'expected the build output of -H:+TruffleAOTFailOnError not to contain: {unexpected_error}')
+    else:
+        errors.append('expected -H:+TruffleAOTFailOnError to fail the build because of the refusing root')
+    if errors:
+        mx.abort('Truffle AOT tier native tests failed:\n' + '\n'.join(errors))
+
+
+@mx.command(suite.name, 'truffle-linked-aot-tests', '[--control] [image-builder-args...]')
+def truffle_linked_aot_tests(args):
+    """Run independent first-call cases. --control builds without the AOT tier."""
+    control = '--control' in args
+    cases = ['Control'] if control else ['', 'Loop', 'Handoff', 'Exception']
+    classes = ['jdk.graal.compiler.truffle.test.aot.LinkedBytecode' + case + 'NativeTest' for case in cases]
+    with tempfile.TemporaryDirectory(prefix='linked-aot-') as tmp:
+        source = os.path.join(tmp, 'linked.aot')
+        with open(source, 'w', encoding='utf-8') as f:
+            f.write('linked')
+        build_args = [a for a in args if a != '--control'] + _truffle_test_image_args_without_preinitialization() + [
+            '-Dpolyglot.image-build-time.PreinitializeContexts=AOTTierTestLanguage',
+            '-Dpolyglot.image-build-time.PreinitializeCodeSharing=true',
+            '-Dpolyglot.image-build-time.PreinitializeSources=AOTTierTestLanguage:' + source,
+            '-Dpolyglot.image-build-time.AOTCompile=' + str(not control).lower(),
+        ] + svm_experimental_options(['-H:MaxRuntimeCompileMethods=5500', '-H:-SupportCompileInIsolates', '-H:+TruffleAOTPrintSummary',
+                                      '-H:+VerifyDeoptSourceEntryPoints', '-H:+TruffleAOTFailOnError'])
+        native_unittest(classes + ['--test-classes-per-run', '1'] + truffle_args(build_args))
+
+
+@mx.command(suite.name, 'truffle-aot-native-tests', '[image-builder-args...]')
+def truffle_aot_native_tests(args):
+    """Builds and runs the Truffle AOT tier native unit tests; arguments are passed to the image builder."""
+    truffle_aot_tier_native_tests(args)
 
 
 def svm_gate_body(args, tasks):
@@ -4925,11 +5193,11 @@ def _debug_args():
 
 
 @mx.command(suite.name, 'native-unittest')
-def native_unittest(args):
+def native_unittest(args, native_image_wrapper=None):
     """Builds and runs native JUnit images, grouped by required build arguments."""
     pargs = _parse_native_unittest_args(args)
     with native_image_context() as native_image:
-        _run_native_unittest(native_image, pargs, configure_svm_tests=True)
+        _run_native_unittest(native_image_wrapper(native_image) if native_image_wrapper else native_image, pargs, configure_svm_tests=True)
 
 @mx.command(suite, 'javac-image', '[image-options]')
 def javac_image(args):

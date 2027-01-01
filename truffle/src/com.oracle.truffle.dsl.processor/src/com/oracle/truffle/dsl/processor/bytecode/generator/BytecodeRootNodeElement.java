@@ -468,6 +468,7 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         this.addOptional(createPrepareForInstrumentation());
         this.add(createPrepareForCompilation());
         if (model.generateAOT) {
+            this.add(createCloneForAOT());
             this.add(createPrepareForAOT());
         }
         this.add(createVisitCloneableNodes());
@@ -728,8 +729,18 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         CodeExecutableElement ex = overrideImplementRootNodeMethod(model, "execute", new String[]{"frame"});
 
         CodeTreeBuilder b = ex.createBuilder();
+        boolean checkGuards = model.generateAOT && hasAOTProvider();
+        if (checkGuards) {
+            b.statement("var current = bytecode");
+            b.startIf().string("current instanceof CachedBytecodeNode cached && cached.guards_ != null && !").startStaticCall(types.Assumption, "isValidAssumption").string("cached.guards_").end(
+                            2).startBlock();
+            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+            b.statement("BYTECODE_UPDATER.compareAndSet(this, current, insert(current.cloneUninitialized(this)))");
+            b.statement("current = bytecode");
+            b.end();
+        }
         b.startReturn().startCall("continueAt");
-        b.string("bytecode");
+        b.string(checkGuards ? "current" : "bytecode");
         b.string("0"); // bci
         b.string("stackBase"); // sp
         b.startGroup().cast(types.FrameWithoutBoxing).string("frame").end();
@@ -1888,6 +1899,81 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         return ex;
     }
 
+    private CodeExecutableElement createCloneForAOT() {
+        CodeExecutableElement ex = GeneratorUtils.override(types.RootNode, "cloneForAOT");
+        CodeTreeBuilder b = ex.createBuilder();
+        b.startSynchronized("nodes");
+        // Unlike split clones, the shadow must never be registered for live bytecode updates.
+        b.startDeclaration(asType(), "clone").cast(asType()).string("copyWithFrameDescriptor()").end();
+        b.statement("clone.clones = null");
+        b.statement("clone.bytecode = this.bytecode.cloneUninitialized(clone)");
+        emitFence(b);
+        b.startReturn().string("clone").end();
+        b.end();
+        return ex;
+    }
+
+    private boolean hasAOTProvider() {
+        return ElementUtils.isAssignable(model.templateType.asType(), types.BytecodeAOT_Provider);
+    }
+
+    private void emitAOTKind(CodeTreeBuilder b, TypeMirror type) {
+        String name = type != null && model.isBoxingEliminated(type) ? ElementUtils.firstLetterUpperCase(ElementUtils.getSimpleName(type)) : "Object";
+        b.staticReference(types.FrameSlotKind, name);
+    }
+
+    private void emitAOTPlan(CodeTreeBuilder b) {
+        b.startStatement().string("var plan = new ").type(types.BytecodeSupport).string(".AOTPlan(this, prepared");
+        for (TypeMirror type : model.boxingEliminatedTypes) {
+            b.string(", ");
+            emitAOTKind(b, type);
+        }
+        b.string(")").end();
+        b.statement("prepared.probabilities_ = new double[prepared.branchProfiles_.length / 2]");
+        b.startStatement().startStaticCall(type(Arrays.class), "fill").string("prepared.probabilities_").staticReference(type(Double.class), "NaN").end(2);
+        b.startFor().string("var site : prepared.getInstructions()").end().startBlock();
+        b.statement("int index = site.getBytecodeIndex()");
+        b.startSwitch().tree(readInstruction("prepared.bytecodes", "index")).end().startBlock();
+        for (InstructionModel base : model.getInstructions()) {
+            if (base.isQuickening()) {
+                continue;
+            }
+            boolean local = base.kind == InstructionKind.LOAD_LOCAL || base.kind == InstructionKind.STORE_LOCAL;
+            int arity = base.signature == null ? 0 : base.signature.dynamicOperandCount();
+            b.startCase().tree(createInstructionConstant(base)).end().startBlock();
+            b.statement("plan.begin(site, " + arity + ", " + local + ", " + (base.kind == InstructionKind.MERGE_CONDITIONAL) + ")");
+            InstructionImmediate profile = base.getImmediate(ImmediateKind.BRANCH_PROFILE);
+            if (profile != null) {
+                b.startStatement().string("prepared.probabilities_[").tree(readImmediate("prepared.bytecodes", "index", profile)).string("] = plan.probability(site)").end();
+            }
+            for (InstructionModel variant : base.getFlattenedQuickenedInstructions()) {
+                if (variant.quickeningKind != InstructionModel.QuickeningKind.GENERIC && !model.usesBoxingElimination()) {
+                    continue;
+                }
+                b.startStatement().startCall("plan.variant").tree(createInstructionConstant(variant));
+                b.string(Boolean.toString(variant.quickeningKind == InstructionModel.QuickeningKind.GENERIC && variant.quickeningBase == base));
+                emitAOTKind(b, local ? variant.specializedType : null);
+                emitAOTKind(b, variant.isReturnTypeQuickening() ? variant.signature.returnType() : null);
+                for (int i = 0; i < arity; i++) {
+                    emitAOTKind(b, variant.signature.getDynamicOperandType(i));
+                }
+                b.end(2);
+            }
+            b.statement("break");
+            b.end();
+        }
+        b.caseDefault().startBlock().statement("throw new IllegalStateException(\"Expected unquickened bytecode\")").end();
+        b.end(2);
+        b.statement("prepared.guards_ = plan.finish(" + (model.usesBoxingElimination() ? "prepared.localTags_" : "null") + ")");
+        b.startIf().string("prepared.guards_ == null").end().startBlock();
+        b.statement("prepared.probabilities_ = null");
+        b.end().startElseBlock();
+        b.startFor().string("var site : prepared.getInstructions()").end().startBlock();
+        b.statement("int index = site.getBytecodeIndex()");
+        b.statement(writeInstruction("prepared.bytecodes", "index", "plan.opcode(index, BYTES.getShort(prepared.bytecodes, index))"));
+        b.end(2);
+    }
+
     private CodeExecutableElement createPrepareForAOT() {
         CodeExecutableElement ex = overrideImplementRootNodeMethod(model, "prepareForAOT");
         ex.getModifiers().add(Modifier.FINAL);
@@ -1900,8 +1986,9 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         b.end();
         emitThrowIllegalStateException(ex, b, "Cannot prepare an already cached bytecode root.");
         b.end();
-        b.statement("var prepared = insert((CachedBytecodeNode) previous.toCached())");
-        var operations = model.getInstructions().stream().filter(i -> i.nodeData != null && i.getImmediate(ImmediateKind.NODE_PROFILE) != null).toList();
+        String source = model.usesBoxingElimination() || hasAOTProvider() ? "previous.cloneUninitialized(this)" : "previous";
+        b.statement("var prepared = insert((CachedBytecodeNode) " + source + ".toCached(" + (model.usesBoxingElimination() ? "this.numLocals" : "") + "))");
+        var operations = model.getInstructions().stream().filter(i -> !i.isQuickening() && i.nodeData != null && i.getImmediate(ImmediateKind.NODE_PROFILE) != null).toList();
         if (!operations.isEmpty()) {
             b.statement("byte[] bc = prepared.bytecodes");
             b.startFor().string("var instruction : prepared.getInstructions()").end().startBlock();
@@ -1929,6 +2016,9 @@ public final class BytecodeRootNodeElement extends AbstractElement {
             b.string("\"Cannot prepare \" + getClass().getName() + \" at bci \" + bci + \" (\" + instruction.getName() + \")\"").string("failure").end(2);
             b.end();
             b.end();
+        }
+        if (model.usesBoxingElimination() || hasAOTProvider()) {
+            emitAOTPlan(b);
         }
         b.statement("prepared.prepared_ = true");
         emitFence(b);

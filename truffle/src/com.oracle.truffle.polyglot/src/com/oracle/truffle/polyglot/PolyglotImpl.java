@@ -197,14 +197,16 @@ public final class PolyglotImpl extends AbstractPolyglotImpl {
     /**
      * Takes the pre-initialized engine for a new engine, if it may use it: the engine of a context
      * created without an explicit engine ({@code boundEngine}) always may; an explicitly created
-     * engine only with {@code engine.ExplicitEngineUsesPreInitializedContext}.
+     * engine if the pre-initialized engine is not bound (pre-initialized with
+     * {@code PreinitializeCodeSharing}, for engines whose contexts share code) or with
+     * {@code engine.ExplicitEngineUsesPreInitializedContext}.
      */
     private PolyglotEngineImpl takePreInitializedEngine(boolean boundEngine, OptionValuesImpl engineOptions) {
         PolyglotEngineImpl preInitialized = preInitializedEngineRef.get();
         if (preInitialized == null) {
             return null;
         }
-        if (!boundEngine && !engineOptions.get(PolyglotEngineOptions.ExplicitEngineUsesPreInitializedContext)) {
+        if (!boundEngine && preInitialized.boundEngine && !engineOptions.get(PolyglotEngineOptions.ExplicitEngineUsesPreInitializedContext)) {
             return null;
         }
         return preInitializedEngineRef.compareAndSet(preInitialized, null) ? preInitialized : null;
@@ -212,6 +214,15 @@ public final class PolyglotImpl extends AbstractPolyglotImpl {
 
     PolyglotEngineImpl getPreinitializedEngine() {
         return preInitializedEngineRef.get();
+    }
+
+    /**
+     * Hosted-only static accessor for the pre-initialized engine, or {@code null} if none was
+     * pre-initialized (or it was reset). Used by {@link EngineAccessor} to enumerate the shared
+     * roots of the pre-initialized engine for build-time compilation.
+     */
+    static PolyglotEngineImpl getPreInitializedEngine() {
+        return findInstance().preInitializedEngineRef.get();
     }
 
     @Override
@@ -910,7 +921,8 @@ public final class PolyglotImpl extends AbstractPolyglotImpl {
         synchronized (preinitializedSourcesLock) {
             engineWasPreInitialized = true;
         }
-        PolyglotEngineImpl engine = createDefaultEngine(new PreInitContextHostLanguage());
+        boolean sharing = ImageBuildTimeOptions.getBoolean(ImageBuildTimeOptions.PREINITIALIZE_CODE_SHARING_NAME);
+        PolyglotEngineImpl engine = createDefaultEngine(new PreInitContextHostLanguage(), !sharing);
         Object apiEngine = getAPIAccess().newEngine(engineDispatch, engine, false);
         try {
             engine.preInitialize();
@@ -934,7 +946,7 @@ public final class PolyglotImpl extends AbstractPolyglotImpl {
     /*
      * Used for preinitialized contexts and fallback engine.
      */
-    PolyglotEngineImpl createDefaultEngine(TruffleLanguage<Object> hostLanguage) {
+    PolyglotEngineImpl createDefaultEngine(TruffleLanguage<Object> hostLanguage, boolean boundEngine) {
         Map<String, String> systemPropertiesOptions = getAPIAccess().readOptionsFromSystemProperties();
         Map<String, String> options = applyPresetOptions(Map.of(), systemPropertiesOptions, true, false);
         LogConfig logConfig = new LogConfig();
@@ -945,7 +957,7 @@ public final class PolyglotImpl extends AbstractPolyglotImpl {
         LogHandler logHandler = PolyglotEngineImpl.createLogHandler(logConfig, err, sandboxPolicy);
         EngineLoggerProvider loggerProvider = new PolyglotLoggers.EngineLoggerProvider(logHandler, logConfig.logLevels);
         final PolyglotEngineImpl engine = new PolyglotEngineImpl(this, sandboxPolicy, new String[0], out, err, System.in, engineOptions, logConfig.logLevels, loggerProvider, options,
-                        systemPropertiesOptions, true, true, true, true, null, logHandler, hostLanguage, false, false, new DefaultPolyglotHostService(this), null);
+                        systemPropertiesOptions, true, true, boundEngine, true, null, logHandler, hostLanguage, false, false, new DefaultPolyglotHostService(this), null);
         getAPIAccess().newEngine(engineDispatch, engine, false);
         return engine;
     }

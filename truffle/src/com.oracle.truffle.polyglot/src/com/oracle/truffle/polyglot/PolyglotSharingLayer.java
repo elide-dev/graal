@@ -115,6 +115,13 @@ final class PolyglotSharingLayer {
         volatile Object bytecodeData;
 
         int claimedCount;
+        /**
+         * Whether a context was pre-initialized in this layer and not patched yet (see
+         * {@link PolyglotContextImpl#patch}). Until then, the language instances of the layer have
+         * their pre-initialization state, and the layer is not shared with other contexts. A
+         * layer whose patch failed stays so. Guarded by the engine lock.
+         */
+        boolean patchPending;
         @CompilationFinal PolyglotInstructionTracers instructionTracers;
 
         private Shared(PolyglotEngineImpl engine,
@@ -218,6 +225,16 @@ final class PolyglotSharingLayer {
             }
         } else {
             // layer was used before and is sharable
+            if (s.patchPending) {
+                /*
+                 * The pre-initialized context of the layer is not patched yet, which another thread
+                 * may be doing right now: the layer cannot be shared before the patch completed.
+                 */
+                if (engine.getEngineOptionValues().get(PolyglotEngineOptions.TraceCodeSharing)) {
+                    traceClaimLayer(false, s, context, requestingLanguages, s.previousLanguageOptions);
+                }
+                return false;
+            }
             previousLanguageOptions = s.previousLanguageOptions;
 
             if (!isContextPolicyCompatible(s.contextPolicy, newPolicy)) {
@@ -262,7 +279,18 @@ final class PolyglotSharingLayer {
             s.singleContextValue.update(context);
         } else {
             s.singleContextValue.invalidate();
-            hostLanguage.singleLanguageContext.invalidate();
+            if (hostLanguage != null) {
+                /*
+                 * hostLanguage can still be null here during context pre-initialization: with
+                 * PreInitContextHostLanguage the host language context is not created until the
+                 * context is patched at image execution time (see
+                 * PolyglotContextImpl#maybeInitializeHostLanguage). Once the real host language
+                 * context is created, PolyglotLanguageContext#ensureCreated invalidates its
+                 * singleLanguageContext itself based on the (by then non-single-context) sharing
+                 * layer.
+                 */
+                hostLanguage.singleLanguageContext.invalidate();
+            }
         }
 
         s.claimedCount++;
@@ -387,6 +415,31 @@ final class PolyglotSharingLayer {
         shared.preInitializedContexts.addLast(context);
     }
 
+    private Map<PolyglotLanguage, OptionValuesImpl> collectUsedLanguageOptions(Shared s, PolyglotContextConfig config) {
+        Set<PolyglotLanguage> usedLanguages = new LinkedHashSet<>();
+        for (PolyglotLanguageInstance instance : s.instances) {
+            if (instance != null && !instance.language.isHost()) {
+                usedLanguages.add(instance.language);
+            }
+        }
+        return collectLanguageOptions(config, usedLanguages);
+    }
+
+    /**
+     * Whether a context with {@code config} may use a context pre-initialized in this layer, if it
+     * is a shared layer: the code of a shared layer is only shared by contexts with compatible
+     * language options, like {@link #loadPreinitializedContext} checks for a context
+     * pre-initialized in the layer itself.
+     */
+    boolean isCompatibleWithPreinitializedContext(PolyglotContextConfig config) {
+        assert Thread.holdsLock(engine.lock);
+        Shared s = this.shared;
+        if (s == null || s.contextPolicy != ContextPolicy.SHARED) {
+            return true;
+        }
+        return areLanguageOptionsCompatible(s, s.previousLanguageOptions, collectUsedLanguageOptions(s, config));
+    }
+
     public void freeSharingLayer(PolyglotContextImpl context) {
         assert Thread.holdsLock(engine.lock);
         assert isClaimed();
@@ -404,6 +457,24 @@ final class PolyglotSharingLayer {
         assert hostLanguage == null : "host language allocated twice";
         this.hostLanguage = language.createInstance(this);
         return hostLanguage;
+    }
+
+    /** Marks the layer of a context that was just pre-initialized, see {@link Shared#patchPending}. */
+    void markPatchPending() {
+        assert Thread.holdsLock(engine.lock);
+        Shared s = this.shared;
+        if (s != null) {
+            s.patchPending = true;
+        }
+    }
+
+    /** Marks the layer of a pre-initialized context that was patched successfully. */
+    void markPatched() {
+        assert Thread.holdsLock(engine.lock);
+        Shared s = this.shared;
+        if (s != null) {
+            s.patchPending = false;
+        }
     }
 
     PolyglotLanguageInstance patchHostLanguage(PolyglotLanguage language) {
