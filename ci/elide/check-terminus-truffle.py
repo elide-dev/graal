@@ -38,10 +38,47 @@ import com.oracle.truffle.api.CallTarget;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.api.staticobject.DefaultStaticProperty;
+import com.oracle.truffle.api.staticobject.StaticShape;
 import org.graalvm.polyglot.Context;
 
 @TruffleLanguage.Registration(id = "answer", name = "Answer", version = "1")
 public final class Example extends TruffleLanguage<TruffleLanguage.Env> {
+    // These types belong to the application class loader in the isolated build.
+    public static class Storage {
+    }
+
+    public interface Factory {
+        Storage create();
+    }
+
+    public interface InvalidFactory {
+        Storage create(int missingConstructorArgument);
+    }
+
+    private void checkStaticObjects() {
+        var number = new DefaultStaticProperty("number");
+        var reference = new DefaultStaticProperty("reference");
+        var shape = StaticShape.newBuilder(this)
+                .property(number, long.class, false)
+                .property(reference, Object.class, false)
+                .build(Storage.class, Factory.class);
+        Storage storage = shape.getFactory().create();
+        number.setLong(storage, 0x1234_5678_9abc_def0L);
+        reference.setObject(storage, this);
+        if (number.getLong(storage) != 0x1234_5678_9abc_def0L || reference.getObject(storage) != this) {
+            throw new AssertionError("Static property round trip failed");
+        }
+        try {
+            StaticShape.newBuilder(this).build(Storage.class, InvalidFactory.class);
+            throw new AssertionError("Accepted a factory with no matching storage constructor");
+        } catch (IllegalArgumentException expected) {
+            if (!expected.getMessage().contains("does not match any constructor")) {
+                throw expected;
+            }
+        }
+    }
+
     @Override
     protected Env createContext(Env env) {
         return env;
@@ -49,6 +86,7 @@ public final class Example extends TruffleLanguage<TruffleLanguage.Env> {
 
     @Override
     protected CallTarget parse(ParsingRequest request) {
+        checkStaticObjects();
         int n = Integer.parseInt(request.getSource().getCharacters().toString());
         return new RootNode(this) {
             @Override

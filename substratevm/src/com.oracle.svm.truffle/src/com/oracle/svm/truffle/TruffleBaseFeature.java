@@ -80,6 +80,7 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.BuildArtifacts;
+import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
@@ -172,6 +173,7 @@ import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.truffle.host.TruffleHostEnvironment;
 import jdk.graal.compiler.truffle.substitutions.TruffleInvocationPlugins;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.internal.misc.TerminatingThreadLocal;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -292,6 +294,7 @@ public final class TruffleBaseFeature implements InternalFeature {
     private ResolvedJavaField layoutInfoMapField;
     private ResolvedJavaField layoutMapField;
     private ResolvedJavaField libraryFactoryCacheField;
+    private ResolvedJavaField staticShapeExceptionCacheField;
 
     private record LanguageHome(Path source, Path relativePath) {
     }
@@ -454,6 +457,7 @@ public final class TruffleBaseFeature implements InternalFeature {
             }
         }
         ImageSingletons.add(TruffleBaseFeature.class, this);
+        ImageSingletons.add(TruffleStaticObjectsEnabled.class, new TruffleStaticObjectsEnabled());
     }
 
     boolean isRuntimeCompilationExcluded(ResolvedJavaMethod method) {
@@ -462,6 +466,7 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess a) {
+        GuestImageSingletonSupport.installRuntimeInstance(TruffleStaticObjectsEnabled.class, TruffleStaticObjectsEnabled.class);
         if (GuestAccess.get().isFullyIsolated()) {
             // TruffleAPIFeature performs the version check in the application VM. Mutating the
             // builder's Truffle caches here would invalidate the live Espresso engine.
@@ -756,6 +761,9 @@ public final class TruffleBaseFeature implements InternalFeature {
         layoutInfoMapField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.object.LayoutImpl"), "LAYOUT_INFO_MAP");
         layoutMapField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.object.LayoutImpl"), "LAYOUT_MAP");
         libraryFactoryCacheField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch"), "CACHE");
+        var exceptionCache = guest.lookupType(Target_com_oracle_truffle_api_staticobject_StaticShape_Builder.ExceptionCache.class);
+        JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime(exceptionCache, "Static shape validation runs during image analysis");
+        staticShapeExceptionCacheField = JVMCIReflectionUtil.getUniqueDeclaredField(exceptionCache, "cache");
         if (Options.TruffleCheckPreinitializedFiles.getValue()) {
             var classInitializationSupport = access.getHostVM().getClassInitializationSupport();
             access.registerObjectReachabilityHandler(file -> checkTruffleFile(classInitializationSupport, file), TruffleFile.class);
@@ -933,6 +941,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         access.rescanRoot(layoutInfoMapField, scanReason);
         access.rescanRoot(layoutMapField, scanReason);
         access.rescanRoot(libraryFactoryCacheField, scanReason);
+        // A new invalid factory can be encountered after the validation cache has been scanned.
+        access.rescanRoot(staticShapeExceptionCacheField, scanReason);
     }
 
     @Override
@@ -1210,8 +1220,6 @@ public final class TruffleBaseFeature implements InternalFeature {
     }
 
     static final class StaticObjectSupport {
-        private static final Method VALIDATE_CLASSES = ReflectionUtil.lookupMethod(StaticShape.Builder.class, "validateClasses", Class.class, Class.class);
-
         static void duringSetup(DuringSetupAccess access) {
             StaticObjectArrayBasedSupport.duringSetup(access);
         }
@@ -1223,14 +1231,17 @@ public final class TruffleBaseFeature implements InternalFeature {
         static void registerInvocationPlugins(Plugins plugins, ParsingReason reason) {
             if (reason.duringAnalysis()) {
                 InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), StaticShape.Builder.class);
+                Map<ResolvedJavaType, JavaConstant> loaders = new ConcurrentHashMap<>();
                 r.register(new RequiredInlineOnlyInvocationPlugin("build", InvocationPlugin.Receiver.class, Class.class, Class.class) {
                     @Override
                     public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode arg1, ValueNode arg2) {
-                        Class<?> storageSuperClass = getArgumentClass(b, targetMethod, 1, arg1);
-                        Class<?> factoryInterface = getArgumentClass(b, targetMethod, 2, arg2);
+                        var storageSuperClass = getArgumentClass(b, targetMethod, 1, arg1);
+                        var factoryInterface = getArgumentClass(b, targetMethod, 2, arg2);
                         if (validateClasses(storageSuperClass, factoryInterface)) {
-                            StaticObjectArrayBasedSupport.onBuildInvocation(storageSuperClass, factoryInterface);
-                            StaticObjectPodBasedSupport.onBuildInvocation(storageSuperClass, factoryInterface);
+                            StaticObjectArrayBasedSupport.onBuildInvocation(loaders, storageSuperClass, factoryInterface);
+                            if (PodSupport.isPresent()) {
+                                PodSupport.singleton().registerSuperclass(storageSuperClass, factoryInterface);
+                            }
                         }
                         return false;
                     }
@@ -1238,37 +1249,30 @@ public final class TruffleBaseFeature implements InternalFeature {
             }
         }
 
-        private static Class<?> getArgumentClass(GraphBuilderContext b, ResolvedJavaMethod targetMethod, int parameterIndex, ValueNode arg) {
+        private static ResolvedJavaType getArgumentClass(GraphBuilderContext b, ResolvedJavaMethod targetMethod, int parameterIndex, ValueNode arg) {
             SubstrateGraphBuilderPlugins.checkParameterUsage(arg.isConstant(), b, targetMethod, parameterIndex, "parameter is not a compile time constant");
-            return OriginalClassProvider.getJavaClass(b.getConstantReflection().asJavaType(arg.asJavaConstant()));
+            return OriginalClassProvider.getOriginalType(b.getConstantReflection().asJavaType(arg.asJavaConstant()));
         }
 
-        private static boolean validateClasses(Class<?> storageSuperClass, Class<?> factoryInterface) {
+        private static boolean validateClasses(ResolvedJavaType storageSuperClass, ResolvedJavaType factoryInterface) {
+            GuestAccess guest = GuestAccess.get();
+            var validate = guest.lookupMethod(guest.lookupType(StaticShape.Builder.class), "validateClasses", Class.class, Class.class);
             try {
-                VALIDATE_CLASSES.invoke(null, storageSuperClass, factoryInterface);
+                guest.invokeStatic(validate, guestClass(storageSuperClass), guestClass(factoryInterface));
                 return true;
-            } catch (ReflectiveOperationException e) {
-                if (e instanceof InvocationTargetException && e.getCause() instanceof IllegalArgumentException) {
-                    Target_com_oracle_truffle_api_staticobject_StaticShape_Builder.ExceptionCache.set(storageSuperClass, factoryInterface, (IllegalArgumentException) e.getCause());
-                    return false;
-                } else {
-                    throw VMError.shouldNotReachHere(e);
+            } catch (InvocationException e) {
+                if (!guest.lookupType(IllegalArgumentException.class).isInstance(e.getExceptionObject())) {
+                    throw e;
                 }
+                var cache = guest.lookupType(Target_com_oracle_truffle_api_staticobject_StaticShape_Builder.ExceptionCache.class);
+                var save = guest.lookupMethod(cache, "set", Class.class, Class.class, IllegalArgumentException.class);
+                guest.invokeStatic(save, guestClass(storageSuperClass), guestClass(factoryInterface), e.getExceptionObject());
+                return false;
             }
         }
 
         static final class StaticObjectArrayBasedSupport {
-            private static final Method STORAGE_CLASS_NAME = ReflectionUtil.lookupMethod(StaticShape.Builder.class, "storageClassName");
-
-            private static final Class<?> GENERATOR_CLASS_LOADERS_CLASS = loadClass("com.oracle.truffle.api.staticobject.GeneratorClassLoaders");
-            private static final Constructor<?> GENERATOR_CLASS_LOADERS_CONSTRUCTOR = ReflectionUtil.lookupConstructor(GENERATOR_CLASS_LOADERS_CLASS, Class.class);
-
             private static final Class<?> ARRAY_BASED_STATIC_SHAPE = loadClass("com.oracle.truffle.api.staticobject.ArrayBasedStaticShape");
-            private static final Class<?> ARRAY_BASED_SHAPE_GENERATOR = loadClass("com.oracle.truffle.api.staticobject.ArrayBasedShapeGenerator");
-            private static final Method GET_ARRAY_BASED_SHAPE_GENERATOR = ReflectionUtil.lookupMethod(ARRAY_BASED_SHAPE_GENERATOR, "getShapeGenerator", TruffleLanguage.class,
-                            GENERATOR_CLASS_LOADERS_CLASS, Class.class, Class.class, String.class);
-
-            private static final Map<Class<?>, Object> GENERATOR_CLASS_LOADERS_MAP = new ConcurrentHashMap<>();
             private static final int ALIGNMENT_CORRECTION;
 
             static volatile ConcurrentHashMap<Object, Object> replacements;
@@ -1373,19 +1377,21 @@ public final class TruffleBaseFeature implements InternalFeature {
                                 new StaticPropertyOffsetTransformer(ALIGNMENT_CORRECTION));
             }
 
-            static void onBuildInvocation(Class<?> storageSuperClass, Class<?> factoryInterface) {
-                try {
-                    /*
-                     * Trigger code generation also for those (storageSuperClass; factoryInterface)
-                     * pairs that are not encountered during context pre-initialization. Since
-                     * ArrayBasedShapeGenerator caches generated classes, there won't be code
-                     * generation at run time.
-                     */
-                    Object gcls = getGeneratorClassLoaders(factoryInterface);
-                    getGetShapeGenerator(gcls, storageSuperClass, factoryInterface);
-                } catch (ReflectiveOperationException e) {
-                    throw VMError.shouldNotReachHere(e);
-                }
+            static void onBuildInvocation(Map<ResolvedJavaType, JavaConstant> loaders, ResolvedJavaType storageSuperClass, ResolvedJavaType factoryInterface) {
+                /*
+                 * Populate the same cache as context pre-initialization, including shapes first
+                 * seen during parsing. Both the generated classes and their loaders must belong
+                 * to the application VM.
+                 */
+                GuestAccess guest = GuestAccess.get();
+                var loaderType = guest.lookupType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders");
+                var classType = guest.elements.java_lang_Class;
+                JavaConstant loader = loaders.computeIfAbsent(factoryInterface, type -> guest.invoke(JVMCIReflectionUtil.getDeclaredConstructor(loaderType, classType), null, guestClass(type)));
+                var generator = guest.lookupType("com.oracle.truffle.api.staticobject.ArrayBasedShapeGenerator");
+                var generate = JVMCIReflectionUtil.getUniqueDeclaredMethod(generator, "getShapeGenerator", guest.lookupType(TruffleLanguage.class), loaderType, classType, classType,
+                                guest.elements.java_lang_String);
+                JavaConstant name = guest.invokeStatic(guest.lookupMethod(guest.lookupType(StaticShape.Builder.class), "storageClassName"));
+                guest.invokeStatic(generate, JavaConstant.NULL_POINTER, loader, guestClass(storageSuperClass), guestClass(factoryInterface), name);
             }
 
             static void duringAnalysis(DuringAnalysisAccessImpl access, EconomicSet<ResolvedJavaType> registeredFactories) {
@@ -1429,23 +1435,6 @@ public final class TruffleBaseFeature implements InternalFeature {
                 }
             }
 
-            private static Object getGeneratorClassLoaders(Class<?> factoryInterface) throws ReflectiveOperationException {
-                Object gcls = GENERATOR_CLASS_LOADERS_MAP.get(factoryInterface);
-                if (gcls == null) {
-                    Object newGCLs = GENERATOR_CLASS_LOADERS_CONSTRUCTOR.newInstance(factoryInterface);
-                    gcls = GENERATOR_CLASS_LOADERS_MAP.putIfAbsent(factoryInterface, newGCLs);
-                    if (gcls == null) {
-                        gcls = newGCLs;
-                    }
-                }
-                return gcls;
-            }
-
-            private static void getGetShapeGenerator(Object gcls, Class<?> storageSuperClass, Class<?> factoryInterface) throws ReflectiveOperationException {
-                String storageClassName = (String) STORAGE_CLASS_NAME.invoke(null);
-                GET_ARRAY_BASED_SHAPE_GENERATOR.invoke(null, null, gcls, storageSuperClass, factoryInterface, storageClassName);
-            }
-
             private static Class<?> loadClass(String name) {
                 try {
                     return Class.forName(name);
@@ -1453,16 +1442,6 @@ public final class TruffleBaseFeature implements InternalFeature {
                     throw VMError.shouldNotReachHere(e);
                 }
             }
-        }
-
-        private static final class StaticObjectPodBasedSupport {
-            static void onBuildInvocation(Class<?> storageSuperClass, Class<?> factoryInterface) {
-                if (PodSupport.isPresent()) {
-                    GuestAccess guest = GuestAccess.get();
-                    PodSupport.singleton().registerSuperclass(guest.lookupType(storageSuperClass), guest.lookupType(factoryInterface));
-                }
-            }
-
         }
     }
 
@@ -1591,7 +1570,7 @@ public final class TruffleBaseFeature implements InternalFeature {
 /*
  * Cache validation exceptions triggered at build time and throw them at run time.
  */
-@TargetClass(className = "com.oracle.truffle.api.staticobject.StaticShape", innerClass = "Builder", onlyWith = TruffleBaseFeature.IsEnabled.class)
+@TargetClass(className = "com.oracle.truffle.api.staticobject.StaticShape", innerClass = "Builder", onlyWith = TruffleStaticObjectsEnabled.class)
 final class Target_com_oracle_truffle_api_staticobject_StaticShape_Builder {
     static final class ExceptionCache {
         private static final ConcurrentHashMap<Pair<Class<?>, Class<?>>, IllegalArgumentException> cache = new ConcurrentHashMap<>();
