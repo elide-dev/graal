@@ -55,6 +55,7 @@ import com.oracle.svm.core.configure.ConfigurationFiles;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
@@ -242,6 +243,13 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
                 if (!adapter.isNull()) {
                     target = guest.asResolvedJavaMethod(adapter);
                     callerSensitiveAdapter = true;
+                    if (RuntimeClassLoading.isSupported()) {
+                        /*
+                         * Reflection invokes the adapter with an explicit caller. Bytecode loaded
+                         * at run time links directly to the original method instead.
+                         */
+                        analysisAccess.registerAsRoot(aUniverse.lookup(member), false, "Caller-sensitive method callable from runtime-loaded bytecode");
+                    }
                 }
                 expandSignature = createExpandSignatureMethod(target, callerSensitiveAdapter);
                 targetMethod = aUniverse.lookup(target);
