@@ -86,17 +86,6 @@ public final class DeoptHostedSnippets extends SubstrateTemplates implements Sni
         throw UnreachableNode.unreachable();
     }
 
-    /**
-     * Deoptimization in a {@linkplain DeoptSourceMethods deoptimization source}: such a method
-     * resumes in deoptimization targets, so the action and reason chosen by the compiler are kept.
-     * Speculations are never used by builder-compiled deoptimization sources.
-     */
-    @Snippet(allowMissingProbabilities = true)
-    protected static void deoptSourceSnippet(@ConstantParameter long actionAndReason) {
-        runtimeCall(DeoptimizationRuntime.DEOPTIMIZE, actionAndReason, null);
-        throw UnreachableNode.unreachable();
-    }
-
     @SuppressWarnings("unused")
     public static void registerLowerings(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
         new DeoptHostedSnippets(options, providers, lowerings);
@@ -155,7 +144,8 @@ public final class DeoptHostedSnippets extends SubstrateTemplates implements Sni
                 /* Deopt sources resume in deopt targets: keep the compiler's action and reason. */
                 VMError.guarantee(DeoptimizationSupport.enabled(), "Deoptimization sources require the DeoptimizationFeature");
                 long actionAndReason = Deoptimizer.encodeDeoptActionAndReasonToLong(node.getAction(), node.getReason(), 0);
-                Arguments args = new Arguments(deoptSource, graph, loweringStage);
+                Arguments args = new Arguments(transferToInterpreter, graph, loweringStage);
+                args.add("descriptor", DeoptimizationRuntime.DEOPTIMIZE);
                 args.add("actionAndReason", actionAndReason);
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
                 return;
@@ -168,7 +158,6 @@ public final class DeoptHostedSnippets extends SubstrateTemplates implements Sni
                 speculationMessage = reason.getMessage();
             }
 
-            StructuredGraph graph = node.graph();
             Arguments args;
             switch (node.getReason()) {
                 case NullCheckException, BoundsCheckException, ClassCastException, ArrayStoreException, ArithmeticException -> {

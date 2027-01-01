@@ -1662,7 +1662,7 @@ public class ModuleLayerFeature implements InternalFeature {
                 var reads = (Set<Module>) moduleReadsField.get(module);
                 if (reads != null) {
                     moduleReadsField.set(module, orderedTargets(reads));
-                    access.rescanField(module, moduleReadsField, scanReason);
+                    rescanRuntimeField(access, module, moduleReadsField);
                 }
                 orderPackages(module, moduleOpenPackagesField, access);
                 orderPackages(module, moduleExportedPackagesField, access);
@@ -1681,7 +1681,7 @@ public class ModuleLayerFeature implements InternalFeature {
                 sorted.put(name, orderedTargets(packages.get(name)));
             }
             field.set(module, sorted);
-            access.rescanField(module, field, scanReason);
+            rescanRuntimeField(access, module, field);
         }
 
         /// Gets the runtime built-in class loader that owns module metadata for `loader`.
