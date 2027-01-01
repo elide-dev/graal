@@ -383,7 +383,10 @@ python3 ci/elide/check-terminus-truffle.py "$JAVA_HOME" --guest-jit --native-bui
 ```
 
 The probe checks that the executable uses `SubstrateTruffleRuntime`.
-It tests `CompilerDirectives.inCompiledCode()` inside a root node, invalidates the compiled code, and repeats the test.
+It tests `CompilerDirectives.inCompiledCode()` inside a root node and checks the results for two inputs.
+The second input produces a boxed value outside the default `Integer` cache.
+A negative input transfers execution to the interpreter and invalidates the compiled code.
+The probe then requires the same call target to compile again.
 A successful run prints `Truffle compiled, deoptimized and recompiled`.
 The probe disables Ristretto and separate compilation isolates.
 Omit `--guest-jit` to test the interpreter.
@@ -417,9 +420,16 @@ The builder uses these handles to supply field locations and method dispatch inf
 The native generator can produce `njavac` with Ristretto enabled and the processor can generate and compile the client.
 The client can also succeed when the compiler falls back to interpretation.
 The check therefore prints compiler exceptions and requires a `[Ristretto CodeMap]` entry for `probe.Generate.next(int)`.
-The isolated check has not yet passed this requirement.
+On Linux AMD64, the native generator has passed this check with the Serial garbage collector and a target JDK without HotSpot.
+The test uses the reference JDK to compile the processor JAR and to run the generated client.
+The native `njavac` executable loads the processor and compiles the client.
+
 The application VM reconstructs the snippet object table, delayed invocation plugins, and foreign calls from the builder’s graph data.
-It also installs lowering rules for stack overflow checks, safepoints, method lookup, and calls.
+The builder selects lowering rules for stack overflow checks, safepoints, method lookup, calls, bytecode exceptions, boxing, allocation, and type checks.
+The application VM binds those rules to its own methods, field locations, and snippet receivers.
+The type checks use the hub layout selected for the application.
+The Serial garbage collector supplies its write barriers when it uses a remembered set.
+Ristretto registers a lowering rule for on-stack replacement (OSR) so a running interpreter loop can enter compiled code.
 The compiler preserves the indices in the encoded graphs while resolving the referenced objects in the application VM.
 An unsupported graph value stops image generation and reports its type.
 
@@ -427,7 +437,11 @@ An unsupported graph value stops image generation and reports its type.
 
 Use the HotSpot-hosted CE builder to check the compiler code shared by Truffle and Ristretto on Linux AMD64.
 This separate check builds a launcher with Ristretto enabled, then compiles a new module and loads it with Crema at run time.
-It verifies the result of the computation and checks that Ristretto installed code for `probe.Payload.compute(int)`.
+With strict runtime Java option parsing enabled, a startup hook in the application VM resolves modules on the runtime module path.
+The check requires the payload class to belong to the new module in the boot layer.
+It verifies the result of the computation and requires installed code for `probe.Payload.compute(int)`, the constructor, and `sum()`.
+The loop in `run()` executes in one invocation.
+The check requires an OSR installation for the loop with a nonnegative bytecode index.
 
 ```shell
 bash ci/elide/check-terminus-ristretto.sh "$JAVA_HOME"

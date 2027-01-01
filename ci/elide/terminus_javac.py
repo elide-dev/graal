@@ -47,7 +47,7 @@ def check_processor(home, compiler, work, target_home, *, ristretto=False):
     jit_options = ()
     if ristretto:
         jit_options = ("-XX:+JITXBatch", "-XX:JITCompilerInvocationThreshold=10",
-                       "-XX:JITCompileOnly=probe.Generate.next", "-XX:+JITTraceCodeInstallations", "-XX:+JITPrintExceptions")
+                       "-XX:+JITTraceCodeInstallations", "-XX:+JITPrintExceptions")
     command = (compiler, f"-Djava.home={target_home}", *jit_options, "-proc:full", "--processor-path", "processor.jar",
                "-s", "generated", "-d", "output", SOURCES / "Client.java")
     env = {**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home), "PATH": "/usr/bin:/bin"}
@@ -56,7 +56,7 @@ def check_processor(home, compiler, work, target_home, *, ristretto=False):
         result = subprocess.run(command, cwd=work, env=env, timeout=120, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(result.stdout, end="", flush=True)
         result.check_returncode()
-        if "[Ristretto CodeMap] method=probe.Generate.next(int)" not in result.stdout:
+        if "[Ristretto CodeMap] method=probe.Generate.next(int) entryBCI=-1 " not in result.stdout:
             raise RuntimeError("Ristretto did not install code for the runtime-loaded annotation processor")
     else:
         run(*command, env=env)

@@ -44,8 +44,22 @@ cat > Payload.java <<'JAVA'
 package probe;
 
 public class Payload {
+    private final int[] terms;
+
+    private Payload(int x) {
+        terms = new int[]{x, x, x};
+    }
+
+    private int sum() {
+        int result = 0;
+        for (int term : terms) {
+            result += term;
+        }
+        return result;
+    }
+
     public static int compute(int x) {
-        return x * 3 + 1;
+        return new Payload(x).sum() + 1;
     }
 
     public static void run() {
@@ -61,6 +75,11 @@ public class Payload {
 JAVA
 "$home/bin/javac" -d payload module-info.java Payload.java
 timeout 120 ./launch -Djava.home="$home" --module-path="$work/payload" --add-modules=payload \
-    -XX:+JITXBatch -XX:JITCompileOnly=probe.Payload.compute -XX:+JITTraceCodeInstallations -XX:+JITPrintExceptions \
+    -XX:+JITXBatch -XX:+JITTraceCodeInstallations -XX:+JITPrintExceptions \
     probe.Payload 2>&1 | tee run.log
-grep -Fq '[Ristretto CodeMap] method=probe.Payload.compute(int)' run.log
+# The interpreter can still produce the correct sum after a compilation failure. Require
+# ordinary entries for all hot methods and a separate OSR entry for the single long loop.
+for method in 'compute(int)' '<init>(int)' 'sum()'; do
+    grep -Fq "[Ristretto CodeMap] method=probe.Payload.$method entryBCI=-1 " run.log
+done
+grep -Eq '\[Ristretto CodeMap\] method=probe\.Payload\.run\(\) entryBCI=[0-9]+ ' run.log
