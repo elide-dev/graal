@@ -311,6 +311,9 @@ final class GuestFeatureDispatchFeature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        // Platform features have selected the property implementation. Guest features can now
+        // register runtime defaults. Images without guest features install it at the end of setup.
+        GuestImageGeneratorSupport.installSystemProperties();
         JavaConstant duringSetupAccess = guestAccess.createHostProxy(access, duringSetupAccessType, duringSetupMappings);
         try {
             guestAccess.invoke(duringSetupForEachFeature, guestFeatureHandler, duringSetupAccess);

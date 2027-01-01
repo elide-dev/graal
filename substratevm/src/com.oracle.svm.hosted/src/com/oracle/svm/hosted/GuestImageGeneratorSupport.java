@@ -431,7 +431,7 @@ final class GuestImageGeneratorSupport {
     /** Keep run-time lookups and lazy suppliers in the image VM, with values selected by the builder. */
     static void installSystemProperties() {
         GuestAccess guest = GuestAccess.get();
-        if (guest.isFullyIsolated()) {
+        if (guest.isFullyIsolated() && !GuestImageSingletonSupport.contains(SystemPropertiesSupport.class)) {
             /*
              * Look up the properties registered during setup for this image. The run-time singleton
              * accessor folds to the compiled generator's own properties, including values it has
