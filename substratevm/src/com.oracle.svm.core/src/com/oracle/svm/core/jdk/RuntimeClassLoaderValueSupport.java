@@ -45,6 +45,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.internal.loader.ClassLoaderValue;
 import jdk.internal.loader.ClassLoaders;
@@ -82,10 +83,20 @@ public final class RuntimeClassLoaderValueSupport {
     private ConcurrentHashMap<ClassLoader, ConcurrentHashMap<?, ?>> classLoaderValueMaps = new ConcurrentHashMap<>();
 
     @UnknownObjectField(availability = AfterHostedUniverse.class) //
-    ClassLoaderValue<ServicesCatalog> servicesCatalogCLV = new ClassLoaderValue<>();
+    ClassLoaderValue<ServicesCatalog> servicesCatalogCLV = newRuntimeKey(ServicesCatalog.class);
 
     @UnknownObjectField(availability = AfterHostedUniverse.class) //
-    ClassLoaderValue<List<ModuleLayer>> moduleLayerCLV = new ClassLoaderValue<>();
+    ClassLoaderValue<List<ModuleLayer>> moduleLayerCLV = newRuntimeKey(ModuleLayer.class);
+
+    /** Give the two image-owned CLV keys distinct, reproducible buckets before their first use. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static <T> ClassLoaderValue<T> newRuntimeKey(Class<?> owner) {
+        ClassLoaderValue<T> key = new ClassLoaderValue<>();
+        GuestAccess access = GuestAccess.get();
+        int hash = owner.getName().hashCode() & Integer.MAX_VALUE;
+        access.getProviders().getConstantReflection().makeIdentityHashCode(access.getSnippetReflection().forObject(key), hash);
+        return key;
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     public void update(List<ModuleLayer> runtimeModuleLayers) {

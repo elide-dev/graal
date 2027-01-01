@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.MapCursor;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
@@ -206,11 +207,12 @@ public final class RuntimeOptionParser {
         COMPILE_ONLY
     }
 
-    /** All reachable options. */
-    private final EconomicMap<String, OptionDescriptor> options = ImageHeapMap.createNonLayeredMap();
-    /** Reachable options that require validation after parsing. */
+    /** Snapshot descriptors and validators by name, independent of parallel analysis discovery. */
+    private final EconomicMap<String, OptionDescriptor> options = ImageHeapMap.createNonLayeredMap(Equivalence.DEFAULT, Comparator.naturalOrder());
+    /** Validation stops at the first error, so its order must also be reproducible. */
     @SuppressWarnings("unchecked") //
-    private final AbstractImageHeapList<RuntimeOptionKey<?>> optionsWithAfterParsingValidation = (AbstractImageHeapList<RuntimeOptionKey<?>>) ImageHeapList.createGeneric(RuntimeOptionKey.class);
+    private final AbstractImageHeapList<RuntimeOptionKey<?>> optionsWithAfterParsingValidation = ImageHeapList.create(
+                    (Class<RuntimeOptionKey<?>>) (Class<?>) RuntimeOptionKey.class, Comparator.comparing(RuntimeOptionKey::getName));
 
     /**
      * Returns the singleton instance that is created during native image generation and stored in
