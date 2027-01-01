@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -732,12 +732,13 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         boolean checkGuards = model.generateAOT && hasAOTProvider();
         if (checkGuards) {
             b.statement("var current = bytecode");
-            b.startIf().string("current instanceof CachedBytecodeNode cached && cached.guards_ != null && !").startStaticCall(types.Assumption, "isValidAssumption").string("cached.guards_").end(
-                            2).startBlock();
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.statement("BYTECODE_UPDATER.compareAndSet(this, current, insert(current.cloneUninitialized(this)))");
-            b.statement("current = bytecode");
-            b.end();
+            for (String layout : cachedLayouts()) {
+                b.startIf().string("current instanceof " + layout + " cached && cached.guards_ != null && !").startStaticCall(types.Assumption, "isValidAssumption").string("cached.guards_").end(2).startBlock();
+                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+                b.statement("BYTECODE_UPDATER.compareAndSet(this, current, insert(current.cloneUninitialized(this)))");
+                b.statement("current = bytecode");
+                b.end();
+            }
         }
         b.startReturn().startCall("continueAt");
         b.string(checkGuards ? "current" : "bytecode");
@@ -1980,14 +1981,35 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         CodeTreeBuilder b = ex.createBuilder();
         b.startStatement().string("atomic(() -> ").startBlock();
         b.statement("var previous = this.bytecode");
-        b.startIf().string("previous instanceof CachedBytecodeNode cached").end().startBlock();
-        b.startIf().string("cached.prepared_").end().startBlock();
-        b.statement("return");
-        b.end();
-        emitThrowIllegalStateException(ex, b, "Cannot prepare an already cached bytecode root.");
-        b.end();
+        for (String layout : cachedLayouts()) {
+            b.startIf().string("previous instanceof " + layout + " cached").end().startBlock();
+            b.startIf().string("cached.prepared_").end().startBlock();
+            b.statement("return");
+            b.end();
+            emitThrowIllegalStateException(ex, b, "Cannot prepare an already cached bytecode root.");
+            b.end();
+        }
         String source = model.usesBoxingElimination() || hasAOTProvider() ? "previous.cloneUninitialized(this)" : "previous";
-        b.statement("var prepared = insert((CachedBytecodeNode) " + source + ".toCached(" + (model.usesBoxingElimination() ? "this.numLocals" : "") + "))");
+        b.statement("var candidate = insert(" + source + ".toCached(" + (model.usesBoxingElimination() ? "this.numLocals" : "") + "))");
+        for (String layout : cachedLayouts()) {
+            b.startIf().string("candidate instanceof " + layout + " prepared").end().startBlock();
+            emitPrepareCached(b);
+            b.end();
+        }
+        emitFence(b);
+        b.startIf().string("!BYTECODE_UPDATER.compareAndSet(this, previous, candidate)").end().startBlock();
+        emitThrowIllegalStateException(ex, b, "Bytecode changed during AOT preparation.");
+        b.end();
+        b.end().string(")").end();
+        b.startReturn().staticReference(ex.getReturnType(), "GENERIC").end();
+        return ex;
+    }
+
+    private List<String> cachedLayouts() {
+        return model.enableTailCallHandlers ? List.of("CachedBytecodeNode", "CachedBytecodeNodeTailCall") : List.of("CachedBytecodeNode");
+    }
+
+    private void emitPrepareCached(CodeTreeBuilder b) {
         var operations = model.getInstructions().stream().filter(i -> !i.isQuickening() && i.nodeData != null && i.getImmediate(ImmediateKind.NODE_PROFILE) != null).toList();
         if (!operations.isEmpty()) {
             b.statement("byte[] bc = prepared.bytecodes");
@@ -2021,13 +2043,6 @@ public final class BytecodeRootNodeElement extends AbstractElement {
             emitAOTPlan(b);
         }
         b.statement("prepared.prepared_ = true");
-        emitFence(b);
-        b.startIf().string("!BYTECODE_UPDATER.compareAndSet(this, previous, prepared)").end().startBlock();
-        emitThrowIllegalStateException(ex, b, "Bytecode changed during AOT preparation.");
-        b.end();
-        b.end().string(")").end();
-        b.startReturn().staticReference(ex.getReturnType(), "GENERIC").end();
-        return ex;
     }
 
     private CodeExecutableElement createPrepareForCompilation() {

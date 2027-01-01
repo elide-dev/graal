@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import com.oracle.truffle.api.Assumption;
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.RootCallTarget;
+import com.oracle.truffle.api.bytecode.BytecodeAOT;
 import com.oracle.truffle.api.bytecode.BytecodeConfig;
 import com.oracle.truffle.api.bytecode.BytecodeLocal;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
@@ -41,6 +42,7 @@ import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.GenerateAOT;
 import com.oracle.truffle.api.dsl.Specialization;
 import com.oracle.truffle.api.frame.FrameDescriptor;
+import com.oracle.truffle.api.frame.FrameSlotKind;
 import com.oracle.truffle.api.nodes.DirectCallNode;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
@@ -58,6 +60,10 @@ final class LinkedBytecode {
     static RootNode entry() {
         LINK.install(sum(0).getCallTarget());
         return entryRoot(LINK);
+    }
+
+    static LinkedLoop callee() {
+        return (LinkedLoop) LINK.snapshot().target().getRootNode();
     }
 
     static void replaceCallee() {
@@ -201,9 +207,19 @@ final class LinkedBytecode {
     }
 
     @GenerateAOT
-    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = AOTTestLanguage.class, enableQuickening = false, enableUncachedInterpreter = true)
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = AOTTestLanguage.class, enableQuickening = true, enableUncachedInterpreter = true,
+                    enableTailCallHandlers = true, defaultUncachedThreshold = "16", boxingEliminationTypes = {int.class, long.class, double.class, boolean.class})
     @OperationProxy(Add.class)
-    public abstract static class LinkedLoop extends RootNode implements BytecodeRootNode {
+    public abstract static class LinkedLoop extends RootNode implements BytecodeRootNode, BytecodeAOT.Provider {
+        final Assumption types = Assumption.create();
+
+        @Override
+        public final void prepareBytecode(BytecodeAOT facts) {
+            for (var local : facts.locals()) {
+                facts.local(local, FrameSlotKind.Int, types);
+            }
+        }
+
         @Override
         public String getName() {
             return "linkedLoop";

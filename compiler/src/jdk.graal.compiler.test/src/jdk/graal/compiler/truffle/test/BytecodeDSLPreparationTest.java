@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -266,7 +266,7 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
     }
 
     @GenerateAOT
-    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, boxingEliminationTypes = {int.class, boolean.class})
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, enableTailCallHandlers = true, boxingEliminationTypes = {int.class, boolean.class})
     public abstract static class TypedLoop extends RootNode implements BytecodeRootNode, BytecodeAOT.Provider {
         Consumer<BytecodeAOT> provider;
 
@@ -581,7 +581,8 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
     }
 
     @GenerateAOT
-    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, enableQuickening = false, enableUncachedInterpreter = true)
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, enableQuickening = true, enableUncachedInterpreter = true,
+                    enableTailCallHandlers = true, defaultUncachedThreshold = "16", boxingEliminationTypes = {int.class, long.class, double.class, boolean.class})
     @OperationProxy(Add.class)
     public abstract static class PreparedLoop extends RootNode implements BytecodeRootNode {
         protected PreparedLoop(BytecodeDSLTestLanguage language, FrameDescriptor.Builder descriptor) {

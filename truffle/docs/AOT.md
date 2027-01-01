@@ -41,7 +41,7 @@ The example is executable as mx unittest using `mx unittest AOTTutorial`.
 ## Preparing Bytecode DSL Roots on GraalVM
 
 To opt in, annotate a Bytecode DSL root with `@GenerateAOT`.
-Leave yielding, tag instrumentation, and tail call handlers disabled.
+You can enable tail call handlers. Leave yielding and tag instrumentation disabled.
 You can enable the uncached interpreter for ordinary execution.
 
 Finish linking before you request compilation.

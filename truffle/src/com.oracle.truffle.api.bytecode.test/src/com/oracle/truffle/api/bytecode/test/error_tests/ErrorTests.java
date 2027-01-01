@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -370,7 +370,7 @@ public class ErrorTests {
     }
 
     @ExpectError({
-                    "Bytecode DSL AOT preparation does not support yield, tag instrumentation or tail call handlers.",
+                    "Bytecode DSL AOT preparation does not support yield or tag instrumentation.",
                     "Bytecode DSL always generates a cached interpreter.",
                     "Set GenerateBytecode#enableUncachedInterpreter to generate an uncached interpreter.",
                     "Bytecode DSL interpreters do not support the GenerateInline annotation."
