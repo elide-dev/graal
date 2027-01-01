@@ -112,6 +112,46 @@ public class TruffleExceptionTest extends AbstractPolyglotTest {
     }
 
     @Test
+    public void testBoundedGuestStackWalk() {
+        class TraceRoot extends RootNode {
+            final boolean counted;
+            final CallTarget next;
+
+            TraceRoot(boolean counted, CallTarget next) {
+                super(null);
+                this.counted = counted;
+                this.next = next;
+            }
+
+            @Override
+            protected boolean countsTowardsStackTraceLimit() {
+                return counted;
+            }
+
+            @Override
+            public Object execute(VirtualFrame frame) {
+                if (next != null) {
+                    return next.call(frame.getArguments());
+                }
+                int limit = (int) frame.getArguments()[0];
+                return TruffleStackTrace.getStackTrace(new AbstractTruffleException("test", null, limit, this) {
+                    private static final long serialVersionUID = 1L;
+                });
+            }
+        }
+        CallTarget leaf = new TraceRoot(true, null).getCallTarget();
+        CallTarget internal = new TraceRoot(false, leaf).getCallTarget();
+        CallTarget caller = new TraceRoot(true, internal).getCallTarget();
+        CallTarget outer = new TraceRoot(true, caller).getCallTarget();
+        for (int limit : new int[]{0, 1, 2, 3, -1}) {
+            List<?> frames = (List<?>) outer.call(limit);
+            List<CallTarget> targets = frames.stream().map(element -> (CallTarget) ((TruffleStackTraceElement) element).getTarget()).toList();
+            int size = limit < 0 ? 4 : limit > 1 ? limit + 1 : limit;
+            Assert.assertEquals(List.of(leaf, internal, caller, outer).subList(0, size), targets);
+        }
+    }
+
+    @Test
     public void testTruffleException() {
         setupEnv(createContext(verifyingHandler), new ProxyLanguage() {
             @Override
