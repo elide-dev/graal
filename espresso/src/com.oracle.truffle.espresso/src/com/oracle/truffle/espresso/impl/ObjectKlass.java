@@ -299,12 +299,15 @@ public final class ObjectKlass extends Klass implements AttributedElement {
     StaticObject getStaticsImpl() {
         StaticObject result = this.statics;
         if (result == null) {
-            CompilerDirectives.transferToInterpreterAndInvalidate();
+            if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+            }
             result = createStatics();
         }
         return result;
     }
 
+    @TruffleBoundary
     private synchronized StaticObject createStatics() {
         CompilerAsserts.neverPartOfCompilation();
         StaticObject result = this.statics;
@@ -2022,12 +2025,17 @@ public final class ObjectKlass extends Klass implements AttributedElement {
         private HierarchyInfo getHierarchyInfo() {
             HierarchyInfo info = hierarchyInfo;
             if (info == null) {
-                CompilerDirectives.transferToInterpreterAndInvalidate();
-                info = hierarchyInfo = updateHierarchyInfo();
+                // A shared type check can encounter a new class on every call. Only a
+                // constant receiver can have the empty cache folded into compiled code.
+                if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                    CompilerDirectives.transferToInterpreterAndInvalidate();
+                }
+                info = updateHierarchyInfo();
             }
             return info;
         }
 
+        @TruffleBoundary
         private HierarchyInfo updateHierarchyInfo() {
             int depth = superKlass == null ? 0 : superKlass.getHierarchyDepth() + 1;
 
@@ -2041,7 +2049,7 @@ public final class ObjectKlass extends Klass implements AttributedElement {
                 System.arraycopy(superKlassTypes, 0, supertypes, 0, depth);
                 supertypes[depth] = this.getKlass();
             }
-            return new HierarchyInfo(supertypes, depth, iKlassTable);
+            return hierarchyInfo = new HierarchyInfo(supertypes, depth, iKlassTable);
         }
 
         public String getSourceFile() {

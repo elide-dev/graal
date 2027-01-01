@@ -623,21 +623,13 @@ public abstract class Klass extends ContextAccessImpl implements KlassRef, Truff
     public Class<?> getDispatch() {
         Class<?> result = dispatch;
         if (result == null) {
-            CompilerDirectives.transferToInterpreterAndInvalidate();
-            if (getMeta().getContext().metaInitialized()) {
-                result = getMeta().resolveDispatch(this);
-                dispatch = result;
-                dispatchId = InteropKlassesDispatch.dispatchToId(result);
-            } else {
-                /*
-                 * Meta is not fully initialized: return the generic interop, without updating the
-                 * dispatch cache. This is fine, as we are not expecting any meaningful interop
-                 * until context is fully initialized.
-                 */
-                if (isPrimitive()) {
-                    return BaseInterop.class;
-                }
-                return EspressoInterop.class;
+            if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+            }
+            initializeDispatch();
+            result = dispatch;
+            if (result == null) {
+                return isPrimitive() ? BaseInterop.class : EspressoInterop.class;
             }
         }
         return result;
@@ -646,23 +638,26 @@ public abstract class Klass extends ContextAccessImpl implements KlassRef, Truff
     public int getDispatchId() {
         int result = dispatchId;
         if (result == -1) {
-            CompilerDirectives.transferToInterpreterAndInvalidate();
-            if (getMeta().getContext().metaInitialized()) {
-                dispatch = getMeta().resolveDispatch(this);
-                result = dispatchId = InteropKlassesDispatch.dispatchToId(dispatch);
-            } else {
-                /*
-                 * Meta is not fully initialized: return the generic interop, without updating the
-                 * dispatch cache. This is fine, as we are not expecting any meaningful interop
-                 * until context is fully initialized.
-                 */
-                if (isPrimitive()) {
-                    return InteropKlassesDispatch.BASE_INTEROP_ID;
-                }
-                return InteropKlassesDispatch.ESPRESSO_INTEROP_ID;
+            if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+            }
+            initializeDispatch();
+            result = dispatchId;
+            if (result == -1) {
+                return isPrimitive() ? InteropKlassesDispatch.BASE_INTEROP_ID : InteropKlassesDispatch.ESPRESSO_INTEROP_ID;
             }
         }
         return result;
+    }
+
+    @TruffleBoundary
+    private void initializeDispatch() {
+        // Do not cache the generic dispatch used during bootstrap.
+        if (getMeta().getContext().metaInitialized()) {
+            Class<?> result = getMeta().resolveDispatch(this);
+            dispatch = result;
+            dispatchId = InteropKlassesDispatch.dispatchToId(result);
+        }
     }
 
     // endregion Interop
@@ -922,6 +917,7 @@ public abstract class Klass extends ContextAccessImpl implements KlassRef, Truff
         return result;
     }
 
+    @TruffleBoundary
     private @JavaType(String.class) StaticObject computeTypeName() {
         CompilerAsserts.neverPartOfCompilation();
         if (!isArray()) {
@@ -937,7 +933,9 @@ public abstract class Klass extends ContextAccessImpl implements KlassRef, Truff
 
     public final @JavaType(String.class) StaticObject getGuestTypeName() {
         if (typeName == null) {
-            CompilerDirectives.transferToInterpreterAndInvalidate();
+            if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+            }
             typeName = computeTypeName();
         }
         assert checkTypeName(typeName);
@@ -978,12 +976,15 @@ public abstract class Klass extends ContextAccessImpl implements KlassRef, Truff
     public final ArrayKlass getArrayKlass(boolean create) {
         ArrayKlass result = this.arrayKlass;
         if (result == null && create) {
-            CompilerDirectives.transferToInterpreterAndInvalidate();
+            if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+            }
             result = createArrayKlass();
         }
         return result;
     }
 
+    @TruffleBoundary
     private synchronized ArrayKlass createArrayKlass() {
         CompilerAsserts.neverPartOfCompilation();
         ArrayKlass result = this.arrayKlass;

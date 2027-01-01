@@ -2098,18 +2098,20 @@ public final class Method extends Member<Signature> implements MethodRef, Truffl
         private int getCodeInfo() {
             int localInfo = methodInfo;
             if ((localInfo & CODE_FLAGS_READY) == 0) {
-                CompilerDirectives.transferToInterpreterAndInvalidate();
-                int codeInfo;
-                if (codeAttribute == null) {
-                    codeInfo = CODE_FLAGS_READY;
-                } else {
-                    codeInfo = computeCodeInfo(codeAttribute.getOriginalCode());
+                if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                    CompilerDirectives.transferToInterpreterAndInvalidate();
                 }
-                assert (codeInfo & CODE_FLAGS_READY) != 0;
-                localInfo |= codeInfo;
-                methodInfo = localInfo;
+                localInfo = initializeCodeInfo();
             }
             return localInfo;
+        }
+
+        @TruffleBoundary
+        private int initializeCodeInfo() {
+            int codeInfo = codeAttribute == null ? CODE_FLAGS_READY : computeCodeInfo(codeAttribute.getOriginalCode());
+            assert (codeInfo & CODE_FLAGS_READY) != 0;
+            methodInfo |= codeInfo;
+            return methodInfo;
         }
 
         private static int computeCodeInfo(byte[] code) {
