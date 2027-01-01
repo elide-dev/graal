@@ -194,8 +194,9 @@ public final class StringFormatPhase extends BasePhase<Providers> {
         if (!locale.isJavaConstant()) {
             return false;
         }
-        Object localeObject = providers.getSnippetReflection().asObject(Object.class, locale.asJavaConstant());
-        return localeObject == null || localeObject instanceof Locale;
+        // Validate the constant in its own VM. Espresso locales cannot be materialized by the builder.
+        var constant = locale.asJavaConstant();
+        return constant.isNull() || providers.getMetaAccess().lookupJavaType(Locale.class).isInstance(constant);
     }
 
     /**
