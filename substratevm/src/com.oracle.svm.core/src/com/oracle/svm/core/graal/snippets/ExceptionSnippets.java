@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,6 +30,7 @@ import static jdk.graal.compiler.nodes.UnreachableNode.unreachable;
 
 import java.util.Map;
 
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.Pointer;
@@ -38,7 +39,9 @@ import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.nodes.ReadExceptionObjectNode;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.snippets.ExceptionUnwind;
 
@@ -88,19 +91,40 @@ public final class ExceptionSnippets extends SubstrateTemplates implements Snipp
 
     @SuppressWarnings("unused")
     public static void registerLowerings(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
-        new ExceptionSnippets(options, providers, lowerings);
+        new ExceptionSnippets(options, providers, lowerings, null);
     }
 
     private final SnippetInfo unwind;
 
-    private ExceptionSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static SnippetInfo getRuntimeSnippet(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        return lowerings.get(UnwindNode.class) instanceof UnwindLowering lowering ? lowering.snippetInfo() : null;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void registerGuestLowerings(RuntimeConfiguration runtimeConfig, SnippetInfo unwind, boolean loadExceptionObject) {
+        Providers providers = runtimeConfig.getProviders();
+        var lowerings = ((SubstrateLoweringProvider) providers.getLowerer()).getLowerings();
+        if (loadExceptionObject) {
+            lowerings.put(LoadExceptionObjectNode.class, new LoadExceptionObjectLowering());
+        }
+        if (unwind != null) {
+            new ExceptionSnippets(RuntimeOptionValues.singleton().get(), providers, lowerings, unwind);
+        }
+    }
+
+    private ExceptionSnippets(OptionValues options, Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, SnippetInfo registeredSnippet) {
         super(options, providers);
 
-        this.unwind = snippet(providers, ExceptionSnippets.class, "unwindSnippet");
+        this.unwind = registeredSnippet != null ? registeredSnippet : snippet(providers, ExceptionSnippets.class, "unwindSnippet");
         lowerings.put(UnwindNode.class, new UnwindLowering());
     }
 
     protected class UnwindLowering implements NodeLoweringProvider<UnwindNode> {
+        @Platforms(Platform.HOSTED_ONLY.class)
+        SnippetInfo snippetInfo() {
+            return unwind;
+        }
 
         @Override
         public void lower(UnwindNode node, LoweringTool tool) {

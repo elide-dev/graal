@@ -38,6 +38,7 @@ import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateBasicLoweringProvider;
 import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
+import com.oracle.svm.core.graal.snippets.ExceptionSnippets;
 import com.oracle.svm.core.graal.snippets.NonSnippetLowerings;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldSnippets;
 import com.oracle.svm.core.graal.snippets.SafepointSnippets;
@@ -54,6 +55,7 @@ import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode;
 import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode.BytecodeExceptionKind;
+import jdk.graal.compiler.nodes.java.LoadExceptionObjectNode;
 import jdk.graal.compiler.nodes.spi.SnippetParameterInfo;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.vm.ci.meta.JavaConstant;
@@ -100,6 +102,12 @@ final class GuestCompilerLowerings {
         var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
         guest.invokeStatic(common, config, verifyError, JavaConstant.forBoolean(SubstrateOptions.useClosedTypeWorld()), JavaConstant.forBoolean(SubstrateOptions.useClosedTypeWorldHubLayout()),
                         JavaConstant.forBoolean(SubstrateOptions.useRelativeCodePointers()));
+        // A call across a Truffle boundary can retain an exception edge even without a bytecode
+        // exception. Only the LIR backend reads the exception from the fixed return register.
+        boolean loadExceptionObject = source.getLowerings().get(LoadExceptionObjectNode.class) instanceof ExceptionSnippets.LoadExceptionObjectLowering;
+        var unwind = transfer.snippet(ExceptionSnippets.getRuntimeSnippet(source.getLowerings()), Map.of());
+        var handling = guest.lookupMethod(guest.lookupType(ExceptionSnippets.class), "registerGuestLowerings", RuntimeConfiguration.class, SnippetInfo.class, boolean.class);
+        guest.invokeStatic(handling, config, unwind, JavaConstant.forBoolean(loadExceptionObject));
         if (source.getLowerings().containsKey(BytecodeExceptionNode.class)) {
             var exceptions = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.class), "registerGuestExceptionLowerings", RuntimeConfiguration.class, EnumMap.class, EnumMap.class);
             guest.invokeStatic(exceptions, config, transfer.exceptionDescriptors(source, BytecodeExceptionNode.class), transfer.exceptionDescriptors(source, ThrowBytecodeExceptionNode.class));
