@@ -66,7 +66,7 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.CompilationIdentifier;
-import jdk.graal.compiler.core.gen.NodeLIRBuilder;
+import jdk.graal.compiler.core.gen.NodeMatchRules;
 import jdk.graal.compiler.core.match.MatchRuleRegistry;
 import jdk.graal.compiler.core.match.MatchStatement;
 import jdk.graal.compiler.debug.DebugContext;
@@ -316,7 +316,7 @@ final class Target_jdk_graal_compiler_debug_KeyRegistry {
 final class Target_jdk_graal_compiler_core_match_MatchRuleRegistry {
 
     @Substitute
-    public static EconomicMap<Class<? extends Node>, List<MatchStatement>> lookup(Class<? extends NodeLIRBuilder> theClass, @SuppressWarnings("unused") OptionValues options,
+    public static EconomicMap<Class<? extends Node>, List<MatchStatement>> lookup(Class<? extends NodeMatchRules> theClass, @SuppressWarnings("unused") OptionValues options,
                     @SuppressWarnings("unused") DebugContext debug) {
         EconomicMap<Class<? extends Node>, List<MatchStatement>> result = GraalCompilerSupport.get().matchRuleRegistry.get(theClass);
         if (result == null) {

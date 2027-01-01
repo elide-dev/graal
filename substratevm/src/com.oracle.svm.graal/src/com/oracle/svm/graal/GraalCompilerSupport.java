@@ -26,17 +26,17 @@ package com.oracle.svm.graal;
 
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 
 import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature.DuringAnalysisAccess;
 
+import com.oracle.svm.core.graal.GraalConfiguration;
+import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -60,22 +60,9 @@ import jdk.graal.compiler.phases.BasePhase;
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public class GraalCompilerSupport {
 
-    /* Use the name for bucket placement only. Different loaders can define the same name. */
-    private static final Equivalence PHASE_CLASS = new Equivalence() {
-        @Override
-        public boolean equals(Object a, Object b) {
-            return a == b;
-        }
-
-        @Override
-        public int hashCode(Object key) {
-            return ((Class<?>) key).getName().hashCode();
-        }
-    };
-
     public final EconomicMap<Class<?>, NodeClass<?>> nodeClasses = ImageHeapMap.create("nodeClasses");
     public final EconomicMap<Class<?>, LIRInstructionClass<?>> instructionClasses = ImageHeapMap.create("instructionClasses");
-    public HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>> matchRuleRegistry;
+    public EconomicMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>> matchRuleRegistry;
 
     protected EconomicMap<Class<?>, BasePhase.BasePhaseStatistics> basePhaseStatistics;
     protected EconomicMap<Class<?>, LIRPhase.LIRPhaseStatistics> lirPhaseStatistics;
@@ -89,18 +76,31 @@ public class GraalCompilerSupport {
         }
     }
 
-    public HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>> getMatchRuleRegistry() {
-        return matchRuleRegistry;
-    }
-
-    public void setMatchRuleRegistry(HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>> matchRuleRegistry) {
-        this.matchRuleRegistry = matchRuleRegistry;
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void initializeMatchRuleRegistry(GraalConfiguration configuration) {
+        var registry = new HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>>();
+        configuration.populateMatchRuleRegistry(registry);
+        matchRuleRegistry = EconomicMap.create(ClassKeyEquivalence.INSTANCE, registry.size());
+        var ruleClasses = new ArrayList<>(registry.keySet());
+        ruleClasses.sort(ClassKeyEquivalence.order());
+        for (var ruleClass : ruleClasses) {
+            var rules = registry.get(ruleClass);
+            var nodeTypes = new ArrayList<Class<? extends Node>>(rules.size());
+            rules.getKeys().forEach(nodeTypes::add);
+            nodeTypes.sort(ClassKeyEquivalence.order());
+            var ordered = EconomicMap.<Class<? extends Node>, List<MatchStatement>> create(ClassKeyEquivalence.INSTANCE, rules.size());
+            for (var nodeType : nodeTypes) {
+                // Subclass rules precede inherited rules. Keep each list in match order.
+                ordered.put(nodeType, rules.get(nodeType));
+            }
+            matchRuleRegistry.put(ruleClass, ordered);
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static void allocatePhaseStatisticsCache() {
-        GraalCompilerSupport.get().basePhaseStatistics = ImageHeapMap.create(PHASE_CLASS, "basePhaseStatistics", Comparator.comparing(Class::getName));
-        GraalCompilerSupport.get().lirPhaseStatistics = ImageHeapMap.create(PHASE_CLASS, "lirPhaseStatistics", Comparator.comparing(Class::getName));
+        GraalCompilerSupport.get().basePhaseStatistics = ImageHeapMap.create(ClassKeyEquivalence.INSTANCE, "basePhaseStatistics", ClassKeyEquivalence.order());
+        GraalCompilerSupport.get().lirPhaseStatistics = ImageHeapMap.create(ClassKeyEquivalence.INSTANCE, "lirPhaseStatistics", ClassKeyEquivalence.order());
     }
 
     /* Invoked once for every class that is reachable in the native image. */

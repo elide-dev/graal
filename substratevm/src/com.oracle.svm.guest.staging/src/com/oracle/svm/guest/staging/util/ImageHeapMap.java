@@ -118,8 +118,13 @@ public final class ImageHeapMap {
      */
     @Platforms(Platform.HOSTED_ONLY.class) //
     public static <K, V> EconomicMap<K, V> createNonLayeredMap(Equivalence strategy) {
+        return createNonLayeredMap(strategy, null);
+    }
+
+    /** As {@link #createNonLayeredMap(Equivalence)}, optionally sorting each snapshot by key. */
+    public static <K, V> EconomicMap<K, V> createNonLayeredMap(Equivalence strategy, Comparator<? super K> order) {
         VMError.guarantee(!BuildPhaseProvider.isAnalysisFinished(), "Trying to create an ImageHeapMap after analysis.");
-        return HostedImageHeapMap.create(strategy, null, false);
+        return HostedImageHeapMap.create(strategy, null, false, order);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class) //

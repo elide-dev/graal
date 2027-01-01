@@ -29,6 +29,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -37,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.graalvm.collections.EconomicMap;
 import org.junit.Test;
 
+import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.guest.staging.util.ImageHeapMap.HostedImageHeapMap;
 
 public class ImageHeapMapTest {
@@ -69,5 +71,44 @@ public class ImageHeapMapTest {
         assertEquals(2, snapshot.size());
         assertEquals(1, snapshot.get("x"));
         assertEquals(2, snapshot.get("X"));
+    }
+
+    private static final class TestLoader extends ClassLoader {
+        TestLoader(String name) {
+            super(name, ImageHeapMapTest.class.getClassLoader());
+        }
+
+        Class<?> define(byte[] bytes) {
+            return defineClass(null, bytes, 0, bytes.length);
+        }
+    }
+
+    @Test
+    public void classSnapshotsKeepSameNamedClassesDistinct() throws IOException {
+        byte[] bytes;
+        try (var in = ImageHeapMapTest.class.getResourceAsStream("ImageHeapMapTest.class")) {
+            bytes = in.readAllBytes();
+        }
+        var first = new TestLoader("first").define(bytes);
+        var last = new TestLoader("last").define(bytes);
+        var other = new TestLoader("last").define(bytes);
+        var order = ClassKeyEquivalence.order();
+        assertTrue(order.compare(first, last) < 0);
+        assertEquals(0, order.compare(last, other));
+        assertEquals(ClassKeyEquivalence.INSTANCE.hashCode(first), ClassKeyEquivalence.INSTANCE.hashCode(last));
+
+        var snapshot = EconomicMap.<Object, Object> create(ClassKeyEquivalence.INSTANCE);
+        var hosted = new HostedImageHeapMap<Class<?>, Object>(new ConcurrentHashMap<>(), snapshot, snapshot, order);
+        // Include enough keys to exercise hashed lookup and collision chains.
+        for (Class<?> key : List.of(last, other, String.class, Integer.class, Long.class, Byte.class, Boolean.class, Double.class)) {
+            hosted.put(key, key);
+        }
+        hosted.update();
+        hosted.put(first, first);
+        hosted.update();
+        assertEquals(9, snapshot.size());
+        for (var key : hosted.getKeys()) {
+            assertSame(key, snapshot.get(key));
+        }
     }
 }

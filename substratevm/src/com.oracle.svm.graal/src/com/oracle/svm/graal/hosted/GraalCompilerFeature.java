@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.graal.hosted;
 
-import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -141,7 +140,6 @@ public class GraalCompilerFeature implements InternalFeature {
 
         GraalCompilerSupport.allocatePhaseStatisticsCache();
 
-        GraalCompilerSupport.get().setMatchRuleRegistry(new HashMap<>());
-        GraalConfiguration.runtimeInstance().populateMatchRuleRegistry(GraalCompilerSupport.get().getMatchRuleRegistry());
+        GraalCompilerSupport.get().initializeMatchRuleRegistry(GraalConfiguration.runtimeInstance());
     }
 }
