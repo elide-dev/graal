@@ -27,10 +27,12 @@ package com.oracle.svm.core.reflect.proxy;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -44,10 +46,10 @@ import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
-import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
+import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -73,7 +75,7 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
 
         private final Class<?>[] interfaces;
 
-        private ProxyCacheKey(Class<?>... interfaces) {
+        ProxyCacheKey(Class<?>... interfaces) {
             this.interfaces = interfaces;
         }
 
@@ -88,17 +90,20 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
 
         @Override
         public int hashCode() {
-            if (ImageLayerBuildingSupport.buildingImageLayer()) {
-                /*
-                 * The hash code cannot be computed using the interfaces' hash code in Layered Image
-                 * because the hash code of classes cannot be injected in the application layer.
-                 * This causes the internal structure of the proxyCache to be unusable in the
-                 * application layer.
-                 */
-                return Arrays.hashCode(Arrays.stream(interfaces).map(Class::getName).toArray());
-            } else {
-                return Arrays.hashCode(interfaces);
+            // Match Arrays.hashCode on the names without allocating an intermediate array.
+            // Class identity hashes vary across builds and cannot be injected across layers.
+            int hash = 1;
+            for (Class<?> intf : interfaces) {
+                hash = 31 * hash + intf.getName().hashCode();
             }
+            return hash;
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        static Comparator<ProxyCacheKey> order() {
+            // Interface order is part of a proxy's identity. Only sort the cache entries.
+            var classOrder = ClassKeyEquivalence.order();
+            return (a, b) -> Arrays.compare(a.interfaces, b.interfaces, classOrder);
         }
 
         @Override
@@ -107,7 +112,7 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
         }
     }
 
-    private final EconomicMap<ProxyCacheKey, Object> proxyCache = ImageHeapMap.create("proxyCache");
+    private final EconomicMap<ProxyCacheKey, Object> proxyCache = ImageHeapMap.create(Equivalence.DEFAULT, "proxyCache", ProxyCacheKey.order());
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     private final Function<Class<?>, ClassLoader> loaderAccessor;
