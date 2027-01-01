@@ -478,6 +478,8 @@ public class NativeImageGeneratorRunner {
             addExports.add("java.base/sun.net.www.protocol.file=org.graalvm.nativeimage.builder");
             // JRTSupport supplies resource wrappers for the JDK loader.
             addExports.add("java.base/jdk.internal.loader=org.graalvm.nativeimage.builder");
+            // Runtime boot-layer augmentation resolves and patches modules in the application VM.
+            addExports.add("java.base/jdk.internal.module=org.graalvm.nativeimage.builder");
             // Guest locale data comes from the JDK providers and their resource bundle parents.
             addExports.add("java.base/jdk.internal.access=org.graalvm.nativeimage.builder");
             addExports.add("java.base/sun.util.locale.provider=org.graalvm.nativeimage.builder");
