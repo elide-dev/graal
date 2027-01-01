@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -115,7 +115,8 @@ final class TStringConstants {
     }
 
     static void truffleSafePointPoll(Node location, int loopCount) {
-        // poll once in a million iterations to reduce overhead
+        // Pass the number of completed iterations, starting at one. An absolute index can
+        // cross a poll boundary (including zero) even on the first iteration.
         if ((loopCount & 0xf_ffff) == 0) {
             truffleSafePointPollNow(location, 0x10_0000);
         }

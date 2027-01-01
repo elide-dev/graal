@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -218,6 +218,7 @@ import com.oracle.svm.hosted.code.NativeMethodSubstitutionProcessor;
 import com.oracle.svm.hosted.code.RestrictHeapAccessCalleesImpl;
 import com.oracle.svm.hosted.code.SnippetCompilationPolicy;
 import com.oracle.svm.hosted.diagnostic.HostedHeapDumpHandler;
+import com.oracle.svm.hosted.heap.ImageHeapLayoutProfile;
 import com.oracle.svm.hosted.heap.ObservableImageHeapMapProviderImpl;
 import com.oracle.svm.hosted.heap.SVMImageHeapScanner;
 import com.oracle.svm.hosted.heap.SVMImageHeapVerifier;
@@ -760,6 +761,7 @@ public class NativeImageGenerator {
             featureHandler.forEachFeature(feature -> feature.beforeCompilation(beforeCompilationConfig));
 
             BuildPhaseProviderImpl.markReadyForCompilation();
+            ImageHeapLayoutProfile.reportCoverage(hUniverse);
 
             NativeImageCodeCache codeCache;
             try (StopTimer _ = TimerCollection.createTimerAndStart(TimerCollection.Registry.COMPILE_TOTAL)) {
@@ -934,9 +936,10 @@ public class NativeImageGenerator {
     }
 
     protected ImageHeapLayoutInfo layoutNativeImageHeap(NativeImageHeap heap) {
-        ImageHeapObjectSorter objectSorter = ImageSingletons.lookup(ImageHeapObjectSorter.class);
+        ImageHeapObjectSorter objectSorter = ImageHeapLayoutProfile.wrap(ImageSingletons.lookup(ImageHeapObjectSorter.class), heap);
         ImageHeapLayoutInfo heapLayout = heap.getLayouter().layout(heap, SubstrateOptions.getPageSize(), objectSorter, ImageHeapLayouter.ImageHeapLayouterCallback.NONE);
         objectSorter.afterHeapLayout();
+        ImageHeapLayoutProfile.writeReport(heap, heapLayout, objectSorter);
         return heapLayout;
     }
 

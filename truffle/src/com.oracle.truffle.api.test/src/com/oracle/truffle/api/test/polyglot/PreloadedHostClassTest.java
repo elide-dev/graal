@@ -235,7 +235,7 @@ public class PreloadedHostClassTest extends AbstractPolyglotTest {
     }
 
     @Test
-    public void testInnerContextInheritanceAndRestriction() throws InteropException {
+    public void testInnerContextInheritanceAndRestriction() {
         setupEnv(Context.newBuilder().allowAllAccess(true).allowPreloadedHostClasses(AllowedHostClass.class).build());
 
         AtomicInteger checks = new AtomicInteger();

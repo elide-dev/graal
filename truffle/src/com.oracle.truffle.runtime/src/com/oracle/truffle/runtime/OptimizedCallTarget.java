@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -188,6 +188,53 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
      * real call to the call target.
      */
     private int callAndLoopCount;
+    /* Lazily allocated only for progress gating or detailed compilation tracing. */
+    private volatile InstalledProfile installedProfile;
+
+    private static class InstalledProfile {
+        final int floor;
+
+        InstalledProfile(int floor) {
+            this.floor = floor;
+        }
+    }
+
+    /** Per-install diagnostics. Like callCount, these counters are approximate under sharing. */
+    private static final class TracedProfile extends InstalledProfile {
+        final int tier;
+        final long installed = System.nanoTime();
+        long firstEntry;
+        long entries;
+        long inlined;
+
+        @TruffleBoundary
+        void recordFirstEntry() {
+            firstEntry = System.nanoTime();
+        }
+
+        TracedProfile(int floor, int tier) {
+            super(floor);
+            this.tier = tier;
+        }
+    }
+
+    private boolean hasFreshProgress(int count) {
+        if (engine.firstTierMinProgress == 0) {
+            return true;
+        }
+        InstalledProfile profile = installedProfile;
+        return profile == null || count >= profile.floor;
+    }
+
+    public final String getCompilationTraceDetails() {
+        String counters = "|Calls " + callCount + "|CallsAndLoops " + callAndLoopCount + "|Installs " + successfulCompilationsCount + "|OSR " + isOSR();
+        if (installedProfile instanceof TracedProfile profile) {
+            long delay = profile.firstEntry == 0 ? -1 : (profile.firstEntry - profile.installed) / 1000;
+            return counters + "|InstalledTier " + profile.tier + "|Entries " + profile.entries + "|InlinedEntries " + profile.inlined + "|FirstEntryUs " + delay;
+        }
+        return counters;
+    }
+
     private int highestCompiledTier = 0;
 
     final void compiledTier(int tier) {
@@ -549,6 +596,7 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
     public final void resetCompilationProfile() {
         this.callCount = 0;
         this.callAndLoopCount = 0;
+        this.installedProfile = null;
         this.successfulCompilationsCount = 0;
     }
 
@@ -869,7 +917,8 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
                          */
                         && !aotShadow //
                         && intCallCount >= engine.callThresholdInInterpreter //
-                        && intLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInInterpreter); //
+                        && intLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInInterpreter) //
+                        && hasFreshProgress(intLoopCallCount);
     }
 
     public static int scaledThreshold(int callAndLoopThresholdInInterpreter) {
@@ -922,7 +971,8 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
         if (firstTierCallCount >= engine.callThresholdInFirstTier //
                         && firstTierLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInFirstTier) //
                         && !compilationFailed //
-                        && !isSubmittedForCompilation()) {
+                        && !isSubmittedForCompilation() //
+                        && hasFreshProgress(firstTierLoopCallCount)) {
             return lastTierCompile();
         }
         return false;
@@ -995,6 +1045,15 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
     }
 
     private Object executeRootNode(VirtualFrame frame, CompilationState tier) {
+        if (engine.traceCompilationDetails && tier.isCompiled() && installedProfile instanceof TracedProfile profile) {
+            if (tier.isCompilationRoot()) {
+                if (profile.entries++ == 0) {
+                    profile.recordFirstEntry();
+                }
+            } else {
+                profile.inlined++;
+            }
+        }
         try {
             try {
                 return rootNode.execute(frame);
@@ -1608,6 +1667,19 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
 
     @Override
     public void onCompilationSuccess(int compilationTier, boolean lastTier) {
+        int floor = 0;
+        if (!lastTier && engine.firstTierMinProgress > 0 && !isOSR()) {
+            // Account for work done while the first tier was queued. Preserve cumulative counts
+            // for queue priority and stop at counter saturation so promotion remains possible.
+            floor = (int) Math.min(Integer.MAX_VALUE, (long) callAndLoopCount + engine.firstTierMinProgress);
+        }
+        // Retain the same floor on early invalidation. Do not restart the interval on invalidation.
+        // Last-tier installations discard it, because their execution does not update loop counts.
+        if (engine.traceCompilationDetails) {
+            installedProfile = new TracedProfile(floor, compilationTier);
+        } else if (floor != 0 || installedProfile != null) {
+            installedProfile = floor == 0 ? null : new InstalledProfile(floor);
+        }
         successfulCompilationsCount++;
     }
 

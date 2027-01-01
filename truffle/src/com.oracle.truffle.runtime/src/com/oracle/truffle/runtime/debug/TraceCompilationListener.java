@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -56,6 +56,7 @@ import com.oracle.truffle.compiler.TruffleCompilerListener.GraphInfo;
 import com.oracle.truffle.runtime.AbstractCompilationTask;
 import com.oracle.truffle.runtime.AbstractGraalTruffleRuntimeListener;
 import com.oracle.truffle.runtime.CompilationTask;
+import com.oracle.truffle.runtime.EngineData;
 import com.oracle.truffle.runtime.FixedPointMath;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedDirectCallNode;
@@ -224,7 +225,18 @@ public final class TraceCompilationListener extends AbstractGraalTruffleRuntimeL
     }
 
     private void log(OptimizedCallTarget target, String message) {
-        runtime.log(target, message);
+        runtime.log(target, target.engine.traceCompilationDetails ? message + target.getCompilationTraceDetails() : message);
+    }
+
+    @Override
+    public void onEngineClosed(EngineData runtimeData) {
+        if (runtimeData.traceCompilationDetails) {
+            for (OptimizedCallTarget target : runtimeData.getCallTargets()) {
+                if (target.getSuccessfulCompilationCount() > 0) {
+                    log(target, String.format("opt exit   " + TARGET_FORMAT, target.engineId(), target.id, safeTargetName(target)));
+                }
+            }
+        }
     }
 
     @Override

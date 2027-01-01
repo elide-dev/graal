@@ -760,7 +760,7 @@ final class TStringInternalNodes {
                     }
                     cpi++;
                 }
-                TStringConstants.truffleSafePointPoll(node, i + 1);
+                TStringConstants.truffleSafePointPoll(node, i - extraOffsetRaw + 1);
             }
             return atEnd(lengthA, extraOffsetRaw, index, isLength, cpi);
         }
@@ -777,7 +777,7 @@ final class TStringInternalNodes {
                     }
                     cpi++;
                 }
-                TStringConstants.truffleSafePointPoll(node, i + 1);
+                TStringConstants.truffleSafePointPoll(node, i - extraOffsetRaw + 1);
             }
             return atEnd(lengthA, extraOffsetRaw, index, isLength, cpi);
         }
@@ -1830,6 +1830,7 @@ final class TStringInternalNodes {
             int codePointLength = a.codePointLength();
             byte[] stateMachine = Encodings.UTF_8_STATE_MACHINE;
             int i = 0;
+            int loopCount = 0;
             while (i < lengthA) {
                 int b = readS0(arrayA, offsetA, lengthA, i++);
                 int type = stateMachine[b];
@@ -1849,7 +1850,7 @@ final class TStringInternalNodes {
                     lastErrorPos = i;
                     lastCodePointPos = i;
                 }
-                TStringConstants.truffleSafePointPoll(node, i);
+                TStringConstants.truffleSafePointPoll(node, ++loopCount);
             }
             length = utf8CopyValidRegion(node, arrayA, offsetA, outOfMemoryProfile, isLarge, buffer, length, lastCodePointPos, lastErrorPos);
             if (lastCodePointPos != lengthA && lastErrorPos != lastCodePointPos) {

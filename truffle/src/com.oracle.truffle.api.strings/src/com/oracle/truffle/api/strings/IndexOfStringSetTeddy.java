@@ -119,6 +119,7 @@ final class IndexOfStringSetTeddy extends IndexOfStringSet.SearchPlan {
     @Override
     long runSearchImpl(Node location, byte[] arrayA, long offsetA, int lengthA, int strideA, int fromIndex, int toIndex, Encoding encoding) {
         int searchIndex = fromIndex;
+        int loopCount = 0;
         while (searchIndex <= toIndex - MIN_TEDDY_SEARCH_LENGTH) {
             long fingerprintCandidate = findFingerprintCandidate(location, arrayA, offsetA, strideA, searchIndex, toIndex, encoding);
             if (!TStringOps.indexOfTablesResultIsMatch(fingerprintCandidate)) {
@@ -132,7 +133,7 @@ final class IndexOfStringSetTeddy extends IndexOfStringSet.SearchPlan {
                 return checkReturn(location, arrayA, offsetA, lengthA, strideA, fromIndex, toIndex, encoding, ret);
             }
             searchIndex = matchStart + 1;
-            TStringConstants.truffleSafePointPoll(location, searchIndex);
+            TStringConstants.truffleSafePointPoll(location, ++loopCount);
         }
         if (searchIndex <= toIndex - maskLength) {
             return fallbackPlan.runSearch(location, arrayA, offsetA, lengthA, strideA, searchIndex, toIndex, encoding);
