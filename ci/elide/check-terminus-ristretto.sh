@@ -22,9 +22,11 @@ mkdir classes payload
 cat > Launch.java <<'JAVA'
 public class Launch {
     public static void main(String[] args) throws ReflectiveOperationException {
+        Module payload = ModuleLayer.boot().findModule("payload")
+                        .orElseThrow(() -> new AssertionError("Runtime module missing from boot layer"));
         Class<?> target = Class.forName(args[0]);
-        if (!"payload".equals(target.getModule().getName())) {
-            throw new AssertionError("Missing runtime module");
+        if (target.getModule() != payload) {
+            throw new AssertionError("Payload loaded by unexpected module " + target.getModule());
         }
         target.getMethod("run").invoke(null);
     }
