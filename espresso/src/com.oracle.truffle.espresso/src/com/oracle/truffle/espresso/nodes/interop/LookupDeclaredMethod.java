@@ -60,7 +60,7 @@ public abstract class LookupDeclaredMethod extends AbstractLookupNode {
                     @Cached("publicOnly") boolean cachedPublicOnly,
                     @Cached("isStatic") boolean cachedIsStatic,
                     @Cached("arity") int cachedArity,
-                    @Cached("doGeneric(klass, key, publicOnly, isStatic, arity)") Method[] method) {
+                    @Cached("lookupForCache(klass, key, publicOnly, isStatic, arity)") Method[] method) {
         return method;
     }
 

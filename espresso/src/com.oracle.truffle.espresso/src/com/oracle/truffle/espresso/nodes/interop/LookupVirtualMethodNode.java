@@ -55,13 +55,14 @@ public abstract class LookupVirtualMethodNode extends AbstractLookupNode {
     @SuppressWarnings("unused")
     @Specialization(guards = {
                     "methodName.equals(cachedMethodName)",
-                    "arity == cachedArity"}, limit = "LIMIT")
+                    "arity == cachedArity",
+                    "methods != null"}, limit = "LIMIT")
     Method[] doArrayCached(ArrayKlass klass,
                     String methodName,
                     int arity,
                     @Cached("methodName") String cachedMethodName,
                     @Cached("arity") int cachedArity,
-                    @Cached("doGeneric(getJLObject(klass.getMeta()), methodName, arity)") Method[] methods) {
+                    @Cached("lookupForCache(getJLObject(klass.getMeta()), methodName, true, false, arity)") Method[] methods) {
         return methods;
     }
 
@@ -76,14 +77,15 @@ public abstract class LookupVirtualMethodNode extends AbstractLookupNode {
     @Specialization(guards = {
                     "klass.equals(cachedKlass.getKlass())",
                     "methodName.equals(cachedMethodName)",
-                    "arity == cachedArity"}, limit = "LIMIT", assumptions = "cachedKlass.getAssumption()")
+                    "arity == cachedArity",
+                    "methods != null"}, limit = "LIMIT", assumptions = "cachedKlass.getAssumption()")
     Method[] doCached(ObjectKlass klass,
                     String methodName,
                     int arity,
                     @Cached("klass.getKlassVersion()") ObjectKlass.KlassVersion cachedKlass,
                     @Cached("methodName") String cachedMethodName,
                     @Cached("arity") int cachedArity,
-                    @Cached("doGeneric(cachedKlass.getKlass(), methodName, arity)") Method[] methods) {
+                    @Cached("lookupForCache(cachedKlass.getKlass(), methodName, true, false, arity)") Method[] methods) {
         return methods;
     }
 

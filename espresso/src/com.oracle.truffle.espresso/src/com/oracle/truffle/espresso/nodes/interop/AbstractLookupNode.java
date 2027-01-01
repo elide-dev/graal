@@ -43,6 +43,17 @@ public abstract class AbstractLookupNode extends EspressoNode {
 
     abstract Method.MethodVersion[] getMethodArray(Klass k);
 
+    final Method[] lookupForCache(Klass klass, String key, boolean publicOnly, boolean isStatic, int arity) {
+        try {
+            return doLookup(klass, key, publicOnly, isStatic, arity);
+        } catch (ArityException | UnknownIdentifierException e) {
+            // A member read can probe for a method before returning a different kind of
+            // member (e.g. "class" or "static"). Let the generic specialization install before it
+            // reports the miss, or every probe will invalidate the same compiled code.
+            return null;
+        }
+    }
+
     @TruffleBoundary
     Method[] doLookup(Klass klass, String key, boolean publicOnly, boolean isStatic, int arity) throws ArityException, UnknownIdentifierException {
         EspressoContext ctx = getContext();
