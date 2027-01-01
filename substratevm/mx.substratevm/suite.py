@@ -3731,7 +3731,7 @@ suite = {
                         "LocaleCHelper", "LocaleCHelper.LocaleProps", "LocaleData", "LocaleDirectives", "LocaleSupport",
                         "LocaleSupport.LocaleAspect", "LocaleSupport.State",
                     ],
-                    "core.classinitialization" : ["EnsureClassInitializedSnippets"],
+                    "core.classinitialization" : ["EnsureClassInitializedNode", "EnsureClassInitializedSnippets", "TypeReachedProvider"],
                     "core.code" : [
                         "AbstractRuntimeCodeInstaller", "AbstractRuntimeCodeInstaller.InstallCodeOperation",
                         "CodeCacheManagerMXBean", "CodeCachePoolMXBean", "CodeCachePoolMXBean.CodeAndDataPool",
@@ -3993,12 +3993,14 @@ suite = {
                     ],
                     "core.graal.copying" : ["RawMemCopyNode"],
                     "core.graal.jdk" : [
+                        "SubstrateObjectCloneNode", "SubstrateObjectCloneWithExceptionNode",
                         "Plugin_SubstrateGenericArrayCopyCallNode_genericArraycopy",
                         "PluginReplacementNode_SubstrateGenericArrayCopyCallNode_genericArraycopy",
                         "SubstrateArraycopySnippets", "SubstrateArraycopySnippets.SubstrateGenericArrayCopyCallNode",
                         "SubstrateObjectCloneSnippets",
                     ],
                     "core.graal.lir" : [
+                        "DeoptSourcePositionInfoOp",
                         "VerificationMarkerOp",
                     ],
                     "core.graal.meta" : [
@@ -4010,6 +4012,9 @@ suite = {
                         "SubstrateSnippetReflectionProvider", "SubstrateStampProvider", "TypeCheckInfoProvider",
                     ],
                     "core.graal.nodes" : [
+                        "CInterfaceWriteNode", "FieldOffsetNode", "InlinedInvokeArgumentsNode", "NewStoredContinuationNode",
+                        "ReadExceptionObjectNode", "SubstrateReflectionGetCallerClassNode",
+                        "PodSlotField", "SubstrateNarrowOopStamp.1",
                         "LoadMethodByIndexNode", "LoadOpenTypeWorldDispatchTableStartingOffset", "MethodOffsetToPointerNode",
                         "CGlobalDataLoadAddressNode", "ComputedIndirectCallTargetNode", "ComputedIndirectCallTargetNode.Computation",
                         "ComputedIndirectCallTargetNode.FieldLoad", "ComputedIndirectCallTargetNode.FieldLoadIfZero", "DirectCallEntryMethodCallTargetNode",
@@ -4125,7 +4130,7 @@ suite = {
                         "Target_com_oracle_svm_espresso_classfile_descriptors_SymbolsImpl", "TypeIDs", "UserDefinedClassRegistry",
                         "Util_com_oracle_svm_espresso_classfile_descriptors_SymbolsImpl",
                     ],
-                    "core.identityhashcode" : ["IdentityHashCodeSupport", "SubstrateIdentityHashCodeSnippets"],
+                    "core.identityhashcode" : ["IdentityHashCodeSupport", "SubstrateIdentityHashCodeNode", "SubstrateIdentityHashCodeSnippets"],
                     "core.image" : [
                         "DisallowedImageHeapObjects", "DisallowedImageHeapObjects.DisallowedObjectReporter",
                         "DisallowedImageHeapObjects.Violation",
@@ -4753,7 +4758,7 @@ suite = {
                         "RistrettoGraphJVMCITypeVerifier", "RistrettoGraphJVMCITypeVerifier.PendingValue",
                     ],
                     "interpreter.ristretto.meta" : [
-                        "RistrettoConstantReflectionProvider",
+                        "RistrettoConstantReflectionProvider", "RistrettoConstantReflectionProvider.1",
                         "RistrettoConstantPool", "RistrettoField", "RistrettoMetaAccess", "RistrettoMethod", "RistrettoMethod.InvokeLayout",
                         "RistrettoMethod.InvokeLayoutTable", "RistrettoMethodHandleAccessProvider", "RistrettoMethodHandleAccessProvider.1",
                         "RistrettoOSRBackedgeState", "RistrettoOSRBackedgeTable", "RistrettoReplacements", "RistrettoReplacements.RistrettoResolvedKeyPlugins",
