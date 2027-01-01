@@ -33,6 +33,7 @@ import java.util.function.Function;
 import org.graalvm.word.LocationIdentity;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.genscavenge.graal.BarrierSnippets;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateBasicLoweringProvider;
 import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
@@ -44,6 +45,7 @@ import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.core.graal.snippets.TypeSnippets;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -57,6 +59,7 @@ import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Transfer the metadata of the lowering rules selected by the image's features. The application
@@ -91,6 +94,7 @@ final class GuestCompilerLowerings {
         guest.invokeStatic(install, config, stack, safepoint, transfer.boxingSnippets(boxing.getBoxSnippets()), transfer.boxingSnippets(boxing.getUnboxSnippets()));
         transfer.installAllocationLowerings(source, config);
         transfer.installTypeCheckLowerings(source, config);
+        transfer.installWriteBarriers(source, config);
         var common = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.InvokeLowering.class), "registerGuestLowerings", RuntimeConfiguration.class,
                         ForeignCallDescriptor.class, boolean.class, boolean.class, boolean.class);
         var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
@@ -101,6 +105,15 @@ final class GuestCompilerLowerings {
             guest.invokeStatic(exceptions, config, transfer.exceptionDescriptors(source, BytecodeExceptionNode.class), transfer.exceptionDescriptors(source, ThrowBytecodeExceptionNode.class));
         }
         return transfer;
+    }
+
+    private void installWriteBarriers(SubstrateLoweringProvider source, JavaConstant config) {
+        var snippets = BarrierSnippets.getRuntimeSnippets(source.getLowerings());
+        if (snippets.length != 0) {
+            var install = guest.lookupMethod(guest.lookupType(BarrierSnippets.class), "registerGuestLowerings", RuntimeConfiguration.class,
+                            ResolvedJavaType.class, SnippetInfo.class, SnippetInfo.class);
+            guest.invokeStatic(install, config, metadata.type(guest.lookupType(StoredContinuation.class)), snippet(snippets[0], Map.of()), snippet(snippets[1], Map.of()));
+        }
     }
 
     private void installTypeCheckLowerings(SubstrateLoweringProvider source, JavaConstant config) {
