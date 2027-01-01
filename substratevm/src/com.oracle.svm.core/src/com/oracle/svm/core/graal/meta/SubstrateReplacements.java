@@ -44,6 +44,7 @@ import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.hosted.Feature.BeforeAnalysisAccess;
 import org.graalvm.nativeimage.hosted.Feature.BeforeHeapLayoutAccess;
 
 import com.oracle.svm.core.SubstrateTarget;
@@ -188,6 +189,12 @@ public class SubstrateReplacements extends ReplacementsImpl {
                     SnippetTemplateRegistry templateRegistry) {
         super(new GraalDebugHandlersFactory(providers.getSnippetReflection()), providers, bytecodeProvider, target, templateRegistry);
         this.builder = new Builder(graphMakerFactory);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void registerSnippetMapTypes(BeforeAnalysisAccess access) {
+        // Immutable registration traverses the offset map even if no runtime lookup is reachable.
+        access.registerAsInHeap(SNIPPET_METHOD.getClass());
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

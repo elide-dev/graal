@@ -565,6 +565,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
          * Ensure all snippet types are registered as used.
          */
         SubstrateReplacements replacements = (SubstrateReplacements) RuntimeCompilationSupport.getRuntimeConfig().getProviders().getReplacements();
+        SubstrateReplacements.registerSnippetMapTypes(config);
         for (NodeClass<?> nodeClass : replacements.getSnippetNodeClasses()) {
             config.getMetaAccess().lookupJavaType(nodeClass.getClazz()).registerAsInstantiated("All " + NodeClass.class.getName() + " classes are marked as instantiated eagerly.");
         }
