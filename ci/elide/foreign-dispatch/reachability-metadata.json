@@ -1,6 +1,9 @@
 {
   "foreign": {
-    "downcalls": [{ "returnType": "jint", "parameterTypes": ["jint"] }],
+    "downcalls": [
+      { "returnType": "jint", "parameterTypes": ["jint"] },
+      { "returnType": "jint", "parameterTypes": ["jint"], "options": { "captureCallState": true } }
+    ],
     "upcalls": [{ "returnType": "jint", "parameterTypes": ["jint"] }]
   },
   "reflection": [

@@ -178,7 +178,9 @@ class DowncallStub extends ForeignStub {
         ValueNode captureAddress = null;
         if (nepi.capturesCallState()) {
             captureFunction = ForeignFunctionsFeature.CAPTURE_CALL_STATE;
-            var entryPoint = GuestAccess.get().lookupType(Target_jdk_internal_foreign_abi_NativeEntryPoint.class);
+            // A class literal in the compiled builder denotes the substituted JDK class.
+            // Resolve the declaration that injects captureMask in the application VM first.
+            var entryPoint = GuestAccess.get().lookupType("com.oracle.svm.core.foreign.Target_jdk_internal_foreign_abi_NativeEntryPoint");
             captureMask = kit.createLoadField(runtimeNep, method.getUniverse().lookup(JVMCIReflectionUtil.getUniqueDeclaredField(entryPoint, "captureMask")));
             captureAddress = adapted.getArgument(AbiUtils.Adapter.Extracted.CaptureBufferAddress);
         }
