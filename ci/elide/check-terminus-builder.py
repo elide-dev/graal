@@ -97,6 +97,7 @@ def package_application(home, inputs, modular, override=None):
     # Keep the provider out of the application JAR and out of the application's bytecode.
     service_type = inputs / "Greeting.java"
     service_type.write_text("package probe; public interface Greeting { String message(); default void added() {} }")
+    (inputs / "OptionalDependency.java").write_text("package probe; public class OptionalDependency { public static void run() {} }")
     (inputs / "Excluded.java").write_text("""
 package plugin;
 public class Excluded implements probe.Greeting {
@@ -126,6 +127,14 @@ public class Hello {
 
     public static void main(String[] args) throws Exception {
         FieldAccess.check(args.length);
+        try {
+            // The implementation method of this invokedynamic call site is absent at link time.
+            Runnable optional = OptionalDependency::run;
+            optional.run();
+            throw new AssertionError("Expected the missing method reference to fail at run time");
+        } catch (NoClassDefFoundError expected) {
+            // The builder must synthesize the guest error even without reflection metadata.
+        }
         if (!"LATIN SMALL LETTER P".equals(Character.getName(args[0].charAt(0)))) {
             throw new AssertionError("Missing character name data");
         }
@@ -220,6 +229,7 @@ module terminus.probe {
     fields = Path(__file__).resolve().with_name("FieldAccess.java")
     export = "--add-exports=java.base/jdk.internal.misc=" + ("terminus.probe" if modular else "ALL-UNNAMED")
     subprocess.run([home / "bin/javac", export, "-d", classes, fields, *sorted(inputs.glob("*.java"))], check=True)
+    (classes / "probe/OptionalDependency.class").unlink()
     # Replace only the service interface. The generated dispatch stub must construct its
     # linkage error using the image VM's constructor, even in an AOT-compiled builder.
     service_type.write_text("package probe; public interface Greeting { String message(); void added(); }")
