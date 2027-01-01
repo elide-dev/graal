@@ -26,6 +26,8 @@ package com.oracle.svm.core.stack;
 
 import static com.oracle.svm.shared.util.VMError.intentionallyUnimplemented;
 
+import java.util.concurrent.atomic.AtomicReferenceArray;
+
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.c.function.CodePointer;
@@ -150,6 +152,30 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
     private static final long[] NON_MATCHING_IPS = new long[4096];
 
     /**
+     * Filtered Truffle walks repeatedly visit the same AOT return addresses. Cache only the
+     * decoded image metadata, never an inspected frame, a stack pointer or a local value.
+     * The image code is immutable and the full IP check makes collisions harmless.
+     */
+    private static final AtomicReferenceArray<CodeInfoQueryResult> IMAGE_FRAME_INFO = new AtomicReferenceArray<>(64);
+
+    private static CodeInfoQueryResult lookupFilteredFrame(CodeInfo codeInfo, CodePointer ip) {
+        int index = nonMatchingIndex(ip) & (IMAGE_FRAME_INFO.length() - 1);
+        CodeInfoQueryResult cached = IMAGE_FRAME_INFO.get(index);
+        if (cached != null && cached.getIP().equal(ip)) {
+            return cached;
+        }
+        CodeInfoQueryResult info = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, ip, true);
+        if (info.getFrameInfo() != null && CodeInfoAccess.isAOTImageCode(codeInfo) && CodeInfoAccess.contains(codeInfo, ip)) {
+            // Resolve lazy source fields before other threads can observe the inlining chain.
+            for (FrameInfoQueryResult frame = info.getFrameInfo(); frame != null; frame = frame.getCaller()) {
+                frame.getSourceClass();
+            }
+            IMAGE_FRAME_INFO.set(index, info);
+        }
+        return info;
+    }
+
+    /**
      * The deoptimization entry point addresses of the methods to match ({@code null} matches every
      * frame), computed once per stack walk.
      */
@@ -211,7 +237,7 @@ class PhysicalStackFrameVisitor<T> extends StackFrameVisitor {
             if (skipCompactFrames && NON_MATCHING_IPS[nonMatchingIndex(ip)] == ip.rawValue()) {
                 return true;
             }
-            info = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, ip, skipCompactFrames);
+            info = skipCompactFrames ? lookupFilteredFrame(codeInfo, ip) : CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, ip);
             if (info.getFrameInfo() == null) {
                 /*
                  * We do not have detailed information about this physical frame. It does not

@@ -222,6 +222,38 @@ public class StackTraceTest {
     }
 
     @Test
+    public void testRepeatedWalksReadLiveArguments() {
+        // Reuse the same physical call sites at different depths. A cached frame description
+        // must never retain the arguments or materialized frame of a previous invocation.
+        RootCallTarget target = new RootNode(null) {
+            @Override
+            public Object execute(VirtualFrame frame) {
+                Object token = frame.getArguments()[0];
+                int depth = (int) frame.getArguments()[1];
+                if (depth > 0) {
+                    return getCallTarget().call(token, depth - 1);
+                }
+                List<MaterializedFrame> frames = new ArrayList<>();
+                Truffle.getRuntime().iterateFrames(instance -> {
+                    frames.add(instance.getFrame(FrameAccess.MATERIALIZE).materialize());
+                    return null;
+                });
+                return frames;
+            }
+        }.getCallTarget();
+        for (int depth : new int[]{0, 5, 2, 9, 1, 5}) {
+            Object token = new Object();
+            List<?> frames = (List<?>) target.call(token, depth);
+            assertEquals(depth + 1, frames.size());
+            for (int i = 0; i <= depth; i++) {
+                Object[] arguments = ((MaterializedFrame) frames.get(i)).getArguments();
+                Assert.assertSame(token, arguments[0]);
+                assertEquals(i, arguments[1]);
+            }
+        }
+    }
+
+    @Test
     public void testStackWalkingNearStackLimit() {
         FrameInstanceVisitor<Void> visitor = frame -> null;
         Truffle.getRuntime().iterateFrames(visitor);
