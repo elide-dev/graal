@@ -538,10 +538,14 @@ public final class GuestTypes {
     }
 
     public List<ResolvedJavaField> findAnnotatedFields(Class<? extends Annotation> annotationClass) {
+        return findAnnotatedFields(guestAccess.lookupType(annotationClass));
+    }
+
+    public List<ResolvedJavaField> findAnnotatedFields(ResolvedJavaType annotationClass) {
         ScannedElements elements = requireScannedElements();
         ArrayList<ResolvedJavaField> result = new ArrayList<>();
         for (ResolvedJavaField field : elements.applicationFields) {
-            if (GuestAnnotationAccess.getAnnotationValue(field, annotationClass) != null) {
+            if (GuestAnnotationAccess.isAnnotationPresent(field, annotationClass)) {
                 result.add(field);
             }
         }

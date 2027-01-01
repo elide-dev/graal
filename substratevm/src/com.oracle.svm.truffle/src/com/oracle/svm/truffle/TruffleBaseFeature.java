@@ -33,7 +33,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.lang.annotation.Annotation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -173,7 +172,6 @@ import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.truffle.host.TruffleHostEnvironment;
 import jdk.graal.compiler.truffle.substitutions.TruffleInvocationPlugins;
 import jdk.internal.misc.TerminatingThreadLocal;
-import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -283,13 +281,10 @@ public final class TruffleBaseFeature implements InternalFeature {
     private final Set<Class<?>> pendingExportLibraryReceiverClasses = ConcurrentHashMap.newKeySet();
     private final Map<Class<?>, PossibleReplaceCandidatesSubtypeHandler> subtypeChecks = new HashMap<>();
     private boolean profilingEnabled;
-    private Field uncachedDispatchField;
-    private Field layoutInfoMapField;
-    private Field layoutMapField;
-    private Field imageLayoutsField;
-    private static final String RESOLVED_DISPATCH = "com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch";
-    private Field libraryFactoryCacheField;
-    private Field imageDispatchesField;
+    private ResolvedJavaField uncachedDispatchField;
+    private ResolvedJavaField layoutInfoMapField;
+    private ResolvedJavaField layoutMapField;
+    private ResolvedJavaField libraryFactoryCacheField;
 
     private Map<String, Path> languageHomesToCopy;
 
@@ -613,18 +608,27 @@ public final class TruffleBaseFeature implements InternalFeature {
          * Guest features cannot enumerate image classes, so discover @HostAccess.Optimized interfaces in
          * this builder feature and pass them to the guest-owned PolyglotProxyFeature.
          */
-        Class<?>[] proxyInterfaces = access.getImageClassLoader().findAnnotatedClasses(Optimized.class, false).toArray(Class<?>[]::new);
-        if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
-            // Only Truffle's generated classes need these loaders. Keep the storage/factory
-            // parent chain and each proxy's loader separate from the shared application loader.
-            var packages = HostedClassLoaderPackageManagement.singleton();
-            if (proxyInterfaces.length != 0) {
-                packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.polyglot.PolyglotProxyClass$GeneratedProxyClassLoader"));
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            var reflection = guest.getProviders().getConstantReflection();
+            JavaConstant[] interfaces = access.getImageClassLoader().guestTypes.findAnnotatedTypes(Optimized.class, false).stream()
+                            .map(reflection::asJavaClass).toArray(JavaConstant[]::new);
+            var proxy = guest.lookupType("com.oracle.truffle.polyglot.PolyglotProxyFeature");
+            guest.invokeStatic(guest.lookupMethod(proxy, "initializeNativeImageState", Class[].class), guest.asArrayConstant(guest.elements.java_lang_Class, interfaces));
+        } else {
+            Class<?>[] proxyInterfaces = access.getImageClassLoader().findAnnotatedClasses(Optimized.class, false).toArray(Class<?>[]::new);
+            if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
+                // Only Truffle's generated classes need these loaders. Keep the storage/factory
+                // parent chain and each proxy's loader separate from the shared application loader.
+                var packages = HostedClassLoaderPackageManagement.singleton();
+                if (proxyInterfaces.length != 0) {
+                    packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.polyglot.PolyglotProxyClass$GeneratedProxyClassLoader"));
+                }
+                packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders$StorageClassLoader"));
+                packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders$FactoryClassLoader"));
             }
-            packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders$StorageClassLoader"));
-            packages.registerApplicationLoaderType(generatedLoaderType("com.oracle.truffle.api.staticobject.GeneratorClassLoaders$FactoryClassLoader"));
+            invokeStaticMethod("com.oracle.truffle.polyglot.PolyglotProxyFeature", "initializeNativeImageState", List.of(Class[].class), (Object) proxyInterfaces);
         }
-        invokeStaticMethod("com.oracle.truffle.polyglot.PolyglotProxyFeature", "initializeNativeImageState", List.of(Class[].class), (Object) proxyInterfaces);
         access.registerObjectReachabilityHandler(this::processInlinedField, InlinableField.class);
 
         StaticObjectSupport.duringSetup(a);
@@ -637,7 +641,7 @@ public final class TruffleBaseFeature implements InternalFeature {
         copyLanguageResources = SubstrateOptions.TruffleStableOptions.CopyLanguageResources.getValue();
         includeLanguageResources = SubstrateOptions.TruffleStableOptions.IncludeLanguageResources.getValue();
 
-        if (includeLanguageResources && (!isStaticMethodPresent("com.oracle.truffle.polyglot.InternalResourceCache", "includeResourcesForNativeImage", List.of(Path.class, BiConsumer.class)) ||
+        if (includeLanguageResources && !guest.isFullyIsolated() && (!isStaticMethodPresent("com.oracle.truffle.polyglot.InternalResourceCache", "includeResourcesForNativeImage", List.of(Path.class, BiConsumer.class)) ||
                         (HomeFinder.getInstance() != null && HomeFinder.getInstance().getLanguageHomes() != null && !HomeFinder.getInstance().getLanguageHomes().isEmpty()))) {
             // IncludeLanguageResources == true, but it is not supported.
             if (SubstrateOptions.TruffleStableOptions.IncludeLanguageResources.hasBeenSet()) {
@@ -692,12 +696,10 @@ public final class TruffleBaseFeature implements InternalFeature {
 
         metaAccess = access.getMetaAccess();
 
-        uncachedDispatchField = access.findField(LibraryFactory.class, "uncachedDispatch");
-        layoutInfoMapField = access.findField("com.oracle.truffle.api.object.LayoutImpl", "LAYOUT_INFO_MAP");
-        layoutMapField = access.findField("com.oracle.truffle.api.object.LayoutImpl", "LAYOUT_MAP");
-        imageLayoutsField = ReflectionUtil.lookupField(true, layoutMapField.getDeclaringClass(), "imageLayouts");
-        libraryFactoryCacheField = access.findField(RESOLVED_DISPATCH, "CACHE");
-        imageDispatchesField = ReflectionUtil.lookupField(true, libraryFactoryCacheField.getDeclaringClass(), "imageDispatches");
+        uncachedDispatchField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(LibraryFactory.class), "uncachedDispatch");
+        layoutInfoMapField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.object.LayoutImpl"), "LAYOUT_INFO_MAP");
+        layoutMapField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.object.LayoutImpl"), "LAYOUT_MAP");
+        libraryFactoryCacheField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch"), "CACHE");
         if (Options.TruffleCheckPreinitializedFiles.getValue()) {
             var classInitializationSupport = access.getHostVM().getClassInitializationSupport();
             access.registerObjectReachabilityHandler(file -> checkTruffleFile(classInitializationSupport, file), TruffleFile.class);
@@ -711,13 +713,21 @@ public final class TruffleBaseFeature implements InternalFeature {
                 throw VMError.shouldNotReachHere("Unable to create temporary directory for truffle language resources", e);
             }
             try {
-                invokeStaticMethod("com.oracle.truffle.polyglot.InternalResourceCache", "includeResourcesForNativeImage", List.of(Path.class, BiConsumer.class), resourcesForNativeImageTempDir,
-                                new BiConsumer<Module, Pair<String, byte[]>>() {
-                                    @Override
-                                    public void accept(Module module, Pair<String, byte[]> resource) {
-                                        RuntimeResourceAccess.addResource(module, resource.getLeft(), resource.getRight());
-                                    }
-                                });
+                if (guest.isFullyIsolated()) {
+                    var pathOf = guest.lookupMethod(guest.lookupType(Path.class), "of", String.class, String[].class);
+                    JavaConstant directory = guest.invokeStatic(pathOf, guest.asGuestString(resourcesForNativeImageTempDir.toString()), guest.asGuestStringArray(new String[0]));
+                    var cache = guest.lookupType("com.oracle.truffle.polyglot.InternalResourceCache");
+                    guest.invokeStatic(guest.lookupMethod(cache, "includeResourcesForNativeImage", Path.class, BiConsumer.class), directory,
+                                    invokeGuest("com.oracle.svm.guest.hosted.BuildTimeSupport", "resourceConsumer"));
+                } else {
+                    invokeStaticMethod("com.oracle.truffle.polyglot.InternalResourceCache", "includeResourcesForNativeImage", List.of(Path.class, BiConsumer.class), resourcesForNativeImageTempDir,
+                                    new BiConsumer<Module, Pair<String, byte[]>>() {
+                                        @Override
+                                        public void accept(Module module, Pair<String, byte[]> resource) {
+                                            RuntimeResourceAccess.addResource(module, resource.getLeft(), resource.getRight());
+                                        }
+                                    });
+                }
             } catch (Exception e) {
                 throw VMError.shouldNotReachHere("Unable to include truffle language resources in the image.", e);
             } finally {
@@ -1152,12 +1162,8 @@ public final class TruffleBaseFeature implements InternalFeature {
     }
 
     private static void registerDynamicObjectFields(BeforeAnalysisAccessImpl config) {
-        Class<?> dynamicFieldClass = config.findClassByName(DynamicObject.class.getName().concat("$DynamicField"));
-        if (dynamicFieldClass == null) {
-            throw VMError.shouldNotReachHere("DynamicObject.DynamicField annotation not found.");
-        }
-
-        for (ResolvedJavaField field : config.getImageClassLoader().guestTypes.findAnnotatedFields(dynamicFieldClass.asSubclass(Annotation.class))) {
+        var dynamicFieldClass = GuestAccess.get().lookupType("com.oracle.truffle.api.object.DynamicObject$DynamicField");
+        for (ResolvedJavaField field : config.getImageClassLoader().guestTypes.findAnnotatedFields(dynamicFieldClass)) {
             config.registerAsUnsafeAccessed(field);
         }
     }
@@ -1328,7 +1334,7 @@ public final class TruffleBaseFeature implements InternalFeature {
                 accessImpl.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(shapeGenerator, "shapeOffset"),
                                 new ArrayBasedShapeGeneratorOffsetTransformer(shapeGenerator, "shape"));
 
-                access.registerFieldValueTransformer(ReflectionUtil.lookupField(StaticProperty.class, "offset"),
+                accessImpl.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(StaticProperty.class), "offset"),
                                 new StaticPropertyOffsetTransformer(ALIGNMENT_CORRECTION));
             }
 
@@ -1609,13 +1615,7 @@ final class Target_com_oracle_truffle_api_staticobject_StaticProperty {
     native void initOffset(int o);
 }
 
-final class StaticPropertyOffsetTransformer implements FieldValueTransformerWithAvailability {
-    // JVMCI migration blocked by GR-71999: Prepare Truffle for Terminus.
-    /*
-     * We have to use reflection to access private members instead of aliasing them in the
-     * substitution class since substitutions are present only at runtime
-     */
-    private static final Method GET_PROPERTY_TYPE = ReflectionUtil.lookupMethod(StaticProperty.class, "getPropertyType");
+final class StaticPropertyOffsetTransformer implements JVMCIFieldValueTransformerWithAvailability {
     private final int primitiveAlignmentCorrection;
 
     StaticPropertyOffsetTransformer(int primitiveAlignmentCorrection) {
@@ -1628,40 +1628,26 @@ final class StaticPropertyOffsetTransformer implements FieldValueTransformerWith
     }
 
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        int offset = (int) originalValue;
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        int offset = originalValue.asInt();
         if (offset == 0) {
-            /*
-             * The offset is not yet initialized, probably because no shape was built for the
-             * receiver static property
-             */
-            return offset;
+            // No shape has been built for this property.
+            return originalValue;
         }
 
-        StaticProperty receiverStaticProperty = (StaticProperty) receiver;
+        GuestAccess guest = GuestAccess.get();
+        var getPropertyType = guest.lookupMethod(guest.lookupType(StaticProperty.class), "getPropertyType");
+        var propertyType = guest.getProviders().getConstantReflection().asJavaType(guest.invoke(getPropertyType, receiver));
+        boolean primitive = propertyType.isPrimitive();
+        JavaKind javaKind = primitive ? JavaKind.Byte : JavaKind.Object;
+        int svmAlignmentCorrection = primitive ? primitiveAlignmentCorrection : 0;
 
-        Class<?> propertyType;
-        try {
-            propertyType = (Class<?>) GET_PROPERTY_TYPE.invoke(receiverStaticProperty);
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
-
-        JavaKind javaKind;
-        long baseOffset;
-        int indexScale;
-        int svmAlignmentCorrection;
-        if (propertyType.isPrimitive()) {
-            javaKind = JavaKind.Byte;
-            baseOffset = Unsafe.ARRAY_BYTE_BASE_OFFSET;
-            indexScale = Unsafe.ARRAY_BYTE_INDEX_SCALE;
-            svmAlignmentCorrection = primitiveAlignmentCorrection;
-        } else {
-            javaKind = JavaKind.Object;
-            baseOffset = Unsafe.ARRAY_OBJECT_BASE_OFFSET;
-            indexScale = Unsafe.ARRAY_OBJECT_INDEX_SCALE;
-            svmAlignmentCorrection = 0;
-        }
+        // The original offset belongs to the VM that created the shape, even when the
+        // generator itself was compiled with a different array layout.
+        var unsafe = guest.lookupType("jdk.internal.misc.Unsafe");
+        String prefix = primitive ? "ARRAY_BYTE_" : "ARRAY_OBJECT_";
+        long baseOffset = JVMCIReflectionUtil.readStaticField(unsafe, prefix + "BASE_OFFSET").asInt();
+        int indexScale = JVMCIReflectionUtil.readStaticField(unsafe, prefix + "INDEX_SCALE").asInt();
 
         assert offset >= baseOffset && (offset - baseOffset) % indexScale == 0;
 
@@ -1679,7 +1665,7 @@ final class StaticPropertyOffsetTransformer implements FieldValueTransformerWith
         /*
          * Redo the offset computation with the SVM array base offset and array index scale
          */
-        return Math.toIntExact(svmArrayBaseOffset + svmAlignmentCorrection + svmArrayIndexScaleOffset * index);
+        return JavaConstant.forInt(Math.toIntExact(svmArrayBaseOffset + svmAlignmentCorrection + svmArrayIndexScaleOffset * index));
     }
 
 }

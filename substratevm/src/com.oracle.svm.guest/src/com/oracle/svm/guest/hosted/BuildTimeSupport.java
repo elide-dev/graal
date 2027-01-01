@@ -27,10 +27,13 @@ package com.oracle.svm.guest.hosted;
 import java.lang.module.ModuleDescriptor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.function.BiConsumer;
 
+import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.type.CCharPointerPointer;
+import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 
 import jdk.internal.misc.MethodFinder;
 
@@ -41,6 +44,11 @@ import jdk.internal.misc.MethodFinder;
  */
 @Platforms(Platform.HOSTED_ONLY.class)
 public class BuildTimeSupport {
+
+    /** Keep module identity and the resource bytes in the guest when registering language data. */
+    static BiConsumer<Module, Pair<String, byte[]>> resourceConsumer() {
+        return (module, resource) -> RuntimeResourceAccess.addResource(module, resource.getLeft(), resource.getRight());
+    }
 
     record MainEntryPointInfo(Class<?> mainClass, Method mainMethod) {
     }
