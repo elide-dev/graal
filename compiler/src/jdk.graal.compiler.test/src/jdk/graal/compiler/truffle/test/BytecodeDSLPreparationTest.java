@@ -133,6 +133,10 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             assertTrue(target.prepareForAOT());
             Assert.assertEquals(0, INTERPRETED.get());
             assertFalse(target.prepareForAOT());
+            // Without a provider, preparation must not seed local types from the initial stores.
+            for (var local : root.getBytecodeNode().getLocals()) {
+                Assert.assertEquals(FrameSlotKind.Illegal, local.getTypeProfile());
+            }
             StructuredGraph graph = partialEval(root);
             assertTrue(graph.getNodes(ReturnNode.TYPE).isNotEmpty());
             assertTrue(graph.getNodes(LoopBeginNode.TYPE).isNotEmpty());
