@@ -39,6 +39,12 @@ import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.junit.Test;
 
+import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.instrumentation.EventContext;
+import com.oracle.truffle.api.instrumentation.ExecutionEventListener;
+import com.oracle.truffle.api.instrumentation.Instrumenter;
+import com.oracle.truffle.api.instrumentation.SourceSectionFilter;
+import com.oracle.truffle.api.instrumentation.StandardTags.StatementTag;
 import com.oracle.truffle.tck.tests.TruffleTestAssumptions;
 
 /** Each case needs the first engine of a fresh process. */
@@ -47,6 +53,36 @@ public class LinkedBytecodeNativeTest {
     @Test
     public void firstCall() {
         run(0, true, false);
+    }
+
+    private static void checkLateProbe(Engine engine, Value entry) {
+        var instrumenter = engine.getInstruments().get(AOTTestInstrument.ID).lookup(Instrumenter.class);
+        int[] events = new int[2];
+        var binding = instrumenter.attachExecutionEventListener(SourceSectionFilter.newBuilder().tagIs(StatementTag.class).build(), new ExecutionEventListener() {
+            @Override
+            public void onEnter(EventContext context, VirtualFrame frame) {
+                events[0]++;
+            }
+
+            @Override
+            public void onReturnValue(EventContext context, VirtualFrame frame, Object result) {
+                events[1]++;
+            }
+
+            @Override
+            public void onReturnExceptional(EventContext context, VirtualFrame frame, Throwable exception) {
+                throw new AssertionError(exception);
+            }
+        });
+        try {
+            assertEquals(10, entry.execute(5).asInt());
+            assertEquals(5, events[0]);
+            assertEquals(5, events[1]);
+        } finally {
+            binding.dispose();
+        }
+        assertEquals(10, entry.execute(5).asInt());
+        assertEquals(5, events[0]);
     }
 
     private static String forceCachedLoop(Value entry) {
@@ -71,6 +107,7 @@ public class LinkedBytecodeNativeTest {
                 assertEquals(1, LinkedBytecode.COMPILED_ENTRIES.get());
                 assertEquals(0, LinkedBytecode.INTERPRETED.get());
                 assertEquals(10, entry.execute(5).asInt());
+                checkLateProbe(engine, entry);
                 return;
             }
             assertEquals(first == 0 ? 42 : 10, entry.execute(first).asInt());

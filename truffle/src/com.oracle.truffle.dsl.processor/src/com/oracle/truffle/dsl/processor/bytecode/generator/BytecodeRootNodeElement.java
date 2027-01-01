@@ -468,6 +468,10 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         this.addOptional(createPrepareForInstrumentation());
         this.add(createPrepareForCompilation());
         if (model.generateAOT) {
+            if (model.enableTagInstrumentation) {
+                // Shallow root copies share this dependency, including unregistered AOT shadows.
+                this.add(new CodeVariableElement(Set.of(PRIVATE, FINAL), types.Assumption, "noTags_")).createInitBuilder().startStaticCall(types.Assumption, "create").end();
+            }
             this.add(createCloneForAOT());
             this.add(createPrepareForAOT());
         }
@@ -729,6 +733,12 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         CodeExecutableElement ex = overrideImplementRootNodeMethod(model, "execute", new String[]{"frame"});
 
         CodeTreeBuilder b = ex.createBuilder();
+        if (model.generateAOT && model.enableTagInstrumentation) {
+            // Record the dependency even when this call is inlined into another prepared root.
+            b.startIf().string("bytecode.getTagTree() == null && !noTags_.isValid()").end().startBlock();
+            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+            b.end();
+        }
         boolean checkGuards = model.generateAOT && hasAOTProvider();
         if (checkGuards) {
             b.statement("var current = bytecode");
@@ -1679,6 +1689,11 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         b.tree(GeneratorUtils.createNeverPartOfCompilation());
         b.declaration(abstractBytecodeNode.asType(), "oldBytecode");
         b.declaration(abstractBytecodeNode.asType(), "newBytecode");
+        if (model.generateAOT && model.enableTagInstrumentation) {
+            b.startIf().string("tagRoot_ != null && tagRoot_.root != null").end().startBlock();
+            b.statement("noTags_.invalidate()");
+            b.end();
+        }
         b.startDoBlock();
         b.statement("oldBytecode = this.bytecode");
         b.startStatement();
@@ -1979,6 +1994,11 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         CodeExecutableElement ex = overrideImplementRootNodeMethod(model, "prepareForAOT");
         ex.getModifiers().add(Modifier.FINAL);
         CodeTreeBuilder b = ex.createBuilder();
+        if (model.enableTagInstrumentation) {
+            b.startIf().string("bytecode.getTagTree() != null || !noTags_.isValid()").end().startBlock();
+            b.statement("return null");
+            b.end();
+        }
         b.startStatement().string("atomic(() -> ").startBlock();
         b.statement("var previous = this.bytecode");
         for (String layout : cachedLayouts()) {
@@ -1997,7 +2017,7 @@ public final class BytecodeRootNodeElement extends AbstractElement {
             b.end();
         }
         emitFence(b);
-        b.startIf().string("!BYTECODE_UPDATER.compareAndSet(this, previous, candidate)").end().startBlock();
+        b.startIf().string(model.enableTagInstrumentation ? "!noTags_.isValid() || " : "").string("!BYTECODE_UPDATER.compareAndSet(this, previous, candidate)").end().startBlock();
         emitThrowIllegalStateException(ex, b, "Bytecode changed during AOT preparation.");
         b.end();
         b.end().string(")").end();

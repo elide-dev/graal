@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2026, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -94,7 +94,7 @@ import com.oracle.truffle.api.strings.TruffleString;
  */
 @TruffleLanguage.Registration(id = AOTTestLanguage.ID, name = AOTTestLanguage.ID, contextPolicy = TruffleLanguage.ContextPolicy.SHARED, //
                 characterMimeTypes = {AOTTestLanguage.MIME_TYPE, AOTTestLanguage.MODULE_MIME_TYPE}, defaultMimeType = AOTTestLanguage.MIME_TYPE)
-@ProvidedTags(StandardTags.StatementTag.class)
+@ProvidedTags({StandardTags.StatementTag.class, StandardTags.RootTag.class, StandardTags.ReadVariableTag.class, StandardTags.WriteVariableTag.class})
 public final class AOTTestLanguage extends TruffleLanguage<Object> {
     /* Not "AOTTestLanguage": that id is taken by the AOTTutorial language in truffle-test. */
     public static final String ID = "AOTTierTestLanguage";
