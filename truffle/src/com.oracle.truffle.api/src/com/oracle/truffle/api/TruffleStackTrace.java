@@ -473,16 +473,12 @@ public final class TruffleStackTrace extends Exception {
             // lazily
             return null;
         }
-        FrameInstanceVisitor<FrameInstance> visitor = new FrameInstanceVisitor<>() {
+        FrameInstanceVisitor<Boolean> visitor = new FrameInstanceVisitor<>() {
             boolean first = true;
             int stackFrameIndex = lazyFrames;
 
             @Override
-            public FrameInstance visitFrame(FrameInstance frameInstance) {
-                if (stackFrameLimit >= 0 && stackFrameIndex >= stackFrameLimit) {
-                    // no more frames to create
-                    return frameInstance;
-                }
+            public Boolean visitFrame(FrameInstance frameInstance) {
                 RootCallTarget target = ((RootCallTarget) frameInstance.getCallTarget());
                 RootNode root = target.getRootNode();
 
@@ -501,8 +497,12 @@ public final class TruffleStackTrace extends Exception {
                 }
 
                 frames.add(new TruffleStackTraceElement(callNode, target, frame, bytecodeIndex));
-                if (target != null && LanguageAccessor.ACCESSOR.nodeSupport().countsTowardsStackTraceLimit(target.getRootNode())) {
-                    stackFrameIndex++;
+                // Stop on the last requested frame so the runtime need not locate another guest frame.
+                // A combined guest and host walk can still continue collecting host frames.
+                if (stackFrameLimit >= 0 && LanguageAccessor.ACCESSOR.nodeSupport().countsTowardsStackTraceLimit(root)) {
+                    if (++stackFrameIndex == stackFrameLimit) {
+                        return Boolean.TRUE;
+                    }
                 }
                 return null;
             }
