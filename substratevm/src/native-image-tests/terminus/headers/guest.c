@@ -27,6 +27,13 @@
 #include <stdio.h>
 #include "guest_api.h"
 
+#ifdef CHECK_BUILTIN_JNI
+#include <jni.h>
+__attribute__((visibility("hidden"))) jint JNICALL Java_headers_GuestBuiltin_increment(JNIEnv *env, jclass type, jint value) {
+    return value + 1;
+}
+#endif
+
 int main(void) {
     graal_isolatethread_t *thread;
     /* Executables install a SIGPIPE handler. A library must leave the client's disposition alone. */
@@ -43,6 +50,11 @@ int main(void) {
     uint32_t (*checked)(graal_isolatethread_t *, const char *, guest_token) = guest_add;
     int value = guest_close(thread, guest_open(thread, 7));
     uint32_t result = checked(thread, "A", guest_token_of(thread, value));
+#ifdef CHECK_BUILTIN_JNI
+    if (guest_increment(thread, result) != 73) {
+        return 1;
+    }
+#endif
     if (graal_tear_down_isolate(thread) != 0 || result != 72) {
         return 1;
     }
