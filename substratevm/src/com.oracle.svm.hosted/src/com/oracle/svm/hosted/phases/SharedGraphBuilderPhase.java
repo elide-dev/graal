@@ -31,7 +31,6 @@ import java.lang.constant.ConstantDescs;
 import java.lang.invoke.LambdaConversionException;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -810,6 +809,11 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
             handleUnresolvedMethod(javaMethod);
         }
 
+        /* The AOT builder need not expose the application's constructors through reflection. */
+        private static AnalysisMethod lookupConstructor(AnalysisMetaAccess metaAccess, boolean optional, Class<?> type, Class<?>... parameterTypes) {
+            return (AnalysisMethod) JVMCIReflectionUtil.getDeclaredConstructor(optional, metaAccess, metaAccess.lookupJavaType(type), parameterTypes);
+        }
+
         /**
          * This method is used to delay errors from image build-time to run-time. It does so by
          * invoking a synthesized method that throws an instance like the one given as throwable in
@@ -824,23 +828,23 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 /*
                  * Invoke method that creates and throws throwable-instance with message and cause
                  */
-                var errorCtor = ReflectionUtil.lookupConstructor(true, throwable.getClass(), String.class, Throwable.class);
+                var errorCtor = lookupConstructor(metaAccess, true, throwable.getClass(), String.class, Throwable.class);
                 boolean hasCause = errorCtor != null;
                 Invoke causeCtorInvoke = null;
                 if (!hasCause) {
                     /*
                      * Invoke method that creates and throws throwable-instance with message
                      */
-                    errorCtor = ReflectionUtil.lookupConstructor(throwable.getClass(), String.class);
+                    errorCtor = lookupConstructor(metaAccess, false, throwable.getClass(), String.class);
                 } else {
                     /* Invoke method that creates a cause-instance with cause-message */
-                    var causeCtor = ReflectionUtil.lookupConstructor(cause.getClass(), String.class);
-                    ResolvedJavaMethod causeCtorMethod = FactoryMethodSupport.singleton().lookup(metaAccess, metaAccess.lookupJavaMethod(causeCtor), false);
+                    var causeCtor = lookupConstructor(metaAccess, false, cause.getClass(), String.class);
+                    ResolvedJavaMethod causeCtorMethod = FactoryMethodSupport.singleton().lookup(metaAccess, causeCtor, false);
                     ValueNode causeMessageNode = ConstantNode.forConstant(b.getConstantReflection().forString(cause.getMessage()), metaAccess, b.getGraph());
                     causeCtorInvoke = (Invoke) b.appendInvoke(InvokeKind.Static, causeCtorMethod, new ValueNode[]{causeMessageNode}, null);
                 }
 
-                ResolvedJavaMethod throwingMethod = FactoryMethodSupport.singleton().lookup(metaAccess, metaAccess.lookupJavaMethod(errorCtor), true);
+                ResolvedJavaMethod throwingMethod = FactoryMethodSupport.singleton().lookup(metaAccess, errorCtor, true);
                 ValueNode messageNode = ConstantNode.forConstant(b.getConstantReflection().forString(throwable.getMessage()), metaAccess, b.getGraph());
                 /*
                  * As this invoke will always throw, its state after will not respect the expected
@@ -870,9 +874,9 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
              * UniverseMetaAccess (e.g. in case of ParsingReason.AutomaticUnsafeTransformation). If
              * we can access the ParsingReason in here we will be able to get rid of throwException.
              */
-            var errorCtor = ReflectionUtil.lookupConstructor(throwableClass, String.class);
             var metaAccess = (AnalysisMetaAccess) b.getMetaAccess();
-            ResolvedJavaMethod throwingMethod = FactoryMethodSupport.singleton().lookup(metaAccess, metaAccess.lookupJavaMethod(errorCtor), true);
+            var errorCtor = lookupConstructor(metaAccess, false, throwableClass, String.class);
+            ResolvedJavaMethod throwingMethod = FactoryMethodSupport.singleton().lookup(metaAccess, errorCtor, true);
             ValueNode messageNode = ConstantNode.forConstant(b.getConstantReflection().forString(throwableMessage), b.getMetaAccess(), b.getGraph());
             boolean verifyStates = b.getFrameStateBuilder().disableStateVerification();
             b.appendInvoke(InvokeKind.Static, throwingMethod, new ValueNode[]{messageNode}, null);
@@ -1727,18 +1731,18 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
             }
 
             private InvokeWithExceptionNode wrapException(int bci, ValueNode exception) {
-                Constructor<?> exceptionWrapperCtor = ReflectionUtil.lookupConstructor(ExceptionWrapper.class, Throwable.class);
                 AnalysisMetaAccess metaAccess = (AnalysisMetaAccess) getMetaAccess();
-                ResolvedJavaMethod exceptionWrapperMethod = FactoryMethodSupport.singleton().lookup(metaAccess, metaAccess.lookupJavaMethod(exceptionWrapperCtor), false);
+                var exceptionWrapperCtor = lookupConstructor(metaAccess, false, ExceptionWrapper.class, Throwable.class);
+                ResolvedJavaMethod exceptionWrapperMethod = FactoryMethodSupport.singleton().lookup(metaAccess, exceptionWrapperCtor, false);
                 InvokeWithExceptionNode exceptionWrapper = invokeMethodAndAdd(bci, ExceptionWrapper.class, InvokeKind.Static, new ValueNode[]{exception}, exceptionWrapperMethod);
                 frameState.pop(JavaKind.Object);
                 return exceptionWrapper;
             }
 
             protected InvokeWithExceptionNode throwBootstrapMethodError(int bci, ValueNode exception) {
-                Constructor<?> errorCtor = ReflectionUtil.lookupConstructor(BootstrapMethodError.class, Throwable.class);
                 AnalysisMetaAccess metaAccess = (AnalysisMetaAccess) getMetaAccess();
-                ResolvedJavaMethod bootstrapMethodErrorMethod = FactoryMethodSupport.singleton().lookup(metaAccess, metaAccess.lookupJavaMethod(errorCtor), true);
+                var errorCtor = lookupConstructor(metaAccess, false, BootstrapMethodError.class, Throwable.class);
+                ResolvedJavaMethod bootstrapMethodErrorMethod = FactoryMethodSupport.singleton().lookup(metaAccess, errorCtor, true);
                 return invokeMethodAndAdd(bci, void.class, InvokeKind.Static, new ValueNode[]{exception}, bootstrapMethodErrorMethod);
             }
 
