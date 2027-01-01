@@ -59,6 +59,37 @@ public class LinkedBytecodePreparationTest extends PartialEvaluationTest {
     }
 
     @Test
+    public void mixedSuspensionSelection() {
+        var caller = LinkedBytecode.entry().getCallTarget();
+        var loop = LinkedBytecode.callee().getCallTarget();
+        var sibling = LinkedBytecode.suspending();
+        var original = sibling.getBytecodeNode();
+        var pause = original.getInstructionsAsList().stream().filter(i -> i.getName().contains("Pause")).findFirst().orElseThrow();
+        var failure = assertThrows(IllegalStateException.class, () -> Truffle.getRuntime().compileAOT(caller, loop, sibling.getCallTarget()));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(sibling.getName() + " at bci " + pause.getBytecodeIndex() + " (" + pause.getName() + ")"));
+        assertTrue(original == sibling.getBytecodeNode());
+        assertFalse(((OptimizedCallTarget) caller).isValid());
+        assertFalse(((OptimizedCallTarget) loop).isValid());
+        assertTrue(Truffle.getRuntime().compileAOT(caller, loop));
+        LinkedBytecode.INTERPRETED.set(0);
+        Assert.assertEquals(10, caller.call(5));
+        Assert.assertEquals(0, LinkedBytecode.INTERPRETED.get());
+        for (boolean exceptional : new boolean[]{false, true}) {
+            var first = (LinkedBytecode.Suspension) sibling.getCallTarget().call();
+            Assert.assertEquals(7, first.local());
+            var second = (LinkedBytecode.Suspension) first.resume(11);
+            Assert.assertEquals(11, second.local());
+            if (exceptional) {
+                var error = new IllegalArgumentException("resume");
+                Assert.assertEquals(error, assertThrows(IllegalArgumentException.class, () -> second.resume(error)));
+            } else {
+                Assert.assertEquals(13, second.resume(13));
+            }
+        }
+        Assert.assertEquals(3, caller.call(3));
+    }
+
+    @Test
     public void shadowDependsOnLiveTags() {
         LinkedBytecode.entry();
         var loop = LinkedBytecode.callee();

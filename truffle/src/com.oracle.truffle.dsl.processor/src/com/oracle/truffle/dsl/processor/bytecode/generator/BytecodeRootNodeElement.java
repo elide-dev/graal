@@ -2001,6 +2001,22 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         }
         b.startStatement().string("atomic(() -> ").startBlock();
         b.statement("var previous = this.bytecode");
+        if (model.hasYieldOperation()) {
+            // A declaration alone says nothing about suspension in this particular function.
+            b.startIf().string(configEncoder.checkHasYieldsBit("previous.configEncoding")).end().startBlock();
+            b.startFor().string("var site : previous.getInstructions()").end().startBlock();
+            b.statement("int bci = site.getBytecodeIndex()");
+            b.startSwitch().tree(readInstruction("previous.bytecodes", "bci")).end().startBlock();
+            for (InstructionModel instruction : model.getInstructions()) {
+                if (instruction.isYield()) {
+                    b.startCase().tree(createInstructionConstant(instruction)).end();
+                }
+            }
+            b.startThrow().startNew(type(IllegalStateException.class));
+            b.string("\"Cannot prepare suspending root \" + getName() + \" at bci \" + bci + \" (\" + site.getName() + \")\"").end(2);
+            b.caseDefault().startBlock().statement("break").end();
+            b.end(3);
+        }
         for (String layout : cachedLayouts()) {
             b.startIf().string("previous instanceof " + layout + " cached").end().startBlock();
             b.startIf().string("cached.prepared_").end().startBlock();
