@@ -34,6 +34,8 @@ import static jdk.graal.compiler.nodes.memory.address.AddressNode.Address;
 
 import java.util.Map;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
@@ -41,7 +43,9 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.genscavenge.SerialGCOptions;
 import com.oracle.svm.core.genscavenge.remset.CardTableBarrier;
+import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
 import com.oracle.svm.core.snippets.SnippetRuntime;
@@ -50,6 +54,7 @@ import com.oracle.svm.guest.staging.core.genscavenge.GenScavengeObjectHeader;
 import com.oracle.svm.guest.staging.core.genscavenge.graal.GenScavengeRuntimeCalls;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
@@ -110,12 +115,33 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
         this.arrayRangePostWriteBarrierSnippet = snippet(providers, BarrierSnippets.class, "arrayRangePostWriteBarrierSnippet", CARD_REMEMBERED_SET_LOCATION);
     }
 
-    public void registerLowerings(MetaAccessProvider metaAccess, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
-        PostWriteBarrierLowering postWriteBarrierLowering = new PostWriteBarrierLowering(metaAccess);
-        lowerings.put(SerialWriteBarrierNode.class, postWriteBarrierLowering);
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private BarrierSnippets(Providers providers, SnippetInfo postWrite, SnippetInfo arrayRangePostWrite) {
+        super(RuntimeOptionValues.singleton().get(), providers);
+        postWriteBarrierSnippet = postWrite;
+        arrayRangePostWriteBarrierSnippet = arrayRangePostWrite;
+    }
 
-        ArrayRangePostWriteBarrierLowering arrayRangePostWriteBarrierLowering = new ArrayRangePostWriteBarrierLowering(metaAccess);
-        lowerings.put(SerialArrayRangeWriteBarrierNode.class, arrayRangePostWriteBarrierLowering);
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static SnippetInfo[] getRuntimeSnippets(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        var postWrite = (PostWriteBarrierLowering) lowerings.get(SerialWriteBarrierNode.class);
+        return postWrite == null ? new SnippetInfo[0] : postWrite.runtimeSnippets();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void registerGuestLowerings(RuntimeConfiguration config, ResolvedJavaType storedContinuationType, SnippetInfo postWrite, SnippetInfo arrayRangePostWrite) {
+        var providers = config.getProviders();
+        var lowerer = (SubstrateLoweringProvider) providers.getLowerer();
+        new BarrierSnippets(providers, postWrite, arrayRangePostWrite).registerLowerings(storedContinuationType, lowerer.getLowerings());
+    }
+
+    public void registerLowerings(MetaAccessProvider metaAccess, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        registerLowerings(metaAccess.lookupJavaType(StoredContinuation.class), lowerings);
+    }
+
+    private void registerLowerings(ResolvedJavaType storedContinuationType, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        lowerings.put(SerialWriteBarrierNode.class, new PostWriteBarrierLowering(storedContinuationType));
+        lowerings.put(SerialArrayRangeWriteBarrierNode.class, new ArrayRangePostWriteBarrierLowering(storedContinuationType));
     }
 
     public static void registerForeignCalls(SubstrateForeignCallsProvider provider) {
@@ -232,8 +258,13 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
     private class PostWriteBarrierLowering implements NodeLoweringProvider<SerialWriteBarrierNode> {
         private final ResolvedJavaType storedContinuationType;
 
-        PostWriteBarrierLowering(MetaAccessProvider metaAccess) {
-            storedContinuationType = metaAccess.lookupJavaType(StoredContinuation.class);
+        PostWriteBarrierLowering(ResolvedJavaType storedContinuationType) {
+            this.storedContinuationType = storedContinuationType;
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private SnippetInfo[] runtimeSnippets() {
+            return new SnippetInfo[]{postWriteBarrierSnippet, arrayRangePostWriteBarrierSnippet};
         }
 
         @Override
@@ -257,8 +288,8 @@ public class BarrierSnippets extends SubstrateTemplates implements Snippets {
     private class ArrayRangePostWriteBarrierLowering implements NodeLoweringProvider<SerialArrayRangeWriteBarrierNode> {
         private final ResolvedJavaType storedContinuationType;
 
-        ArrayRangePostWriteBarrierLowering(MetaAccessProvider metaAccessProvider) {
-            storedContinuationType = metaAccessProvider.lookupJavaType(StoredContinuation.class);
+        ArrayRangePostWriteBarrierLowering(ResolvedJavaType storedContinuationType) {
+            this.storedContinuationType = storedContinuationType;
         }
 
         @Override

@@ -185,11 +185,14 @@ public final class RistrettoFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         FeatureImpl.BeforeAnalysisAccessImpl access = (FeatureImpl.BeforeAnalysisAccessImpl) a;
-        if (GuestAccess.get().isFullyIsolated()) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
             // GuestInterpreterMetadata describes the AOT entry points. It does not populate the
             // builder's BuildTimeInterpreterUniverse or its pools of preserved bytecode bodies.
             UserError.guarantee(!InterpreterOptions.RistrettoInlineAOTMethods.getValue() && RistrettoOptions.preservedBytecodeFilter() == null,
                             "Isolated Ristretto requires -H:-RistrettoInlineAOTMethods and does not support preserving AOT bytecodes for runtime compilation");
+            // RuntimeCompilationFeature has installed the application's own lowering provider.
+            guest.invokeStatic(guest.lookupMethod(guest.lookupType(RistrettoOSRStartLowering.class), "installGuestLowering"));
             // Keep diagnostics selectable by name even if analysis prunes the successful
             // installation path. The trace itself is emitted only after code publication.
             RuntimeOptionFeature.registerOptionAsRead(access, RistrettoOptions.class, "JITTraceCodeInstallations");
@@ -222,7 +225,7 @@ public final class RistrettoFeature implements InternalFeature {
         registerFastPathField(access, metaAccess.lookupJavaType(InterpreterResolvedJavaMethod.class), PATCHED_SLOT_COUNT_FIELD);
 
         if (RistrettoOptions.useDeoptimization()) {
-            if (GuestAccess.get().isFullyIsolated()) {
+            if (guest.isFullyIsolated()) {
                 // The guest publishes its entry pointers after analysis, when the universe is sealed.
                 access.rescanConstant(GuestImageSingletonSupport.lookup(RistrettoDeoptimizationSupport.class), new OtherReason("Ristretto deoptimization entry points"));
             }

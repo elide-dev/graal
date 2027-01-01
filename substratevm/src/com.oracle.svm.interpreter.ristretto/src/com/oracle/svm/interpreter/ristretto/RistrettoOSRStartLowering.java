@@ -26,10 +26,15 @@ package com.oracle.svm.interpreter.ristretto;
 
 import static jdk.graal.compiler.core.common.memory.MemoryOrderMode.PLAIN;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
 import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.nodes.ReadReservedRegisterFixedNode;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
+import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.interpreter.InterpreterFrame;
 import com.oracle.svm.interpreter.ristretto.compile.OSRTransitionNode;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -61,6 +66,12 @@ import org.graalvm.word.LocationIdentity;
 
 /** Expands the logical OSR start ahead of the entire fixed body, including a guard at entry. */
 final class RistrettoOSRStartLowering implements NodeLoweringProvider<OSRStartNode> {
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void installGuestLowering() {
+        var lowerer = (SubstrateLoweringProvider) RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getLowerer();
+        lowerer.getLowerings().put(OSRStartNode.class, new RistrettoOSRStartLowering());
+    }
+
     @Override
     public void lower(OSRStartNode start, LoweringTool tool) {
         StructuredGraph graph = start.graph();
