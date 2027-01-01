@@ -24,8 +24,7 @@
  */
 package com.oracle.svm.hosted.classinitialization;
 
-import java.util.function.Function;
-
+import com.oracle.svm.core.option.CommonOptions;
 import com.oracle.svm.shared.option.APIOption;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
@@ -35,51 +34,10 @@ import jdk.graal.compiler.options.OptionType;
 
 public final class ClassInitializationOptions {
 
-    public static final String SEPARATOR = ":";
-    public static final String SUFFIX_BUILD_TIME = SEPARATOR + "build_time";
-    public static final String SUFFIX_RUN_TIME = SEPARATOR + "run_time";
-
-    private static class InitializationValueTransformer implements Function<Object, Object> {
-        private final String suffix;
-
-        InitializationValueTransformer(String suffix) {
-            this.suffix = suffix;
-        }
-
-        @Override
-        public Object apply(Object o) {
-            String[] elements = o.toString().split(",");
-            if (elements.length == 0) {
-                return suffix;
-            }
-            String[] results = new String[elements.length];
-            for (int i = 0; i < elements.length; i++) {
-                results[i] = elements[i] + suffix;
-            }
-            return String.join(",", results);
-        }
-    }
-
-    private static class InitializationValueRunTime extends InitializationValueTransformer {
-        InitializationValueRunTime() {
-            super(SUFFIX_RUN_TIME);
-        }
-    }
-
-    private static class InitializationValueBuildTime extends InitializationValueTransformer {
-        InitializationValueBuildTime() {
-            super(SUFFIX_BUILD_TIME);
-        }
-    }
-
-    @APIOption(name = "initialize-at-run-time", valueTransformer = InitializationValueRunTime.class, defaultValue = "", //
-                    customHelp = "A comma-separated list of packages and classes (and implicitly all of their subclasses) that must be initialized at runtime and not during image building. An empty string is currently not supported.")//
-    @APIOption(name = "initialize-at-build-time", valueTransformer = InitializationValueBuildTime.class, defaultValue = "", //
-                    customHelp = "A comma-separated list of packages and classes (and implicitly all of their superclasses) that are initialized during image generation. An empty string designates all packages.")//
-    @APIOption(name = "delay-class-initialization-to-runtime", valueTransformer = InitializationValueRunTime.class, deprecated = "Use --initialize-at-run-time.", defaultValue = "")//
-    @APIOption(name = "rerun-class-initialization-at-runtime", valueTransformer = InitializationValueRunTime.class, deprecated = "Equivalent to --initialize-at-run-time.", defaultValue = "") //
-    @Option(help = "A comma-separated list of classes appended with their initialization strategy ('" + SUFFIX_BUILD_TIME + "' or '" + SUFFIX_RUN_TIME + "')", type = OptionType.User)//
-    public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ClassInitialization = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
+    public static final String SEPARATOR = CommonOptions.CLASS_INIT_SEPARATOR;
+    public static final String SUFFIX_BUILD_TIME = CommonOptions.SUFFIX_BUILD_TIME;
+    public static final String SUFFIX_RUN_TIME = CommonOptions.SUFFIX_RUN_TIME;
+    public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ClassInitialization = CommonOptions.ClassInitialization;
 
     @Option(help = "Instead of abort, only warn if --initialize-at-build-time= is used.", type = OptionType.Debug, //
                     deprecated = true, deprecationMessage = "This option was introduced to simplify migration to GraalVM 23.0 and will be removed in a future release")//

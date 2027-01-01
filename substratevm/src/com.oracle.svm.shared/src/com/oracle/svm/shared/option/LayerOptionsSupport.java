@@ -22,22 +22,60 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.hosted.driver;
+package com.oracle.svm.shared.option;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Stream;
 
-import com.oracle.svm.hosted.imagelayer.LayerArchiveSupport;
 import com.oracle.svm.shared.util.StringUtil;
 import com.oracle.svm.shared.util.VMError;
 
-public class LayerOptionsSupport extends IncludeOptionsSupport {
+/** Layer and package selector syntax shared by the driver and the image builder. */
+public class LayerOptionsSupport {
+    public static final String LAYER_FILE_EXTENSION = ".nil";
 
     private static final String ARG_FILE_REDIRECTION_ERROR = "The LayerCreate option no longer supports '@file' value redirection. " +
                     "Use an ordinary argument file containing complete options: 'native-image @layer-create.args', " +
                     "or 'Args = @layer-create.args' in native-image.properties. " +
                     "Regenerate or migrate saved bundles containing the old syntax.";
+
+    public record ExtendedOption(String key, String value) {
+
+        public static final String PACKAGE_OPTION = "package";
+        public static final String MODULE_OPTION = "module";
+        public static final String PATH_OPTION = "path";
+
+        public static ExtendedOption parse(String option) {
+            String[] optionParts = StringUtil.split(option, "=", 2);
+            if (optionParts.length == 2) {
+                return new ExtendedOption(optionParts[0], optionParts[1]);
+            } else {
+                return new ExtendedOption(option, null);
+            }
+        }
+    }
+
+    public record PackageOptionValue(String name, boolean isWildcard) {
+
+        static final String PACKAGE_WILDCARD_SUFFIX = ".*";
+
+        public static PackageOptionValue from(ExtendedOption extendedOption) {
+            if (!extendedOption.key().equals(ExtendedOption.PACKAGE_OPTION)) {
+                return null;
+            }
+            String extendedOptionValue = extendedOption.value();
+            if (extendedOptionValue.endsWith(PACKAGE_WILDCARD_SUFFIX)) {
+                return new PackageOptionValue(extendedOptionValue.substring(0, extendedOptionValue.length() - PACKAGE_WILDCARD_SUFFIX.length()), true);
+            }
+            return new PackageOptionValue(extendedOptionValue, false);
+        }
+
+        @Override
+        public String toString() {
+            return name + (isWildcard ? PACKAGE_WILDCARD_SUFFIX : "");
+        }
+    }
 
     public record LayerOption(Path fileName, ExtendedOption[] extendedOptions) {
         /**
@@ -54,7 +92,7 @@ public class LayerOptionsSupport extends IncludeOptionsSupport {
             Stream<String> optionsStream = options.stream();
             String fileName;
             String first = options.getFirst();
-            if (first.isEmpty() || first.endsWith(LayerArchiveSupport.LAYER_FILE_EXTENSION)) {
+            if (first.isEmpty() || first.endsWith(LAYER_FILE_EXTENSION)) {
                 // First entry is empty or valid filename -> skip from parsing and use as filename
                 optionsStream = optionsStream.skip(1);
                 fileName = first;

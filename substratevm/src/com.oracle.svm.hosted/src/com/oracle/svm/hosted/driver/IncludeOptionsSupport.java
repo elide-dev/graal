@@ -24,9 +24,9 @@
  */
 package com.oracle.svm.hosted.driver;
 
-import static com.oracle.svm.hosted.driver.IncludeOptionsSupport.ExtendedOption.MODULE_OPTION;
-import static com.oracle.svm.hosted.driver.IncludeOptionsSupport.ExtendedOption.PACKAGE_OPTION;
-import static com.oracle.svm.hosted.driver.IncludeOptionsSupport.ExtendedOption.PATH_OPTION;
+import static com.oracle.svm.shared.option.LayerOptionsSupport.ExtendedOption.MODULE_OPTION;
+import static com.oracle.svm.shared.option.LayerOptionsSupport.ExtendedOption.PACKAGE_OPTION;
+import static com.oracle.svm.shared.option.LayerOptionsSupport.ExtendedOption.PATH_OPTION;
 
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -34,52 +34,16 @@ import java.util.stream.Stream;
 
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
+import com.oracle.svm.shared.option.LayerOptionsSupport.ExtendedOption;
+import com.oracle.svm.shared.option.LayerOptionsSupport.PackageOptionValue;
 import com.oracle.svm.shared.option.LocatableMultiOptionValue;
-import com.oracle.svm.shared.util.StringUtil;
 
 public class IncludeOptionsSupport {
     public record ExtendedOptionWithOrigin(ExtendedOption option, LocatableMultiOptionValue.ValueWithOrigin<?> valueWithOrigin) {
     }
 
-    public record ExtendedOption(String key, String value) {
-
-        public static final String PACKAGE_OPTION = "package";
-        public static final String MODULE_OPTION = "module";
-        public static final String PATH_OPTION = "path";
-
-        public static ExtendedOption parse(String option) {
-            String[] optionParts = StringUtil.split(option, "=", 2);
-            if (optionParts.length == 2) {
-                return new ExtendedOption(optionParts[0], optionParts[1]);
-            } else {
-                return new ExtendedOption(option, null);
-            }
-        }
-    }
-
-    public record PackageOptionValue(String name, boolean isWildcard) {
-
-        static final String PACKAGE_WILDCARD_SUFFIX = ".*";
-
-        public static PackageOptionValue from(ExtendedOption extendedOption) {
-            if (!extendedOption.key().equals(PACKAGE_OPTION)) {
-                return null;
-            }
-            String extendedOptionValue = extendedOption.value();
-            if (extendedOptionValue.endsWith(PACKAGE_WILDCARD_SUFFIX)) {
-                return new PackageOptionValue(extendedOptionValue.substring(0, extendedOptionValue.length() - PACKAGE_WILDCARD_SUFFIX.length()), true);
-            }
-            return new PackageOptionValue(extendedOptionValue, false);
-        }
-
-        @Override
-        public String toString() {
-            return name + (isWildcard ? PACKAGE_WILDCARD_SUFFIX : "");
-        }
-    }
-
     public static String possibleExtendedOptions() {
-        return Stream.of(IncludeOptionsSupport.ExtendedOption.MODULE_OPTION, IncludeOptionsSupport.ExtendedOption.PACKAGE_OPTION, IncludeOptionsSupport.ExtendedOption.PATH_OPTION)
+        return Stream.of(ExtendedOption.MODULE_OPTION, ExtendedOption.PACKAGE_OPTION, ExtendedOption.PATH_OPTION)
                         .map(option -> option + "=" + "<" + option + ">")
                         .collect(Collectors.joining(", "));
     }
@@ -91,7 +55,7 @@ public class IncludeOptionsSupport {
             case MODULE_OPTION -> {
                 UserError.guarantee(validOption, "Option %s specified with '%s' from %s requires a module name argument, e.g., %s=module-name.",
                                 option.key(), optionArg, valueWithOrigin.origin(), option.key());
-                includeSelectors.addModule(option.value, new ExtendedOptionWithOrigin(option, valueWithOrigin));
+                includeSelectors.addModule(option.value(), new ExtendedOptionWithOrigin(option, valueWithOrigin));
 
             }
             case PACKAGE_OPTION -> {

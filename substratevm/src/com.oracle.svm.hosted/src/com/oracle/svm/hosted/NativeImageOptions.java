@@ -46,6 +46,7 @@ import com.oracle.svm.hosted.util.CPUType;
 import com.oracle.svm.shared.option.APIOption;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.BundleMember;
+import com.oracle.svm.shared.option.CommonOptionNames;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.OptionOrigin;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
@@ -305,7 +306,7 @@ public class NativeImageOptions {
         }
     };
 
-    @Option(help = """
+    @Option(name = CommonOptionNames.CompatibilityMode, help = """
                     This mode disables all Native Image features that allow users to diverge from original program semantics.
                     It disables build-time initialization for classes on the classpath, native-image system properties, user-defined substitutions, and user-defined features, while enabling all future defaults.
 

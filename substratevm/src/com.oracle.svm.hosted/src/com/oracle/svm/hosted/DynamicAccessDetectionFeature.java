@@ -42,6 +42,7 @@ import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
 import com.oracle.svm.hosted.phases.DynamicAccessDetectionPhase;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
+import com.oracle.svm.shared.option.LayerOptionsSupport;
 import com.oracle.svm.shared.option.LocatableMultiOptionValue;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 
@@ -141,7 +142,7 @@ public final class DynamicAccessDetectionFeature implements InternalFeature {
                     case TO_CONSOLE, NO_DUMP -> {
                         // These options are parsed later in the afterRegistration hook
                     }
-                    default -> parseIncludeSelector(optionArgument, valueWithOrigin, classLoaderSupport.getDynamicAccessSelectors(), IncludeOptionsSupport.ExtendedOption.parse(option),
+                    default -> parseIncludeSelector(optionArgument, valueWithOrigin, classLoaderSupport.getDynamicAccessSelectors(), LayerOptionsSupport.ExtendedOption.parse(option),
                                     dynamicAccessPossibleOptions());
                 }
             }

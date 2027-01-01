@@ -34,7 +34,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.function.BiConsumer;
 
-import com.oracle.svm.hosted.c.codegen.CCompilerInvoker;
+import com.oracle.svm.core.SharedConstants;
 
 /**
  * This utility helps set up a build environment for Windows users automatically.
@@ -45,8 +45,8 @@ class WindowsBuildEnvironmentUtil {
     private static final String VSWHERE = "vswhere.exe";
     private static final Path VCVARSALL_SUBPATH = Paths.get("VC", "Auxiliary", "Build", VCVARSALL);
     // Use another static field for minimum required version because CCompilerInvoker is hosted only
-    private static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION = CCompilerInvoker.VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION;
-    private static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT = CCompilerInvoker.VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT;
+    private static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION = SharedConstants.VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION;
+    private static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT = SharedConstants.VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT;
 
     static void propagateEnv(Map<String, String> environment) {
         if (isCCompilerOnPath()) {

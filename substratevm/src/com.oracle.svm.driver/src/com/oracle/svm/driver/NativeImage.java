@@ -42,6 +42,9 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -78,16 +81,10 @@ import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.ProcessProperties;
 
-import com.oracle.graal.pointsto.api.PointstoOptions;
-import com.oracle.graal.pointsto.reports.ReportUtils;
-import com.oracle.svm.core.BuilderUtil;
-import com.oracle.svm.core.JavaVersionUtil;
-import com.oracle.svm.core.NativeImageClassLoaderOptions;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.VM;
-import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.ClasspathUtils;
 import com.oracle.svm.core.util.ExitStatus;
@@ -98,12 +95,6 @@ import com.oracle.svm.driver.launcher.ContainerSupport;
 import com.oracle.svm.driver.metainf.MetaInfFileType;
 import com.oracle.svm.driver.metainf.NativeImageMetaInfResourceProcessor;
 import com.oracle.svm.driver.metainf.NativeImageMetaInfWalker;
-import com.oracle.svm.hosted.CommonPoolUncaughtExceptionHandler;
-import com.oracle.svm.hosted.NativeImageGeneratorRunner;
-import com.oracle.svm.hosted.NativeImageOptions;
-import com.oracle.svm.hosted.NativeImageSystemClassLoader;
-import com.oracle.svm.hosted.imagelayer.LayerArchiveSupport;
-import com.oracle.svm.hosted.util.JDKArgsUtils;
 import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.option.BundleMember;
 import com.oracle.svm.shared.option.CommonOptionNames;
@@ -121,18 +112,18 @@ import jdk.internal.jimage.ImageReader;
 
 public class NativeImage {
 
-    private static final String DEFAULT_GENERATOR_CLASS_NAME = NativeImageGeneratorRunner.class.getName();
-    private static final String DEFAULT_GENERATOR_MODULE_NAME = NativeImageGeneratorRunner.class.getModule().getName();
+    private static final String DEFAULT_GENERATOR_CLASS_NAME = SharedConstants.GENERATOR_CLASS;
+    private static final String DEFAULT_GENERATOR_MODULE_NAME = SharedConstants.GENERATOR_MODULE;
     static final String JAR_FILE_EXTENSION = ".jar";
 
-    private static final String CUSTOM_SYSTEM_CLASS_LOADER = NativeImageSystemClassLoader.class.getName();
-    private static final String CUSTOM_COMMON_FORK_JOIN_POOL_THREAD_FACTORY = NativeImageSystemClassLoader.NativeImageForkJoinWorkerThreadFactory.class.getName();
-    private static final String CUSTOM_COMMON_FORK_JOIN_POOL_EXCEPTION_HANDLER = CommonPoolUncaughtExceptionHandler.class.getName();
+    private static final String CUSTOM_SYSTEM_CLASS_LOADER = SharedConstants.SYSTEM_CLASS_LOADER;
+    private static final String CUSTOM_COMMON_FORK_JOIN_POOL_THREAD_FACTORY = SharedConstants.COMMON_POOL_THREAD_FACTORY;
+    private static final String CUSTOM_COMMON_FORK_JOIN_POOL_EXCEPTION_HANDLER = SharedConstants.COMMON_POOL_EXCEPTION_HANDLER;
 
     static final String platform = getPlatform();
 
     // to avoid pulling in hosted classes
-    public static final String COMPATIBILITY_MODE_FLAG_NAME = NativeImageOptions.CompatibilityMode.getName();
+    public static final String COMPATIBILITY_MODE_FLAG_NAME = CommonOptionNames.CompatibilityMode;
 
     private static String getPlatform() {
         return (OS.getCurrent().className + "-" + SubstrateUtil.getArchitectureName()).toLowerCase(Locale.ROOT);
@@ -295,7 +286,7 @@ public class NativeImage {
     final String oHEnableStaticExecutable = oHEnabled(SubstrateOptions.StaticExecutable);
     final String oHEnableStaticLibraryFlagPrefix = oHEnabled + SubstrateOptions.StaticLibrary.getName();
     final String oHEnableSharedLibraryFlagPrefix = oHEnabled + SubstrateOptions.SharedLibrary.getName();
-    final String oHEnableImageLayerFlagPrefix = oH + LayeredImageOptions.LayerCreate.getName();
+    final String oHEnableImageLayerFlagPrefix = oH + CommonOptionNames.LayerCreate;
     final String oHColor = oH(SubstrateOptions.Color);
     final String oHEnableBuildOutputProgress = oHEnabledByDriver(SubstrateOptions.BuildOutputProgress);
     final String oHEnableBuildOutputLinks = oHEnabledByDriver(SubstrateOptions.BuildOutputLinks);
@@ -304,9 +295,9 @@ public class NativeImage {
     final String oHTraceObjectInstantiation = oH(SubstrateOptions.TraceObjectInstantiation);
     final String oHTargetPlatform = oH(SubstrateOptions.TargetPlatform);
 
-    final String oHInspectServerContentPath = oH(PointstoOptions.InspectServerContentPath);
+    final String oHInspectServerContentPath = oH + CommonOptionNames.InspectServerContentPath + "=";
     final String oHDeadlockWatchdogInterval = oH(SubstrateOptions.DeadlockWatchdogInterval);
-    final String oHLayerCreate = oH(LayeredImageOptions.LayerCreate);
+    final String oHLayerCreate = oHEnableImageLayerFlagPrefix + "=";
 
     final Map<String, String> imageBuilderEnvironment = new HashMap<>();
     private final ArrayList<String> imageBuilderArgs = new ArrayList<>();
@@ -605,7 +596,7 @@ public class NativeImage {
          * builder.
          */
         public void addBuilderJavaArgs(List<String> vmArgs) {
-            String javaVersion = String.valueOf(JavaVersionUtil.JAVA_SPEC);
+            String javaVersion = String.valueOf(Runtime.version().feature());
             String[] flagsForVersion = graalCompilerFlags.get(javaVersion);
             if (flagsForVersion == null) {
                 String suffix = "";
@@ -1005,12 +996,12 @@ public class NativeImage {
     void handleModuleAttributes(Attributes mainAttributes) {
         String addOpensValues = mainAttributes.getValue("Add-Opens");
         if (addOpensValues != null) {
-            handleModuleExports(addOpensValues, NativeImageClassLoaderOptions.AddOpens);
+            handleModuleExports(addOpensValues, CommonOptionNames.AddOpens);
         }
 
         String addExportsValues = mainAttributes.getValue("Add-Exports");
         if (addExportsValues != null) {
-            handleModuleExports(addExportsValues, NativeImageClassLoaderOptions.AddExports);
+            handleModuleExports(addExportsValues, CommonOptionNames.AddExports);
         }
     }
 
@@ -1114,10 +1105,10 @@ public class NativeImage {
         }
     }
 
-    private void handleModuleExports(String modulesValues, OptionKey<?> option) {
+    private void handleModuleExports(String modulesValues, String optionName) {
         String[] modules = modulesValues.split(" ");
         for (String fromModule : modules) {
-            addPlainImageBuilderArg(oH(option) + fromModule + "=" + ALL_UNNAMED);
+            addPlainImageBuilderArg(oH + optionName + "=" + fromModule + "=" + ALL_UNNAMED);
         }
     }
 
@@ -1364,7 +1355,7 @@ public class NativeImage {
             updateArgumentEntryValue(imageBuilderArgs, imagePathEntry, imagePath.toString());
         } else {
             String value = getNativeImageArgs().toString();
-            imageBuildID = BuilderUtil.getUUIDFromString(value).toString();
+            imageBuildID = SharedConstants.imageBuildID(value);
         }
         addPlainImageBuilderArg(oH(SubstrateOptions.ImageBuildID, OptionOrigin.originDriver) + imageBuildID);
 
@@ -1437,7 +1428,7 @@ public class NativeImage {
      * may contain a placeholder layer path that is replaced when applying the bundle.
      */
     private void configureLayerClassIdentityHashCodes() {
-        Optional<ArgumentEntry> layerUse = getHostedOptionArgument(imageBuilderArgs, oH(LayeredImageOptions.LayerUse)).filter(entry -> !entry.value().isEmpty());
+        Optional<ArgumentEntry> layerUse = getHostedOptionArgument(imageBuilderArgs, oH + CommonOptionNames.LayerUse + "=").filter(entry -> !entry.value().isEmpty());
         if (!layerCreate() && layerUse.isEmpty()) {
             return;
         }
@@ -1449,11 +1440,11 @@ public class NativeImage {
 
         Path layerFile = canonicalize(Path.of(layerUse.get().value()));
         try (JarFile jarFile = new JarFile(layerFile.toFile())) {
-            var entry = jarFile.getJarEntry(LayerArchiveSupport.CLASS_IDENTITY_HASH_CODES_FILE_NAME);
+            var entry = jarFile.getJarEntry(SharedConstants.CLASS_IDENTITY_HASH_CODES_FILE_NAME);
             if (entry == null) {
                 return;
             }
-            Path hashCodesFile = createFileInTempDir(LayerArchiveSupport.CLASS_IDENTITY_HASH_CODES_FILE_NAME);
+            Path hashCodesFile = createFileInTempDir(SharedConstants.CLASS_IDENTITY_HASH_CODES_FILE_NAME);
             try (InputStream input = jarFile.getInputStream(entry); var output = Files.newOutputStream(hashCodesFile)) {
                 input.transferTo(output);
             }
@@ -1921,7 +1912,7 @@ public class NativeImage {
 
         command.add(javaExecutable);
         command.add("@" + argFile);
-        command.add(NativeImageGeneratorRunner.IMAGE_BUILDER_ARG_FILE_OPTION + builderArgFile);
+        command.add(SharedConstants.IMAGE_BUILDER_ARG_FILE_OPTION + builderArgFile);
 
         ProcessBuilder pb = new ProcessBuilder();
         pb.command(command);
@@ -1954,7 +1945,14 @@ public class NativeImage {
         if (isDiagnostics()) {
             // write to the diagnostics dir
             Path finalDiagnosticsDir = useBundle() ? bundleSupport.substituteAuxiliaryPath(diagnosticsDir, BundleMember.Role.Output) : diagnosticsDir.toAbsolutePath();
-            ReportUtils.report("command line arguments", finalDiagnosticsDir.toString(), "command-line", "txt", printWriter -> printWriter.write(commandLine));
+            try {
+                Path file = Files.createDirectories(finalDiagnosticsDir).resolve("command-line_" + diagnosticsTimestamp() + ".txt");
+                Files.deleteIfExists(file);
+                Files.writeString(file, commandLine, StandardOpenOption.CREATE_NEW);
+                showMessage("# Printing command line arguments to: " + file);
+            } catch (IOException e) {
+                throw showError("Cannot write command line arguments to " + finalDiagnosticsDir, e);
+            }
         } else {
             showVerboseMessage(isVerbose(), "Executing [");
             showVerboseMessage(isVerbose(), commandLine);
@@ -2665,13 +2663,17 @@ public class NativeImage {
         verbose += 1;
     }
 
+    private static String diagnosticsTimestamp() {
+        return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
+    }
+
     void enableDiagnostics() {
         if (diagnostics) {
             /* Already enabled */
             return;
         }
         diagnostics = true;
-        diagnosticsDir = Paths.get("reports", ReportUtils.timeStampedFileName("diagnostics", ""));
+        diagnosticsDir = Paths.get("reports", "diagnostics_" + diagnosticsTimestamp());
         addVerbose();
         addVerbose();
     }

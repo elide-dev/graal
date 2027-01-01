@@ -26,13 +26,16 @@
 
 package com.oracle.svm.shared.option;
 
-import jdk.graal.compiler.options.OptionKey;
-
 /**
- * Collection of common option names handled in the driver. The actual {@link OptionKey} instances
- * are defined in {@code com.oracle.svm.core.option.CommonOptions}.
+ * Names used by the driver without loading option keys from the image builder.
  */
 public class CommonOptionNames {
+    public static final String AddExports = "AddExports";
+    public static final String AddOpens = "AddOpens";
+    public static final String CompatibilityMode = "CompatibilityMode";
+    public static final String InspectServerContentPath = "InspectServerContentPath";
+    public static final String LayerCreate = "LayerCreate";
+    public static final String LayerUse = "LayerUse";
     public static final String PrintFlags = "PrintFlags";
     public static final String PrintFlagsWithExtraHelp = "PrintFlagsWithExtraHelp";
 }
