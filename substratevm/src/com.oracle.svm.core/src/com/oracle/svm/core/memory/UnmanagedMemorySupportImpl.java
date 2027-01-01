@@ -43,6 +43,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.UnsignedUtils;
+import com.oracle.svm.util.GuestAccess;
 
 /**
  * Delegates to the libc-specific memory management functions. Some platforms use a different
@@ -96,7 +97,11 @@ class UnmanagedMemorySupportFeature implements InternalFeature {
     public void duringSetup(DuringSetupAccess access) {
         if (!ImageSingletons.contains(UnmanagedMemorySupport.class)) {
             ImageSingletons.add(UnmanagedMemorySupport.class, new UnmanagedMemorySupportImpl());
-            GuestImageSingletonSupport.installRuntimeInstance(UnmanagedMemorySupportImpl.class, UnmanagedMemorySupport.class);
+            // A user feature can provide the image allocator in the guest during afterRegistration.
+            // The builder still needs its own allocator and must never instantiate the guest's.
+            if (GuestAccess.get().isFullyIsolated() && !GuestImageSingletonSupport.contains(UnmanagedMemorySupport.class)) {
+                GuestImageSingletonSupport.installRuntimeInstance(UnmanagedMemorySupportImpl.class, UnmanagedMemorySupport.class);
+            }
         }
     }
 }

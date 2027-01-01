@@ -33,6 +33,8 @@ import java.util.List;
 import java.util.Optional;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
@@ -167,7 +169,11 @@ public final class ProjectHeaderFile {
 
     }
 
-    /** Header resolver based on CLibraryPath. */
+    /**
+     * Resolve headers against the image's CLibraryPath. A native builder must read this option
+     * during generation, since the bootstrap JDK can be absent when the builder runs.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
     static class MainHeaderResolver implements HeaderResolver {
 
         @Override
