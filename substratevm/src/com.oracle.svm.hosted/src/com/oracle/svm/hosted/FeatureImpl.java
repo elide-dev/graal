@@ -1373,7 +1373,16 @@ public class FeatureImpl {
 
         @Override
         public long objectFieldOffset(ResolvedJavaField field) {
-            return objectFieldOffset(field instanceof HostedField hField ? hField : hUniverse.lookup(field));
+            if (field instanceof HostedField hField) {
+                return objectFieldOffset(hField);
+            }
+            // Guest features pass original fields. Resolve substitutions in the sealed analysis
+            // universe before looking up the field in the image layout.
+            AnalysisField aField = field instanceof AnalysisField af ? af : aUniverse.optionalLookup(field);
+            if (aField == null) {
+                throw new UnsupportedFeatureException("Field was not registered during analysis: " + field.format("%H.%n"));
+            }
+            return objectFieldOffset(hUniverse.lookup(aField));
         }
 
         public long objectFieldOffset(HostedField hField) {
