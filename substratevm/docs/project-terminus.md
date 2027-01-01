@@ -319,9 +319,9 @@ The `--without-hotspot` check uses the full JDK to bootstrap a native generator 
 It then runs the generator with a JDK copy that omits _bin/java_, _bin/javac_, and _lib/server_.
 Both the generator and the compiler use `-H:+RuntimeClassLoading`, which enables guest JVMCI.
 
-Add `--builder-jit` to `--without-hotspot` to enable Truffle compilation in the generator's Espresso context.
-By default the generator interprets guest Java code.
-With `--builder-jit`, the check requires a completed Truffle compilation of a guest `java.lang` method.
+The `javac` check enables Truffle compilation in the native generator's Espresso context by default.
+Use `--no-builder-jit` with `--without-hotspot` to interpret guest Java code.
+With the JIT enabled, the check requires a completed Truffle compilation of a guest `java.lang` method.
 Truffle can stop compiling a call target that repeatedly deoptimizes and continue executing it in the interpreter.
 The check reports these bailouts and fails on other compilation failures.
 The generator uses the same runtime plugin filter as Ristretto to keep bootstrap analysis objects out of the executable.
@@ -360,7 +360,7 @@ python3 ci/elide/terminus_javac.py --reference "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --reference --ristretto "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --hosted "$JAVA_HOME"
 python3 ci/elide/terminus_javac.py --without-hotspot "$JAVA_HOME"
-python3 ci/elide/terminus_javac.py --without-hotspot --builder-jit "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --without-hotspot --no-builder-jit "$JAVA_HOME"
 ```
 
 After image generation, the check compiles an annotation processor and packages its service descriptor in a new JAR.
@@ -406,8 +406,13 @@ Use the following commands to exercise the experimental Ristretto path in an iso
 
 ```shell
 python3 ci/elide/terminus_javac.py --hosted --ristretto "$JAVA_HOME"
-python3 ci/elide/terminus_javac.py --without-hotspot --builder-jit --ristretto "$JAVA_HOME"
+python3 ci/elide/terminus_javac.py --without-hotspot --ristretto "$JAVA_HOME"
 ```
+
+Use `NATIVE_IMAGE_OPTIONS` to control the heap for both bootstrap and native image generation.
+The native generator honors `-J-Xms`, `-J-Xmx`, and `-J-Xmn`.
+For example, `NATIVE_IMAGE_OPTIONS="-J-Xmx24g -J-Xms8g -J-Xmn4g"` sets a 24 GiB heap limit and a 4 GiB young generation limit.
+These options leave the runtime heap settings of the generated `javac` unchanged.
 
 The application VM owns its `RuntimeCompilationSupport` singleton.
 On AMD64 with the Serial or Epsilon garbage collector, `GuestRuntimeConfiguration` creates the compiler providers and backends in that VM.

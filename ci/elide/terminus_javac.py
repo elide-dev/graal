@@ -102,7 +102,7 @@ def generate_with_jit(run, home, target_home, args, work):
     check_builder_jit(trace)
 
 
-def check(home, work, reference, without_hotspot=False, builder_jit=False, ristretto=False):
+def check(home, work, reference, without_hotspot=False, builder_jit=True, ristretto=False):
     def run(*command, **kwargs):
         return subprocess.run(command, cwd=work, check=True, text=True, **kwargs)
 
@@ -128,18 +128,26 @@ def check(home, work, reference, without_hotspot=False, builder_jit=False, ristr
     check_processor(home, work / "njavac", invocation, target_home, ristretto=ristretto)
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path, help="Elide 25.7 CE JDK")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--reference", action="store_true", help="Use the default shared VM for the control build")
     mode.add_argument("--hosted", action="store_true", help="Use a hosted builder with isolated Espresso VM access")
     mode.add_argument("--without-hotspot", action="store_true", help="Bootstrap a native CE builder and use it with a JDK stripped of HotSpot")
-    parser.add_argument("--builder-jit", action="store_true", help="Check Truffle JIT compilation in the native Espresso builder")
+    parser.add_argument("--builder-jit", action=argparse.BooleanOptionalAction,
+                        help="Check Truffle JIT compilation in the native Espresso builder (default with --without-hotspot)")
     parser.add_argument("--ristretto", action="store_true", help="Require Ristretto to compile a method in the dynamically loaded processor")
-    args = parser.parse_args()
-    if args.builder_jit and not args.without_hotspot:
-        parser.error("--builder-jit requires --without-hotspot")
+    args = parser.parse_args(argv)
+    if args.builder_jit is not None and not args.without_hotspot:
+        parser.error("--builder-jit and --no-builder-jit require --without-hotspot")
+    if args.builder_jit is None:
+        args.builder_jit = args.without_hotspot
+    return args
+
+
+if __name__ == "__main__":
+    args = parse_args()
     with tempfile.TemporaryDirectory(prefix="terminus-javac-") as tmp:
         try:
             check(args.home.resolve(), Path(tmp), args.reference, args.without_hotspot, args.builder_jit, args.ristretto)
