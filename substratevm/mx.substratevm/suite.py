@@ -3623,7 +3623,7 @@ suite = {
                 "NATIVE_IMAGE_BASE" : {
                     "util" : [
                         "GlobUtils", "GlobUtils.GlobToken", "GlobUtils.GlobToken.Kind",
-                        "GuestAnnotationAccess", "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
+                        "GuestAnnotationAccess", "JVMCIReflectionUtil", "NativeImageResourcePathRepresentation", "RuntimeAnnotated",
                     ],
                 },
                 "SVM" : {
@@ -4254,7 +4254,7 @@ suite = {
                         "Target_jdk_internal_loader_NativeLibrary",
                         "Target_jdk_internal_loader_RawNativeLibraries_RawNativeLibraryImpl",
                         "Target_jdk_internal_loader_Resource", "Target_jdk_internal_loader_URLClassPath",
-                        "Target_jdk_internal_misc_PreviewFeatures", "Target_jdk_internal_misc_Signal", "Target_jdk_internal_misc_Signal.Constants",
+                        "Target_java_lang_runtime_SwitchBootstraps", "Target_jdk_internal_misc_PreviewFeatures", "Target_jdk_internal_misc_Signal", "Target_jdk_internal_misc_Signal.Constants",
                         "Target_jdk_internal_misc_Unsafe_Core", "Target_jdk_internal_misc_VM",
                         "Target_jdk_internal_module_SystemModuleFinders_SystemImage_JRTDisabled",
                         "Target_jdk_internal_module_SystemModuleFinders_SystemImage_JRTEnabled",
