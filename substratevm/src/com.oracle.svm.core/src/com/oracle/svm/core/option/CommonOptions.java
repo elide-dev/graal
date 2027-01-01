@@ -26,14 +26,67 @@
 
 package com.oracle.svm.core.option;
 
+import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
+
+import org.graalvm.collections.EconomicMap;
+import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.IntentionallyUnsupportedOptions;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+
+import jdk.graal.compiler.core.common.EnterpriseCompatibility;
+import jdk.graal.compiler.core.common.util.CompilationAlarm;
+import jdk.graal.compiler.hotspot.CompilerConfigurationFactory;
+import jdk.graal.compiler.options.OptionDescriptor;
+import jdk.graal.compiler.options.OptionDescriptors;
 import jdk.graal.compiler.options.OptionKey;
 
 /**
- * Aliases for the common option keys shared with the runtime parser.
+ * Common option keys and descriptor handling for the driver and image builder.
  */
 public class CommonOptions {
 
     public static final OptionKey<String> PrintFlags = com.oracle.svm.guest.staging.option.CommonOptions.PrintFlags;
 
     public static final OptionKey<String> PrintFlagsWithExtraHelp = com.oracle.svm.guest.staging.option.CommonOptions.PrintFlagsWithExtraHelp;
+
+    /**
+     * Classify descriptors in the calling VM. An embedded driver discovers its own options without
+     * loading the hosted parser or exchanging option keys with the builder.
+     */
+    public static void collectOptions(Iterable<OptionDescriptors> optionDescriptors, EconomicMap<String, OptionDescriptor> allHostedOptions,
+                    EconomicMap<String, OptionDescriptor> allRuntimeOptions) {
+        IntentionallyUnsupportedOptions.add(CompilerConfigurationFactory.Options.CompilerConfiguration);
+        IntentionallyUnsupportedOptions.add(CompilationAlarm.Options.CompilationNoProgressPeriod);
+
+        SubstrateOptionsParser.collectOptions(optionDescriptors, descriptor -> {
+            String name = descriptor.getName();
+
+            if (descriptor.getDeclaringClass().getAnnotation(Platforms.class) != null) {
+                throw UserError.abort("Options must not be declared in a class that has a @%s annotation: option %s declared in %s",
+                                Platforms.class.getSimpleName(), name, descriptor.getDeclaringClass().getTypeName());
+            }
+
+            if (!(descriptor.getOptionKey() instanceof RuntimeOptionKey<?>)) {
+                putOption(allHostedOptions, name, descriptor);
+            }
+            if (!(descriptor.getOptionKey() instanceof HostedOptionKey<?>)) {
+                putOption(allRuntimeOptions, name, descriptor);
+            }
+        });
+    }
+
+    private static void putOption(EconomicMap<String, OptionDescriptor> options, String name, OptionDescriptor descriptor) {
+        OptionDescriptor existing = options.put(name, descriptor);
+        if (existing != null) {
+            OptionDescriptor kept = EnterpriseCompatibility.resolveDuplicateOption(existing, descriptor);
+            if (kept == null) {
+                throw shouldNotReachHere("Option name \"" + name + "\" has multiple definitions: " + existing.getLocation() + " and " + descriptor.getLocation());
+            }
+            options.put(name, kept);
+        }
+    }
 }
