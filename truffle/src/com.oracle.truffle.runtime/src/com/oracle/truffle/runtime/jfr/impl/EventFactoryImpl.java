@@ -41,8 +41,6 @@
 package com.oracle.truffle.runtime.jfr.impl;
 
 import java.lang.annotation.Annotation;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 
 import com.oracle.truffle.runtime.jfr.CompilationEvent;
@@ -61,17 +59,6 @@ import jdk.jfr.FlightRecorderListener;
 import jdk.jfr.Name;
 
 final class EventFactoryImpl implements EventFactory {
-
-    private static final Map<Class<? extends Event>, Class<? extends jdk.jfr.Event>> spiToImpl = new HashMap<>();
-    static {
-        register(CompilationEventImpl.class);
-        register(CompilationQueuedEventImpl.class);
-        register(CompilationDequeuedEventImpl.class);
-        register(CompilationStartedEventImpl.class);
-        register(DeoptimizationEventImpl.class);
-        register(InvalidationEventImpl.class);
-        register(CompilationStatisticsEventImpl.class);
-    }
 
     EventFactoryImpl() {
     }
@@ -139,27 +126,37 @@ final class EventFactoryImpl implements EventFactory {
 
     @Override
     public void addPeriodicEvent(Class<? extends Event> event, Runnable producer) {
-        Class<? extends jdk.jfr.Event> implClass = spiToImpl.get(event);
-        if (implClass == null) {
-            throw new IllegalArgumentException("Unknown event type: " + event);
-        }
-        FlightRecorder.addPeriodicEvent(implClass, producer);
+        FlightRecorder.addPeriodicEvent(eventImplementation(event), producer);
     }
 
     @Override
     public void removePeriodicEvent(Class<? extends Event> event, Runnable producer) {
-        Class<? extends jdk.jfr.Event> implClass = spiToImpl.get(event);
-        if (implClass == null) {
-            throw new IllegalArgumentException("Unknown event type: " + event);
-        }
+        eventImplementation(event);
         FlightRecorder.removePeriodicEvent(producer);
     }
 
-    private static void register(Class<? extends Event> eventClass) {
-        for (Class<?> iface : eventClass.getInterfaces()) {
-            if (Event.class.isAssignableFrom(iface)) {
-                spiToImpl.put(iface.asSubclass(Event.class), eventClass.asSubclass(jdk.jfr.Event.class));
-            }
+    private static Class<? extends jdk.jfr.Event> eventImplementation(Class<? extends Event> event) {
+        if (event == CompilationEvent.class) {
+            return CompilationEventImpl.class;
         }
+        if (event == CompilationQueuedEvent.class) {
+            return CompilationQueuedEventImpl.class;
+        }
+        if (event == CompilationDequeuedEvent.class) {
+            return CompilationDequeuedEventImpl.class;
+        }
+        if (event == CompilationStartedEvent.class) {
+            return CompilationStartedEventImpl.class;
+        }
+        if (event == DeoptimizationEvent.class) {
+            return DeoptimizationEventImpl.class;
+        }
+        if (event == InvalidationEvent.class) {
+            return InvalidationEventImpl.class;
+        }
+        if (event == CompilationStatisticsEvent.class) {
+            return CompilationStatisticsEventImpl.class;
+        }
+        throw new IllegalArgumentException("Unknown event type: " + event);
     }
 }

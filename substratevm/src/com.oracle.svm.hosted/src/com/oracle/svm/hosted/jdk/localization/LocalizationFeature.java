@@ -41,6 +41,7 @@ import java.util.MissingResourceException;
 import java.util.ResourceBundle;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -61,6 +62,7 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.localization.BundleContentSubstitutedLocalizationSupport;
 import com.oracle.svm.core.jdk.localization.DefaultCharsetSingleton;
+import com.oracle.svm.core.jdk.localization.LanguageTagSet;
 import com.oracle.svm.core.jdk.localization.LocalizationSupport;
 import com.oracle.svm.core.meta.MethodRefUtils;
 import com.oracle.svm.core.util.UserError;
@@ -86,6 +88,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
@@ -103,8 +106,21 @@ import jdk.internal.access.SharedSecrets;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
+import sun.util.locale.provider.BreakIteratorProviderImpl;
+import sun.util.locale.provider.CalendarDataProviderImpl;
+import sun.util.locale.provider.CalendarNameProviderImpl;
+import sun.util.locale.provider.CalendarProviderImpl;
+import sun.util.locale.provider.CollatorProviderImpl;
+import sun.util.locale.provider.CurrencyNameProviderImpl;
+import sun.util.locale.provider.DateFormatProviderImpl;
+import sun.util.locale.provider.DateFormatSymbolsProviderImpl;
+import sun.util.locale.provider.DecimalFormatSymbolsProviderImpl;
+import sun.util.locale.provider.JavaTimeDateTimePatternImpl;
+import sun.util.locale.provider.LocaleNameProviderImpl;
 import sun.util.locale.provider.LocaleProviderAdapter;
+import sun.util.locale.provider.NumberFormatProviderImpl;
 import sun.util.locale.provider.ResourceBundleBasedAdapter;
+import sun.util.locale.provider.TimeZoneNameProviderImpl;
 import sun.util.resources.LocaleData;
 import sun.util.resources.ParallelListResourceBundle;
 
@@ -383,6 +399,28 @@ public class LocalizationFeature implements InternalFeature {
                 registerLocaleProviderAdapters();
                 registerNegativeLocaleServiceProviderQueries(((FeatureImpl.DuringAnalysisAccessImpl) callbackAccess).getApplicationClassLoader());
             }, LocaleProviderAdapter.class);
+        } else {
+            registerLanguageTagSets(a);
+        }
+    }
+
+    /*
+     * The JDK providers only query their final tag sets. Preserve exactly the tags of each
+     * provider, including fallback tags. Equal sets can share one sorted image array even when
+     * different provider categories populated them independently.
+     */
+    @SuppressWarnings("unchecked")
+    private static void registerLanguageTagSets(BeforeAnalysisAccess access) {
+        var snapshots = new ConcurrentHashMap<Set<String>, LanguageTagSet>();
+        for (Class<?> provider : List.of(BreakIteratorProviderImpl.class, CalendarDataProviderImpl.class, CalendarNameProviderImpl.class, CalendarProviderImpl.class,
+                        CollatorProviderImpl.class, CurrencyNameProviderImpl.class, DateFormatProviderImpl.class, DateFormatSymbolsProviderImpl.class, DecimalFormatSymbolsProviderImpl.class,
+                        JavaTimeDateTimePatternImpl.class, LocaleNameProviderImpl.class, NumberFormatProviderImpl.class, TimeZoneNameProviderImpl.class)) {
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(provider, "langtags"), (receiver, value) -> {
+                if (value == null) {
+                    return null;
+                }
+                return snapshots.computeIfAbsent((Set<String>) value, LanguageTagSet::new);
+            });
         }
     }
 
