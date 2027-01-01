@@ -109,6 +109,7 @@ import jdk.graal.compiler.nodes.type.NarrowOopStamp;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.graal.compiler.replacements.BoxingSnippets;
 import jdk.graal.compiler.replacements.DefaultJavaLoweringProvider;
 import jdk.graal.compiler.replacements.IdentityHashCodeSnippets;
 import jdk.graal.compiler.replacements.IsArraySnippets;
@@ -163,17 +164,25 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         providers.getReplacements().registerSnippetTemplateCache(new VectorSnippets.Templates(options, Group.NullFactory, providers, SubstrateTarget.singleton(), vectorArchitecture));
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final BoxingSnippets.Templates getRuntimeBoxingSnippets() {
+        return boxingSnippets;
+    }
+
     /**
      * The isolated compiler receives the feature-selected snippets after their graphs have been
      * encoded. Calling setConfiguration here would try to parse snippets a second time against
      * runtime metadata.
      */
     @Platforms(Platform.HOSTED_ONLY.class)
-    static void installGuestLowerings(RuntimeConfiguration runtimeConfig, SnippetInfo stackOverflowCheck, SnippetInfo safepoint) {
+    static void installGuestLowerings(RuntimeConfiguration runtimeConfig, SnippetInfo stackOverflowCheck, SnippetInfo safepoint,
+                    Map<JavaKind, SnippetInfo> boxing, Map<JavaKind, SnippetInfo> unboxing) {
         Providers providers = runtimeConfig.getProviders();
         var lowerer = (SubstrateBasicLoweringProvider) providers.getLowerer();
         lowerer.runtimeConfig = runtimeConfig;
+        lowerer.replacements = providers.getReplacements();
         OptionValues options = RuntimeOptionValues.singleton().get();
+        lowerer.boxingSnippets = new BoxingSnippets.Templates(options, providers, boxing, unboxing);
         if (stackOverflowCheck != null) {
             StackOverflowCheckImpl.registerGuestLowering(options, providers, lowerer.getLowerings(), stackOverflowCheck);
         }

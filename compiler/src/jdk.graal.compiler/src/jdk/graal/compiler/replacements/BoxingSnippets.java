@@ -24,8 +24,10 @@
  */
 package jdk.graal.compiler.replacements;
 
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.word.LocationIdentity;
@@ -165,8 +167,32 @@ public class BoxingSnippets implements Snippets {
         private final SnippetCounter valueCounter;
 
         @SuppressWarnings("hiding")
-        public Templates(OptionValues options, SnippetCounter.Group.Factory factory, Providers providers) {
+        private Templates(OptionValues options, Providers providers, SnippetCounter.Group group) {
             super(options, providers);
+            valueOfCounter = new SnippetCounter(group, "valueOf", "box intrinsification");
+            valueCounter = new SnippetCounter(group, "<kind>Value", "unbox intrinsification");
+        }
+
+        /** Reuse prebound snippets when declared fields and snippet methods cannot be queried. */
+        @SuppressWarnings("hiding")
+        public Templates(OptionValues options, Providers providers, Map<JavaKind, SnippetTemplate.SnippetInfo> boxing, Map<JavaKind, SnippetTemplate.SnippetInfo> unboxing) {
+            this(options, providers, SnippetCounter.Group.NullFactory.createSnippetCounterGroup("Boxing"));
+            GraalError.guarantee(!boxing.isEmpty() && boxing.keySet().equals(unboxing.keySet()), "Expected matching boxing and unboxing snippets");
+            boxSnippets.putAll(boxing);
+            unboxSnippets.putAll(unboxing);
+        }
+
+        public Map<JavaKind, SnippetTemplate.SnippetInfo> getBoxSnippets() {
+            return Collections.unmodifiableMap(boxSnippets);
+        }
+
+        public Map<JavaKind, SnippetTemplate.SnippetInfo> getUnboxSnippets() {
+            return Collections.unmodifiableMap(unboxSnippets);
+        }
+
+        @SuppressWarnings("hiding")
+        public Templates(OptionValues options, SnippetCounter.Group.Factory factory, Providers providers) {
+            this(options, providers, factory.createSnippetCounterGroup("Boxing"));
 
             for (JavaKind kind : new JavaKind[]{JavaKind.Boolean, JavaKind.Byte, JavaKind.Char, JavaKind.Double, JavaKind.Float, JavaKind.Int, JavaKind.Long, JavaKind.Short}) {
                 LocationIdentity accessedLocation = null;
@@ -233,9 +259,6 @@ public class BoxingSnippets implements Snippets {
                                 kind.getJavaName() + "Value",
                                 accessedLocation));
             }
-            SnippetCounter.Group group = factory.createSnippetCounterGroup("Boxing");
-            valueOfCounter = new SnippetCounter(group, "valueOf", "box intrinsification");
-            valueCounter = new SnippetCounter(group, "<kind>Value", "unbox intrinsification");
         }
 
         static Class<?> getCacheClass(JavaKind kind) {
