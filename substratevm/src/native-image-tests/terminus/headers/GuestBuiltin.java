@@ -31,12 +31,18 @@ import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.c.CHeader;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.nativeimage.hosted.RuntimeSystemProperties;
 
 import com.oracle.svm.core.jdk.JNIPlatformNativeLibrarySupport;
 
 /** The C client supplies a hidden JNI symbol, so a dynamic lookup cannot satisfy the call. */
 public final class GuestBuiltin {
     public static final class Registration implements Feature {
+        @Override
+        public void duringSetup(DuringSetupAccess access) {
+            RuntimeSystemProperties.register("probe.library.function", "increment");
+        }
+
         @Override
         public void beforeAnalysis(BeforeAnalysisAccess access) {
             JNIPlatformNativeLibrarySupport.singleton().addBuiltinNatives(List.of("Java_headers_GuestBuiltin_increment"));
@@ -48,6 +54,6 @@ public final class GuestBuiltin {
     @CHeader(GuestExports.Functions.class)
     @CEntryPoint(name = "guest_increment")
     public static int callIncrement(IsolateThread thread, int value) {
-        return increment(value);
+        return "increment".equals(System.getProperty("probe.library.function")) ? increment(value) : -1;
     }
 }
