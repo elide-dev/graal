@@ -95,7 +95,8 @@ public class TrustCheck {
 
 def package_application(home, inputs, modular, override=None):
     # Keep the provider out of the application JAR and out of the application's bytecode.
-    (inputs / "Greeting.java").write_text("package probe; public interface Greeting { String message(); }")
+    service_type = inputs / "Greeting.java"
+    service_type.write_text("package probe; public interface Greeting { String message(); default void added() {} }")
     (inputs / "Excluded.java").write_text("""
 package plugin;
 public class Excluded implements probe.Greeting {
@@ -130,8 +131,15 @@ public class Hello {
         }
         ClassLoader loader = Hello.class.getClassLoader();
         var services = ServiceLoader.load(Greeting.class, loader).iterator();
-        if (!services.hasNext() || !services.next().message().equals("from service") || services.hasNext()) {
+        Greeting provider = services.next();
+        if (!provider.message().equals("from service") || services.hasNext()) {
             throw new AssertionError("Expected exactly one greeting provider");
+        }
+        try {
+            provider.added();
+            throw new AssertionError("Expected an incompatible provider to throw AbstractMethodError");
+        } catch (AbstractMethodError expected) {
+            // The provider was compiled against an older interface with a default implementation.
         }
         // The runtime argument prevents constant resource lookup during image generation.
         try (var stream = loader.getResourceAsStream(args[0])) {
@@ -212,6 +220,10 @@ module terminus.probe {
     fields = Path(__file__).resolve().with_name("FieldAccess.java")
     export = "--add-exports=java.base/jdk.internal.misc=" + ("terminus.probe" if modular else "ALL-UNNAMED")
     subprocess.run([home / "bin/javac", export, "-d", classes, fields, *sorted(inputs.glob("*.java"))], check=True)
+    # Replace only the service interface. The generated dispatch stub must construct its
+    # linkage error using the image VM's constructor, even in an AOT-compiled builder.
+    service_type.write_text("package probe; public interface Greeting { String message(); void added(); }")
+    subprocess.run([home / "bin/javac", "-d", classes, service_type], check=True)
     (classes / "plugin/message.txt").write_text("from resource")
     (classes / "plugin/Messages.properties").write_text("greeting=from bundle")
     metadata = classes / "META-INF/native-image/terminus/probe/reachability-metadata.json"
