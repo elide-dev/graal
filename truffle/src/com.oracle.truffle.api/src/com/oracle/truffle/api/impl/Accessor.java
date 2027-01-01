@@ -72,6 +72,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -85,6 +86,7 @@ import org.graalvm.options.OptionMap;
 import org.graalvm.options.OptionValues;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.HostAccess.TargetMappingPrecedence;
 import org.graalvm.polyglot.SandboxPolicy;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl;
@@ -648,6 +650,10 @@ public abstract class Accessor {
         public abstract boolean isCreateProcessSupported();
 
         public abstract ZoneId getTimeZone(Object polyglotLanguageContext);
+
+        public abstract GuestClock getGuestClock(Object polyglotLanguageContext);
+
+        public abstract LongSupplier getRandomSeedSupplier(Object polyglotLanguageContext);
 
         public abstract String getRelativePathInResourceRoot(TruffleFile truffleFile);
 

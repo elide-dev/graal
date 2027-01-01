@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -53,11 +53,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.options.OptionDescriptor;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.SandboxPolicy;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl.APIAccess;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl.LogHandler;
@@ -99,6 +101,8 @@ final class PolyglotContextConfig {
     final Map<String, String> customEnvironment;
     private volatile Map<String, String> resolvedEnvironment;
     final ZoneId timeZone;
+    final GuestClock guestClock;
+    final LongSupplier randomSeedSupplier;
     final PolyglotLimits limits;
     final ClassLoader hostClassLoader;
     final Map<String, Class<?>> preloadedHostClasses;
@@ -256,6 +260,7 @@ final class PolyglotContextConfig {
                         engine.getAPIAccess().getEnvironmentAccessInherit(),
                         null,
                         sharableConfig.timeZone,
+                        null, null,
                         null,
                         null,
                         Collections.emptyMap(),
@@ -273,8 +278,8 @@ final class PolyglotContextConfig {
                     Predicate<String> classFilter, Map<String, String[]> applicationArguments,
                     Set<String> onlyLanguages, Map<String, String> options, FileSystemConfig fileSystemConfig, LogHandler logHandler,
                     boolean createProcessAllowed, ProcessHandler processHandler, Object environmentAccess, Map<String, String> environment,
-                    ZoneId timeZone, PolyglotLimits limits, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, Object hostAccess, boolean allowValueSharing,
-                    boolean useSystemExit,
+                    ZoneId timeZone, GuestClock guestClock, LongSupplier randomSeedSupplier, PolyglotLimits limits, ClassLoader hostClassLoader,
+                    Map<String, Class<?>> preloadedHostClasses, Object hostAccess, boolean allowValueSharing, boolean useSystemExit,
                     Map<String, Object> creatorArguments, Runnable onCancelled, Consumer<Integer> onExited, Runnable onClosed) {
         assert out != null;
         assert err != null;
@@ -304,6 +309,8 @@ final class PolyglotContextConfig {
         this.optionsById = new HashMap<>();
         this.logHandler = logHandler;
         this.timeZone = timeZone;
+        this.guestClock = guestClock;
+        this.randomSeedSupplier = randomSeedSupplier;
         this.limits = limits;
         this.logLevels = new HashMap<>(engine.logLevels);
         this.allowValueSharing = allowValueSharing;

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -72,12 +72,14 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.logging.LogRecord;
 
 import org.graalvm.options.OptionDescriptors;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.HostAccess.MutableTargetMapping;
 import org.graalvm.polyglot.HostAccess.TargetMappingPrecedence;
 import org.graalvm.polyglot.Instrument;
@@ -761,6 +763,29 @@ public abstract class AbstractPolyglotImpl {
                             allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler,
                             allowCreateProcess, processHandler, exceptionHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir,
                             hostClassLoader, allowValueSharing, useSystemExit, registerInActiveContexts);
+        }
+
+        public Context createContext(Object receiver, Engine engineApi, SandboxPolicy sandboxPolicy, OutputStream out, OutputStream err, InputStream in,
+                        boolean allowHostLookup,
+                        Object hostAccess,
+                        Object polyglotAccess,
+                        boolean allowNativeAccess,
+                        boolean allowCreateThread,
+                        boolean allowHostClassLoading, boolean allowInnerContextOptions, boolean allowExperimentalOptions,
+                        Predicate<String> classFilter,
+                        Map<String, String> options,
+                        Map<String, String[]> arguments, String[] onlyLanguages, Object ioAccess, Object logHandler, boolean allowCreateProcess, ProcessHandler processHandler,
+                        Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl, String currentWorkingDirectory,
+                        String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
+                        boolean registerInActiveContexts,
+                        GuestClock guestClock, LongSupplier randomSeedSupplier) {
+            if (guestClock != null || randomSeedSupplier != null) {
+                throw new UnsupportedOperationException("Guest clocks and random seed suppliers are not supported by this engine implementation.");
+            }
+            return createContext(receiver, engineApi, sandboxPolicy, out, err, in, allowHostLookup, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread,
+                            allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler,
+                            allowCreateProcess, processHandler, exceptionHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir,
+                            hostClassLoader, preloadedHostClasses, allowValueSharing, useSystemExit, registerInActiveContexts);
         }
 
         public abstract String getImplementationName(Object receiver);

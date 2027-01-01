@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -69,6 +69,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 
@@ -82,6 +83,7 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Context.Builder;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.EnvironmentAccess;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.Language;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.SandboxPolicy;
@@ -2951,6 +2953,38 @@ public abstract class TruffleLanguage<C> {
             checkDisposed();
             try {
                 return LanguageAccessor.engineAccess().getTimeZone(polyglotLanguageContext);
+            } catch (Throwable t) {
+                throw engineToLanguageException(t);
+            }
+        }
+
+        /**
+         * Returns the embedder's clock for guest time, or {@code null} for language defaults.
+         * Read this from the current environment when creating or patching a language context.
+         *
+         * @see Context.Builder#guestClock(GuestClock)
+         * @since 25.7
+         */
+        public GuestClock getGuestClock() {
+            checkDisposed();
+            try {
+                return LanguageAccessor.engineAccess().getGuestClock(polyglotLanguageContext);
+            } catch (Throwable t) {
+                throw engineToLanguageException(t);
+            }
+        }
+
+        /**
+         * Returns the embedder's seed supplier for noncryptographic guest generators, or {@code null} for language defaults.
+         * Read this from the current environment when creating or patching a language context.
+         *
+         * @see Context.Builder#randomSeedSupplier(LongSupplier)
+         * @since 25.7
+         */
+        public LongSupplier getRandomSeedSupplier() {
+            checkDisposed();
+            try {
+                return LanguageAccessor.engineAccess().getRandomSeedSupplier(polyglotLanguageContext);
             } catch (Throwable t) {
                 throw engineToLanguageException(t);
             }

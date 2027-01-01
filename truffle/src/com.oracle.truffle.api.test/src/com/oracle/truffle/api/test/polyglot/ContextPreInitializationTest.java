@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -84,6 +84,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -2300,6 +2301,38 @@ public class ContextPreInitializationTest {
         assertEquals(1, secondLangCtx.disposeContextCount);
         assertEquals(2, secondLangCtx.initializeThreadCount);    // Close initializes thread
         assertEquals(2, secondLangCtx.disposeThreadCount);       // Close initializes thread
+    }
+
+    @Test
+    public void testGuestServicesOnPatch() throws Exception {
+        try (Engine engine = Engine.create()) {
+            setPatchable(SHARED);
+            try (Context warmup = Context.newBuilder().engine(engine).guestClock(new GuestClockTest.Clock()).randomSeedSupplier(() -> 1L).build()) {
+                warmup.initialize(SHARED);
+            }
+            AtomicBoolean initialized = new AtomicBoolean();
+            BaseLanguage.registerAction(ContextPreInitializationTestSharedLanguage.class, ActionKind.ON_INITIALIZE_CONTEXT, env -> {
+                assertTrue(env.isPreInitialization());
+                assertNull(env.getGuestClock());
+                assertNull(env.getRandomSeedSupplier());
+                initialized.set(true);
+            });
+            triggerPreinitialization(engine);
+            assertTrue(initialized.get());
+
+            GuestClockTest.Clock clock = new GuestClockTest.Clock();
+            LongSupplier seeds = () -> 2L;
+            AtomicBoolean patched = new AtomicBoolean();
+            BaseLanguage.registerAction(ContextPreInitializationTestSharedLanguage.class, ActionKind.ON_PATCH_CONTEXT, env -> {
+                assertSame(clock, env.getGuestClock());
+                assertSame(seeds, env.getRandomSeedSupplier());
+                patched.set(true);
+            });
+            try (Context runtime = Context.newBuilder().engine(engine).guestClock(clock).randomSeedSupplier(seeds).build()) {
+                runtime.initialize(SHARED);
+                assertTrue(patched.get());
+            }
+        }
     }
 
     /**

@@ -869,6 +869,40 @@ Convert a guest object exposing `add` and `subtract` with `value.as(Arithmetic.c
 
 Native Image generates and registers proxies for annotated interfaces included in the image at build time; HotSpot generates them on first use.
 
+## Control Guest Time and Random Seeds
+
+On the Elide fork, guest languages can use a clock and a source of seeds that you configure on a polyglot context.
+For example, you can advance time during a test without waiting for a real timer.
+
+```java
+import java.util.concurrent.atomic.AtomicLong;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.GuestClock;
+
+class TestContext {
+    static Context create() {
+        var elapsed = new AtomicLong();
+        var seeds = new AtomicLong(42);
+        GuestClock clock = new GuestClock() {
+            public long epochNanos() { return 1_700_000_000_000_000_000L + elapsed.get(); }
+            public long monotonicNanos() { return elapsed.get(); }
+            public void sleepNanos(long nanos) { elapsed.addAndGet(nanos); }
+        };
+        return Context.newBuilder().guestClock(clock).randomSeedSupplier(seeds::getAndIncrement).build();
+    }
+}
+```
+
+You can set either service independently. Pass `null` to reset that service on a reusable builder.
+A builder shares the supplied objects across the contexts it creates. Inner contexts inherit both objects.
+Use thread-safe callbacks that do not reenter the context. Concurrent seed requests can arrive in different orders.
+Host timeouts, compiler scheduling, and cryptographic randomness are unaffected.
+
+Language implementers can read `TruffleLanguage.Env.getGuestClock()` and `getRandomSeedSupplier()` during context creation.
+Read them again when patching a preinitialized context. If a getter returns `null`, retain the language default.
+Request a seed when initializing a noncryptographic generator without an explicit guest seed.
+Languages must opt in before these settings affect their built-ins.
+
 ## Manage the Lifecycle of Contexts and Engines
 
 A polyglot [`Context`](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.html) or [`Engine`](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Engine.html) can hold resources that are released when it is closed.
