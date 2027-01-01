@@ -81,7 +81,7 @@ final class EspressoExternalMetaAccessProvider implements MetaAccessProvider {
         if (value == null || value.isNull()) {
             throw new NoClassDefFoundError(clazz.getName());
         }
-        return new EspressoExternalResolvedInstanceType(access, value);
+        return access.instanceTypes.get(value);
     }
 
     @Override

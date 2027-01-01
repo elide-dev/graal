@@ -27,12 +27,38 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
 import org.junit.Test;
 
 public class MemberLookupTest {
+    @Test
+    public void externalInterfaceHierarchy() {
+        try (Context context = Context.newBuilder("java").allowExperimentalOptions(true).allowIO(IOAccess.ALL).allowCreateThread(true) //
+                        .option("java.JavaHome", System.getProperty("java.home")) //
+                        .option("java.ExposeJVMCIHelper", "true").build()) {
+            Value bindings = context.getBindings("java");
+            Value helper = bindings.getMember("<JVMCI_HELPER>");
+            Value object = bindings.getMember("java.lang.Object");
+            assertTrue(helper.invokeMember("getTransitiveInterfaces", object).isNull());
+            Value source = bindings.getMember("java.util.ArrayList");
+            Value interfaces = helper.invokeMember("getTransitiveInterfaces", source);
+            Set<Value> hierarchy = new HashSet<>();
+            for (long i = 0; i < interfaces.getArraySize(); i++) {
+                assertTrue(hierarchy.add(interfaces.getArrayElement(i)));
+            }
+            // Include indirect, directly implemented and unrelated interfaces.
+            for (String name : new String[]{"java.lang.Iterable", "java.util.Collection", "java.util.List", "java.util.RandomAccess", "java.util.Set"}) {
+                Value target = bindings.getMember(name);
+                assertEquals(helper.invokeMember("isAssignableFrom", target, source).asBoolean(), hierarchy.contains(target));
+            }
+        }
+    }
+
     @Test
     public void memberLookupAfterMiss() {
         try (Context context = Context.newBuilder("java").allowExperimentalOptions(true).allowIO(IOAccess.ALL).allowCreateThread(true) //

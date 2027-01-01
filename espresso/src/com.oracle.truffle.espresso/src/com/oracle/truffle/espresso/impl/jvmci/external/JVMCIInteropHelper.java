@@ -93,6 +93,8 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
 
     static {
         String[] members = {
+                        InvokeMember.HAS_STABLE_METADATA,
+                        InvokeMember.GET_TRANSITIVE_INTERFACES,
                         InvokeMember.GET_FLAGS,
                         InvokeMember.GET_NAME,
                         InvokeMember.GET_INSTANCE_FIELDS,
@@ -163,6 +165,8 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
 
     @ExportMessage
     abstract static class InvokeMember {
+        static final String HAS_STABLE_METADATA = "hasStableMetadata";
+        static final String GET_TRANSITIVE_INTERFACES = "getTransitiveInterfaces";
         static final String GET_FLAGS = "getFlags";
         static final String GET_NAME = "getName";
         static final String GET_INSTANCE_FIELDS = "getInstanceFields";
@@ -215,6 +219,34 @@ public final class JVMCIInteropHelper implements ContextAccess, TruffleObject {
         static final String READ_OBJECT_ARRAY_ELEMENT = "readObjectArrayElement";
         static final String GET_EXCEPTION_OBJECT = "getExceptionObject";
         static final String WRITE_FIELD = "writeField";
+
+        @Specialization(guards = "HAS_STABLE_METADATA.equals(member)")
+        static boolean hasStableMetadata(JVMCIInteropHelper receiver, @SuppressWarnings("unused") String member, Object[] arguments) throws ArityException {
+            if (arguments.length != 0) {
+                throw ArityException.create(0, 0, arguments.length);
+            }
+            EspressoContext context = receiver.getContext();
+            return !context.advancedRedefinitionEnabled() && context.getEspressoEnv().JDWPOptions == null &&
+                            (context.getJavaAgents() == null || !context.getJavaAgents().shouldEnableRedefinition());
+        }
+
+        @Specialization(guards = "GET_TRANSITIVE_INTERFACES.equals(member)")
+        static Object getTransitiveInterfaces(@SuppressWarnings("unused") JVMCIInteropHelper receiver, @SuppressWarnings("unused") String member, Object[] arguments,
+                        @Bind Node node,
+                        @Cached @Shared InlinedBranchProfile typeError,
+                        @Cached @Shared InlinedBranchProfile arityError) throws ArityException, UnsupportedTypeException {
+            ObjectKlass klass = getSingleKlassArgument(arguments, node, typeError, arityError);
+            // Use the same guest hierarchy as Klass.checkInterfaceSubclassing.
+            ObjectKlass.KlassVersion[] versions = klass.getKlassVersion().getTransitiveInterfacesList();
+            if (versions.length == 0) {
+                return StaticObject.NULL;
+            }
+            ObjectKlass[] interfaces = new ObjectKlass[versions.length];
+            for (int i = 0; i < versions.length; i++) {
+                interfaces[i] = versions[i].getKlass();
+            }
+            return new KeysArray<>(interfaces);
+        }
 
         @Specialization(guards = "GET_FLAGS.equals(member)")
         static int getFlags(JVMCIInteropHelper receiver, @SuppressWarnings("unused") String member, Object[] arguments,

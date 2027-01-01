@@ -59,9 +59,11 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
      * A guest {@link java.lang.reflect.Executable} value associated with this method.
      */
     private Value reflectExecutableMirror;
+    private volatile LineNumberTable stackTraceLines;
+    private int codeSize = -1;
 
     EspressoExternalResolvedJavaMethod(Value vmMethodMirror, EspressoExternalVMAccess access) {
-        this(new EspressoExternalResolvedInstanceType(access, vmMethodMirror.getMember("holder")), vmMethodMirror, null);
+        this(access.instanceTypes.get(vmMethodMirror.getMember("holder")), vmMethodMirror, null);
     }
 
     EspressoExternalResolvedJavaMethod(EspressoExternalResolvedInstanceType holder, Value vmMethodMirror, Value reflectExecutableMirror) {
@@ -90,7 +92,14 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
 
     @Override
     protected int getCodeSize0() {
-        return vmMethodMirror.getMember("codeSize").asInt();
+        int size = codeSize;
+        if (size < 0) {
+            size = vmMethodMirror.getMember("codeSize").asInt();
+            if (getAccess().stableMetadata) {
+                codeSize = size;
+            }
+        }
+        return size;
     }
 
     @Override
@@ -164,7 +173,15 @@ final class EspressoExternalResolvedJavaMethod extends AbstractEspressoResolvedJ
         if (isNative()) {
             line = -2;
         } else {
-            LineNumberTable lineNumberTable = getLineNumberTable();
+            // Building frame information visits many BCIs of the same method. Keep this
+            // table private because the public JVMCI API exposes the backing arrays.
+            LineNumberTable lineNumberTable = stackTraceLines;
+            if (lineNumberTable == null && bci >= 0) {
+                lineNumberTable = getLineNumberTable();
+                if (getAccess().stableMetadata) {
+                    stackTraceLines = lineNumberTable;
+                }
+            }
             if (lineNumberTable == null || bci < 0) {
                 line = -1;
             } else {

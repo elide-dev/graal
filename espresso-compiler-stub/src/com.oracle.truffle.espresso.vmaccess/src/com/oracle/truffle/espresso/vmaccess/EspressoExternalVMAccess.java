@@ -98,6 +98,7 @@ final class EspressoExternalVMAccess implements VMAccess {
      * code size visits every declaring class but needs each package and module name only once.
      * Keep the wrappers local to this VMAccess so successive builds cannot share guest objects.
      */
+    final EspressoExternalResolvedInstanceType.Cache instanceTypes = new EspressoExternalResolvedInstanceType.Cache(this);
     private final Map<Value, EspressoResolvedObjectType> objectTypes = new ConcurrentHashMap<>();
     private final Map<Value, EspressoExternalResolvedJavaPackage> packages = new ConcurrentHashMap<>();
     private final Map<Value, EspressoExternalResolvedJavaModule> modules = new ConcurrentHashMap<>();
@@ -105,6 +106,7 @@ final class EspressoExternalVMAccess implements VMAccess {
     private final EspressoExternalConstantReflectionProvider constantReflection;
     private final MetaAccessExtensionProvider metaAccessExtensionProvider;
     private final Value jvmciHelper;
+    final boolean stableMetadata;
     private final EspressoExternalResolvedInstanceType[] arrayInterfaces;
     private final Providers providers;
     private final JavaConstant platformClassLoader;
@@ -202,14 +204,15 @@ final class EspressoExternalVMAccess implements VMAccess {
         Value bindings = context.getBindings("java");
         jvmciHelper = bindings.getMember("<JVMCI_HELPER>");
         bindings.removeMember("<JVMCI_HELPER>");
+        stableMetadata = jvmciHelper.canInvokeMember("hasStableMetadata") && invokeJVMCIHelper("hasStableMetadata").asBoolean();
         metaAccess = new EspressoExternalMetaAccessProvider(this);
         constantReflection = new EspressoExternalConstantReflectionProvider(this);
         metaAccessExtensionProvider = new EspressoMetaAccessExtensionProvider(constantReflection);
         primitives = createPrimitiveTypes();
-        java_lang_Object = new EspressoExternalResolvedInstanceType(this, requireMetaObject(context, "java.lang.Object"));
+        java_lang_Object = instanceTypes.get(requireMetaObject(context, "java.lang.Object"));
         arrayInterfaces = new EspressoExternalResolvedInstanceType[]{
-                        new EspressoExternalResolvedInstanceType(this, requireMetaObject(context, "java.io.Serializable")),
-                        new EspressoExternalResolvedInstanceType(this, requireMetaObject(context, "java.lang.Cloneable")),
+                        instanceTypes.get(requireMetaObject(context, "java.io.Serializable")),
+                        instanceTypes.get(requireMetaObject(context, "java.lang.Cloneable")),
         };
         providers = createProviders();
 
@@ -460,6 +463,13 @@ final class EspressoExternalVMAccess implements VMAccess {
 
     @Override
     public ResolvedJavaModule getModule(ResolvedJavaType type) {
+        if (type instanceof EspressoExternalResolvedInstanceType instance && instance.getAccess() == this) {
+            return instance.getModule();
+        }
+        return lookupModule(type);
+    }
+
+    EspressoExternalResolvedJavaModule lookupModule(ResolvedJavaType type) {
         JavaConstant originalClass = providers.getConstantReflection().asJavaClass(type);
         JavaConstant module = invoke(java_lang_Class_getModule, originalClass);
         if (!(module instanceof EspressoExternalObjectConstant espressoConstant)) {
@@ -1048,7 +1058,7 @@ final class EspressoExternalVMAccess implements VMAccess {
             }
             return UnresolvedJavaType.create(name);
         }
-        return new EspressoExternalResolvedInstanceType(this, meta);
+        return instanceTypes.get(meta);
     }
 
     EspressoExternalResolvedPrimitiveType forPrimitiveKind(JavaKind kind) {
@@ -1096,7 +1106,7 @@ final class EspressoExternalVMAccess implements VMAccess {
             return new EspressoExternalResolvedArrayType(elemental, dimensions, this);
         } else if (kindChar == 'A') {
             // JVMCI and Espresso JavaKind return `A` as the object type char
-            return new EspressoExternalResolvedInstanceType(this, value.getMember("meta"));
+            return instanceTypes.get(value.getMember("meta"));
         } else {
             return forPrimitiveKind(JavaKind.fromPrimitiveOrVoidTypeChar(kindChar));
         }

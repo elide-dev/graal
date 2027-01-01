@@ -273,7 +273,7 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
             return getPrimitiveType(value.getMember("static").getMetaQualifiedName(), access);
         }
         assert !value.invokeMember("isArray").asBoolean();
-        return new EspressoExternalResolvedInstanceType(access, value.getMember("static"));
+        return access.instanceTypes.get(value.getMember("static"));
     }
 
     private static EspressoExternalResolvedPrimitiveType getPrimitiveType(String name, EspressoExternalVMAccess access) {
@@ -386,6 +386,6 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
         if (type.isNull()) {
             return null;
         }
-        return new EspressoExternalResolvedInstanceType(access, type);
+        return access.instanceTypes.get(type);
     }
 }

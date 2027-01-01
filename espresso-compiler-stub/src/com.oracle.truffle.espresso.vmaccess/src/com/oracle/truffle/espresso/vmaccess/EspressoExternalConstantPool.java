@@ -90,7 +90,7 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
             return null;
         }
         Value fieldHolderMeta = resolved.getMember("holder");
-        EspressoExternalResolvedInstanceType fieldHolder = new EspressoExternalResolvedInstanceType(holder.getAccess(), fieldHolderMeta);
+        EspressoExternalResolvedInstanceType fieldHolder = holder.getAccess().instanceTypes.get(fieldHolderMeta);
         return new EspressoExternalResolvedJavaField(fieldHolder, resolved, null);
     }
 
@@ -146,7 +146,7 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
         if (methodHolderMeta.equals(holder.getMetaObject())) {
             methodHolder = holder;
         } else {
-            methodHolder = new EspressoExternalResolvedInstanceType(holder.getAccess(), methodHolderMeta);
+            methodHolder = holder.getAccess().instanceTypes.get(methodHolderMeta);
         }
         return new EspressoExternalResolvedJavaMethod(methodHolder, resolved, null);
     }

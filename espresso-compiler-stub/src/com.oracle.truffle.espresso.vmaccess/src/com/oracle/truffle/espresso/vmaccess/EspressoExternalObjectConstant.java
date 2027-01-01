@@ -33,6 +33,7 @@ import jdk.vm.ci.meta.JavaKind;
 final class EspressoExternalObjectConstant implements JavaConstant {
     private final EspressoResolvedObjectType type;
     private final Value value;
+    private int identityHash;
 
     EspressoExternalObjectConstant(EspressoExternalVMAccess access, Value value) {
         JVMCIError.guarantee(!value.isNull(), "Value must not be null");
@@ -114,7 +115,14 @@ final class EspressoExternalObjectConstant implements JavaConstant {
     }
 
     int guestHashCode() {
-        return value.hashCode();
+        // Delay assignment until requested. The image writer can install a specific guest
+        // identity hash before the first lookup. Once assigned, the hash is immutable.
+        int hash = identityHash;
+        if (hash == 0) {
+            hash = value.hashCode();
+            identityHash = hash;
+        }
+        return hash;
     }
 
     Value getValue() {

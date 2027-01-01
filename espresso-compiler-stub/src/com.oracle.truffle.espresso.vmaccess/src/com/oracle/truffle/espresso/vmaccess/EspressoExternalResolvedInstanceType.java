@@ -28,6 +28,9 @@ import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
@@ -45,23 +48,68 @@ import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolvedInstanceType implements EspressoExternalVMAccess.Element {
+    /**
+     * Each VM has one wrapper per guest Klass, shared by lookups through mirrors, constant pools
+     * and member declarations. Klass identity includes the defining loader. Keep this separate from
+     * the cache keyed by java.lang.Class mirrors, which also handles array types.
+     */
+    static final class Cache {
+        private final EspressoExternalVMAccess access;
+        private final Map<Value, EspressoExternalResolvedInstanceType> types = new ConcurrentHashMap<>();
+
+        Cache(EspressoExternalVMAccess access) {
+            this.access = access;
+        }
+
+        EspressoExternalResolvedInstanceType get(Value klass) {
+            if (!access.stableMetadata) {
+                return new EspressoExternalResolvedInstanceType(access, klass);
+            }
+            EspressoExternalResolvedInstanceType cached = types.get(klass);
+            if (cached != null) {
+                return cached;
+            }
+            // Fetch flags from the guest outside the map lock.
+            EspressoExternalResolvedInstanceType created = new EspressoExternalResolvedInstanceType(access, klass);
+            EspressoExternalResolvedInstanceType existing = types.putIfAbsent(klass, created);
+            return existing == null ? created : existing;
+        }
+    }
+
     private final EspressoExternalVMAccess access;
     /**
      * A handle to an espresso Klass.
      */
     private final Value metaObject;
     private final int flags;
+    private final int hashCode;
     private EspressoExternalConstantPool constantPool;
+    private volatile EspressoExternalResolvedJavaModule module;
+    private volatile boolean linked;
+    private volatile Set<EspressoExternalResolvedInstanceType> transitiveInterfaces;
+    private volatile EspressoExternalResolvedJavaMethod[] declaredMethods;
+    private volatile EspressoExternalResolvedJavaMethod[] declaredConstructors;
+    private volatile String sourceFileName;
 
-    EspressoExternalResolvedInstanceType(EspressoExternalVMAccess access, Value metaObject) {
+    private EspressoExternalResolvedInstanceType(EspressoExternalVMAccess access, Value metaObject) {
         JVMCIError.guarantee(metaObject.isMetaObject(), "metaObject must be a meta object: %s", metaObject);
         this.metaObject = metaObject;
+        this.hashCode = metaObject.hashCode();
         this.flags = access.invokeJVMCIHelper("getFlags", metaObject).asInt();
         this.access = access;
     }
 
     EspressoExternalVMAccess getAccess() {
         return access;
+    }
+
+    EspressoExternalResolvedJavaModule getModule() {
+        EspressoExternalResolvedJavaModule result = module;
+        if (result == null) {
+            result = access.lookupModule(this);
+            module = result;
+        }
+        return result;
     }
 
     Value getMetaObject() {
@@ -81,17 +129,36 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
     @Override
     protected boolean isAssignableFrom(AbstractEspressoResolvedInstanceType other) {
         EspressoExternalResolvedInstanceType source = (EspressoExternalResolvedInstanceType) other;
-        if (source.access == access) {
-            // The declaring class of a field is often the exact receiver type. Compare
-            // guest identities so equally named classes in distinct loaders stay distinct.
-            if (this == source || metaObject.equals(source.metaObject) || this == getJavaLangObject()) {
+        if (source.access == access && access.stableMetadata) {
+            if (this == source || this == getJavaLangObject()) {
                 return true;
             }
             if (Modifier.isFinal(flags)) {
                 return false;
             }
+            if (isInterface()) {
+                return source.getTransitiveInterfaces().contains(this);
+            }
+            // Reuse the cached guest superclass chain when checking fields during heap scans.
+            for (AbstractEspressoResolvedInstanceType parent = source.getSuperclass(); parent != null; parent = parent.getSuperclass()) {
+                if (parent == this) {
+                    return true;
+                }
+            }
+            return false;
         }
         return access.invokeJVMCIHelper("isAssignableFrom", metaObject, source.metaObject).asBoolean();
+    }
+
+    private Set<EspressoExternalResolvedInstanceType> getTransitiveInterfaces() {
+        Set<EspressoExternalResolvedInstanceType> result = transitiveInterfaces;
+        if (result == null) {
+            Value value = access.invokeJVMCIHelper("getTransitiveInterfaces", metaObject);
+            EspressoExternalResolvedInstanceType[] interfaces = translateInstanceTypeArray(value);
+            result = interfaces == null ? Set.of() : Set.of(interfaces);
+            transitiveInterfaces = result;
+        }
+        return result;
     }
 
     @Override
@@ -102,7 +169,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
     @Override
     protected EspressoExternalResolvedInstanceType getSuperclass0() {
         Value value = metaObject.getMember("super");
-        return new EspressoExternalResolvedInstanceType(access, value);
+        return access.instanceTypes.get(value);
     }
 
     @Override
@@ -132,7 +199,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         int size = Math.toIntExact(value.getArraySize());
         EspressoExternalResolvedInstanceType[] result = new EspressoExternalResolvedInstanceType[size];
         for (int i = 0; i < size; i++) {
-            result[i] = new EspressoExternalResolvedInstanceType(access, value.getArrayElement(i));
+            result[i] = access.instanceTypes.get(value.getArrayElement(i));
         }
         return result;
     }
@@ -143,7 +210,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         if (result.isNull()) {
             return null;
         }
-        return new EspressoExternalResolvedInstanceType(access, result);
+        return access.instanceTypes.get(result);
     }
 
     @Override
@@ -196,14 +263,26 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     protected EspressoExternalResolvedJavaMethod[] getDeclaredConstructors0() {
-        Value value = access.invokeJVMCIHelper("getDeclaredConstructors", getMetaObject());
-        return translateDeclaredMethodArray(value);
+        EspressoExternalResolvedJavaMethod[] result = declaredConstructors;
+        if (result == null) {
+            result = translateDeclaredMethodArray(access.invokeJVMCIHelper("getDeclaredConstructors", getMetaObject()));
+            if (access.stableMetadata) {
+                declaredConstructors = result;
+            }
+        }
+        return result.clone();
     }
 
     @Override
     protected EspressoExternalResolvedJavaMethod[] getDeclaredMethods0() {
-        Value value = access.invokeJVMCIHelper("getDeclaredMethods", getMetaObject());
-        return translateDeclaredMethodArray(value);
+        EspressoExternalResolvedJavaMethod[] result = declaredMethods;
+        if (result == null) {
+            result = translateDeclaredMethodArray(access.invokeJVMCIHelper("getDeclaredMethods", getMetaObject()));
+            if (access.stableMetadata) {
+                declaredMethods = result;
+            }
+        }
+        return result.clone();
     }
 
     @Override
@@ -238,7 +317,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
             if (metaObject.equals(methodHolderMeta)) {
                 methodHolder = this;
             } else {
-                methodHolder = new EspressoExternalResolvedInstanceType(getAccess(), methodHolderMeta);
+                methodHolder = getAccess().instanceTypes.get(methodHolderMeta);
             }
             result[i] = new EspressoExternalResolvedJavaMethod(methodHolder, methodMeta, null);
         }
@@ -260,15 +339,15 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     protected boolean equals0(AbstractEspressoResolvedInstanceType that) {
-        if (that instanceof EspressoExternalResolvedInstanceType thatInstanceType) {
-            return metaObject.equals(thatInstanceType.metaObject);
+        if (that instanceof EspressoExternalResolvedInstanceType other && other.access == access) {
+            return access.stableMetadata ? this == other : metaObject.equals(other.metaObject);
         }
         return false;
     }
 
     @Override
     public int hashCode() {
-        return metaObject.hashCode();
+        return hashCode;
     }
 
     @Override
@@ -293,7 +372,11 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     public boolean isLinked() {
-        return access.invokeJVMCIHelper("isLinked", getMetaObject()).asBoolean();
+        // A negative answer may change as analysis links more classes.
+        if (!linked && access.invokeJVMCIHelper("isLinked", getMetaObject()).asBoolean()) {
+            linked = true;
+        }
+        return linked;
     }
 
     @Override
@@ -331,8 +414,15 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     public String getSourceFileName() {
-        Value sourceFile = access.invokeJVMCIHelper("getSourceFileName", getMetaObject());
-        return sourceFile.isNull() ? null : sourceFile.asString();
+        String result = sourceFileName;
+        if (result == null) {
+            Value sourceFile = access.invokeJVMCIHelper("getSourceFileName", getMetaObject());
+            result = sourceFile.isNull() ? null : sourceFile.asString();
+            if (access.stableMetadata) {
+                sourceFileName = result;
+            }
+        }
+        return result;
     }
 
     private boolean isLocalOrAnonymousClass() {
@@ -372,7 +462,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         if (value.isNull()) {
             return null;
         }
-        return new EspressoExternalResolvedInstanceType(access, value);
+        return access.instanceTypes.get(value);
     }
 
     @Override
