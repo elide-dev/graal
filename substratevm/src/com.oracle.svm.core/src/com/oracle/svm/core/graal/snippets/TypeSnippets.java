@@ -36,11 +36,17 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.unknownPro
 import java.util.Arrays;
 import java.util.Map;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
 import com.oracle.svm.core.graal.code.SubstrateMetaAccessExtensionProvider;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
+import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.meta.TypeCheckInfoProvider;
 import com.oracle.svm.core.graal.word.DynamicHubAccess;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
 
@@ -68,6 +74,7 @@ import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.InstanceOfSnippetsTemplates;
 import jdk.graal.compiler.replacements.SnippetTemplate;
+import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.replacements.Snippets;
 import jdk.graal.compiler.replacements.nodes.ExplodeLoopNode;
 import jdk.vm.ci.meta.Assumptions;
@@ -248,10 +255,10 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
 
     protected final KnownOffsets knownOffsets;
 
-    final SnippetTemplate.SnippetInfo instanceOf;
-    final SnippetTemplate.SnippetInfo instanceOfDynamic;
-    final SnippetTemplate.SnippetInfo typeEquality;
-    final SnippetTemplate.SnippetInfo assignableTypeCheck;
+    final SnippetInfo instanceOf;
+    final SnippetInfo instanceOfDynamic;
+    final SnippetInfo typeEquality;
+    final SnippetInfo assignableTypeCheck;
 
     @SuppressWarnings("this-escape")
     protected TypeSnippets(OptionValues options, Providers providers) {
@@ -262,6 +269,29 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
         this.instanceOfDynamic = snippet(providers, TypeSnippets.class, "instanceOfDynamicSnippet");
         this.typeEquality = snippet(providers, TypeSnippets.class, "typeEqualitySnippet");
         this.assignableTypeCheck = snippet(providers, TypeSnippets.class, "classIsAssignableFromSnippet");
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static SnippetInfo[] getRuntimeSnippets(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+        return ((InstanceOfLowering) lowerings.get(InstanceOfNode.class)).snippetInfos();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void registerGuestLowerings(RuntimeConfiguration runtimeConfig, SnippetInfo[] snippets) {
+        Providers providers = runtimeConfig.getProviders();
+        var lowerer = (SubstrateLoweringProvider) providers.getLowerer();
+        new TypeSnippets(providers, snippets).registerLowerings(lowerer.getLowerings(), providers);
+    }
+
+    /** Bind the guest's encoded snippets without registering them again against runtime metadata. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private TypeSnippets(Providers providers, SnippetInfo[] snippets) {
+        super(RuntimeOptionValues.singleton().get(), providers);
+        this.knownOffsets = KnownOffsets.singleton();
+        this.instanceOf = snippets[0];
+        this.instanceOfDynamic = snippets[1];
+        this.typeEquality = snippets[2];
+        this.assignableTypeCheck = snippets[3];
     }
 
     private static TypeCheckInfoProvider getTypeCheckInfoProvider(CoreProviders providers) {
@@ -294,6 +324,11 @@ public class TypeSnippets extends SubstrateTemplates implements Snippets {
 
         public InstanceOfLowering(OptionValues options, Providers providers) {
             super(options, providers);
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private SnippetInfo[] snippetInfos() {
+            return new SnippetInfo[]{instanceOf, instanceOfDynamic, typeEquality, assignableTypeCheck};
         }
 
         @Override

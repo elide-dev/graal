@@ -34,9 +34,12 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probabilit
 import static jdk.graal.compiler.replacements.SnippetTemplate.DEFAULT_REPLACER;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.ObjectAccess;
@@ -45,7 +48,9 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.allocationprofile.AllocationSite;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.nodes.NewPodInstanceNode;
 import com.oracle.svm.core.graal.nodes.NewStoredContinuationNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
@@ -64,6 +69,7 @@ import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.HostedOptionValues;
@@ -743,6 +749,48 @@ public class SubstrateAllocationSnippets extends AllocationSnippets<AllocationCo
             allocatePod = allocatePodSnippet;
         }
 
+        @Platforms(Platform.HOSTED_ONLY.class)
+        public static SnippetInfo[] getRuntimeSnippets(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
+            var lowering = (NewInstanceLowering) lowerings.get(NewInstanceNode.class);
+            return lowering == null ? new SnippetInfo[0] : lowering.runtimeSnippets();
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        static void installGuestLowerings(RuntimeConfiguration config, SnippetInfo[] snippets) {
+            var providers = config.getProviders();
+            var lowerer = (SubstrateLoweringProvider) providers.getLowerer();
+            new Templates(RuntimeOptionValues.singleton().get(), providers, snippets).registerLowering(lowerer.getLowerings());
+        }
+
+        /** Bind the builder's selected snippets by method name, including optional allocations. */
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private Templates(OptionValues options, Providers providers, SnippetInfo[] snippets) {
+            super(options, providers);
+            Map<String, SnippetInfo> byName = new HashMap<>();
+            for (SnippetInfo info : snippets) {
+                String name = info.getMethod().getName();
+                VMError.guarantee(byName.put(name, info) == null, "Duplicate allocation snippet %s", name);
+            }
+            allocateInstance = take(byName, "allocateInstance");
+            allocateInstanceConstantHeader = take(byName, "allocateInstanceConstantHeader");
+            allocateArray = take(byName, "allocateArray");
+            allocateArrayConstantHeader = take(byName, "allocateArrayConstantHeader");
+            allocateInstanceDynamic = take(byName, "allocateInstanceDynamic");
+            allocateArrayDynamic = take(byName, "allocateArrayDynamic");
+            newmultiarray = take(byName, "newmultiarray");
+            validateNewInstanceClass = take(byName, "validateNewInstanceClass");
+            allocateStoredContinuation = byName.remove("allocateStoredContinuation");
+            allocatePod = byName.remove("allocatePod");
+            VMError.guarantee(byName.isEmpty(), "Unexpected allocation snippets %s", byName.keySet());
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private static SnippetInfo take(Map<String, SnippetInfo> snippets, String name) {
+            SnippetInfo info = snippets.remove(name);
+            VMError.guarantee(info != null, "Missing allocation snippet %s", name);
+            return info;
+        }
+
         private static Object[] getDynamicArrayAllocationLocations(Providers providers) {
             if (!RuntimeClassLoading.isSupported()) {
                 return ALLOCATION_LOCATIONS;
@@ -785,10 +833,10 @@ public class SubstrateAllocationSnippets extends AllocationSnippets<AllocationCo
 
             lowerings.put(ValidateNewInstanceClassNode.class, new ValidateNewInstanceClassLowering());
 
-            if (ContinuationSupport.isSupported()) {
+            if (allocateStoredContinuation != null) {
                 lowerings.put(NewStoredContinuationNode.class, new NewStoredContinuationLowering());
             }
-            if (PodBuildTimeSupport.hasRuntimeSupport()) {
+            if (allocatePod != null) {
                 lowerings.put(NewPodInstanceNode.class, new NewPodInstanceLowering());
             }
         }
@@ -846,6 +894,12 @@ public class SubstrateAllocationSnippets extends AllocationSnippets<AllocationCo
         }
 
         private final class NewInstanceLowering implements NodeLoweringProvider<FixedNode> {
+            @Platforms(Platform.HOSTED_ONLY.class)
+            private SnippetInfo[] runtimeSnippets() {
+                return new SnippetInfo[]{allocateInstance, allocateInstanceConstantHeader, allocateArray, allocateArrayConstantHeader, allocateInstanceDynamic,
+                                allocateArrayDynamic, newmultiarray, validateNewInstanceClass, allocateStoredContinuation, allocatePod};
+            }
+
             @Override
             public void lower(FixedNode node, LoweringTool tool) {
                 StructuredGraph graph = node.graph();

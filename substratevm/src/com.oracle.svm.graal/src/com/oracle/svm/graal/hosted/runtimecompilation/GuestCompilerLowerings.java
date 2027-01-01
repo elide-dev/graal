@@ -27,6 +27,7 @@ package com.oracle.svm.graal.hosted.runtimecompilation;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 
 import org.graalvm.word.LocationIdentity;
@@ -37,8 +38,11 @@ import com.oracle.svm.core.graal.meta.SubstrateBasicLoweringProvider;
 import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
 import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.snippets.NonSnippetLowerings;
+import com.oracle.svm.core.graal.snippets.OpenTypeWorldSnippets;
 import com.oracle.svm.core.graal.snippets.SafepointSnippets;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
+import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
+import com.oracle.svm.core.graal.snippets.TypeSnippets;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
@@ -71,7 +75,7 @@ final class GuestCompilerLowerings {
         this.calls = calls;
         var meta = guest.getProviders().getMetaAccess();
         createParameters = JVMCIReflectionUtil.getDeclaredConstructor(meta, SnippetParameterInfo.class, String[].class, int.class, int.class, int.class);
-        createSnippet = JVMCIReflectionUtil.getDeclaredConstructor(meta, SnippetInfo.class, ResolvedJavaMethod.class, LocationIdentity[].class, SnippetParameterInfo.class);
+        createSnippet = JVMCIReflectionUtil.getDeclaredConstructor(meta, SnippetInfo.class, ResolvedJavaMethod.class, LocationIdentity[].class, Object.class, SnippetParameterInfo.class);
     }
 
     static GuestCompilerLowerings install(GuestCompilerMetadata metadata, GuestCompilerForeignCalls calls) {
@@ -85,6 +89,8 @@ final class GuestCompilerLowerings {
         var install = guest.lookupMethod(guest.lookupType(SubstrateBasicLoweringProvider.class), "installGuestLowerings", RuntimeConfiguration.class,
                         SnippetInfo.class, SnippetInfo.class, Map.class, Map.class);
         guest.invokeStatic(install, config, stack, safepoint, transfer.boxingSnippets(boxing.getBoxSnippets()), transfer.boxingSnippets(boxing.getUnboxSnippets()));
+        transfer.installAllocationLowerings(source, config);
+        transfer.installTypeCheckLowerings(source, config);
         var common = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.InvokeLowering.class), "registerGuestLowerings", RuntimeConfiguration.class,
                         ForeignCallDescriptor.class, boolean.class, boolean.class, boolean.class);
         var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
@@ -95,6 +101,33 @@ final class GuestCompilerLowerings {
             guest.invokeStatic(exceptions, config, transfer.exceptionDescriptors(source, BytecodeExceptionNode.class), transfer.exceptionDescriptors(source, ThrowBytecodeExceptionNode.class));
         }
         return transfer;
+    }
+
+    private void installTypeCheckLowerings(SubstrateLoweringProvider source, JavaConstant config) {
+        boolean closedLayout = SubstrateOptions.useClosedTypeWorldHubLayout();
+        var holder = guest.lookupType(closedLayout ? TypeSnippets.class : OpenTypeWorldSnippets.class);
+        var snippets = closedLayout ? TypeSnippets.getRuntimeSnippets(source.getLowerings()) : OpenTypeWorldSnippets.getRuntimeSnippets(source.getLowerings());
+        var transferred = Arrays.stream(snippets).map(info -> snippet(info, Map.of())).toArray(JavaConstant[]::new);
+        var install = guest.lookupMethod(holder, "registerGuestLowerings", RuntimeConfiguration.class, SnippetInfo[].class);
+        guest.invokeStatic(install, config, guest.asArrayConstant(guest.lookupType(SnippetInfo.class), transferred));
+    }
+
+    private void installAllocationLowerings(SubstrateLoweringProvider source, JavaConstant config) {
+        var snippets = SubstrateAllocationSnippets.Templates.getRuntimeSnippets(source.getLowerings());
+        if (snippets.length == 0) {
+            return;
+        }
+        // The instance snippets share a stateless receiver. Construct it once in the application VM.
+        var receiver = JVMCIReflectionUtil.newInstance(guest.lookupType(SubstrateAllocationSnippets.class));
+        var transferred = Arrays.stream(snippets).filter(Objects::nonNull).map(info -> {
+            if (info.getReceiver() == null) {
+                return snippet(info, Map.of());
+            }
+            VMError.guarantee(info.getReceiver().getClass() == SubstrateAllocationSnippets.class, "Unexpected allocation snippet receiver for %s", info);
+            return snippet(info, Map.of(), receiver);
+        }).toArray(JavaConstant[]::new);
+        var install = guest.lookupMethod(guest.lookupType(SubstrateAllocationSnippets.Templates.class), "installGuestLowerings", RuntimeConfiguration.class, SnippetInfo[].class);
+        guest.invokeStatic(install, config, guest.asArrayConstant(guest.lookupType(SnippetInfo.class), transferred));
     }
 
     private JavaConstant boxingSnippets(Map<JavaKind, SnippetInfo> snippets) {
@@ -120,15 +153,19 @@ final class GuestCompilerLowerings {
     }
 
     JavaConstant snippet(SnippetInfo source, Map<LocationIdentity, JavaConstant> featureLocations) {
+        return snippet(source, featureLocations, JavaConstant.NULL_POINTER);
+    }
+
+    private JavaConstant snippet(SnippetInfo source, Map<LocationIdentity, JavaConstant> featureLocations, JavaConstant receiver) {
         if (source == null) {
             return JavaConstant.NULL_POINTER;
         }
-        VMError.guarantee(source.getReceiver() == null && source.getMethod().isStatic(), "Expected a static lowering snippet, got %s", source);
+        VMError.guarantee((source.getReceiver() == null) == receiver.isNull(), "Mismatched receiver for lowering snippet %s", source);
         var locations = Arrays.stream(source.getPrivateLocations()).map(location -> {
             JavaConstant local = featureLocations.get(location);
             return local != null ? local : calls.location(location);
         }).toArray(JavaConstant[]::new);
-        return guest.invoke(createSnippet, null, metadata.method(source.getMethod()), guest.asArrayConstant(guest.lookupType(LocationIdentity.class), locations), parameters(source));
+        return guest.invoke(createSnippet, null, metadata.method(source.getMethod()), guest.asArrayConstant(guest.lookupType(LocationIdentity.class), locations), receiver, parameters(source));
     }
 
     private JavaConstant parameters(SnippetInfo source) {
