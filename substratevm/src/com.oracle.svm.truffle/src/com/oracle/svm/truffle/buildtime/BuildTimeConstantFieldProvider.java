@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.nodes.Node;
@@ -108,16 +109,9 @@ final class BuildTimeConstantFieldProvider implements ConstantFieldProvider {
         if (folds == null || languageContext.isNull()) {
             return null;
         }
-        ResolvedJavaField envField;
-        ResolvedJavaField contextField;
-        ResolvedJavaField unsetField;
-        try {
-            envField = metaAccess.lookupJavaField(Class.forName("com.oracle.truffle.polyglot.PolyglotLanguageContext").getDeclaredField("env"));
-            contextField = metaAccess.lookupJavaField(TruffleLanguage.Env.class.getDeclaredField("context"));
-            unsetField = metaAccess.lookupJavaField(TruffleLanguage.Env.class.getDeclaredField("UNSET_CONTEXT"));
-        } catch (ReflectiveOperationException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+        ResolvedJavaField envField = metaAccess.lookupJavaField(ReflectionUtil.lookupField(ReflectionUtil.lookupClass("com.oracle.truffle.polyglot.PolyglotLanguageContext"), "env"));
+        ResolvedJavaField contextField = metaAccess.lookupJavaField(ReflectionUtil.lookupField(TruffleLanguage.Env.class, "context"));
+        ResolvedJavaField unsetField = metaAccess.lookupJavaField(ReflectionUtil.lookupField(TruffleLanguage.Env.class, "UNSET_CONTEXT"));
         JavaConstant env = constantReflection.readFieldValue(envField, languageContext);
         if (env == null || env.isNull()) {
             return null;
@@ -161,22 +155,14 @@ final class BuildTimeConstantFieldProvider implements ConstantFieldProvider {
 
     BuildTimeConstantFieldProvider(ConstantFieldProvider delegate, MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection) {
         this.delegate = delegate;
-        try {
-            this.exceptionProfile = metaAccess.lookupJavaField(OptimizedCallTarget.class.getDeclaredField("exceptionProfile"));
-            this.returnProfile = metaAccess.lookupJavaField(OptimizedCallTarget.class.getDeclaredField("returnProfile"));
-            this.generic = constantReflection.readFieldValue(metaAccess.lookupJavaField(OptimizedCallTarget.class.getDeclaredField("PROFILE_GENERIC")), null);
-        } catch (ReflectiveOperationException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+        this.exceptionProfile = metaAccess.lookupJavaField(ReflectionUtil.lookupField(OptimizedCallTarget.class, "exceptionProfile"));
+        this.returnProfile = metaAccess.lookupJavaField(ReflectionUtil.lookupField(OptimizedCallTarget.class, "returnProfile"));
+        this.generic = constantReflection.readFieldValue(metaAccess.lookupJavaField(ReflectionUtil.lookupField(OptimizedCallTarget.class, "PROFILE_GENERIC")), null);
         VMError.guarantee(generic != null && generic.getJavaKind().getStackKind() == JavaKind.Int, "unexpected value of PROFILE_GENERIC: %s", generic);
         this.bound = BuildTimeCompilationSupport.isBoundPreinitialization();
         this.metaAccess = metaAccess;
         this.nodeType = metaAccess.lookupJavaType(Node.class);
-        try {
-            this.weakAssumedValueProfile = metaAccess.lookupJavaField(Class.forName("com.oracle.truffle.polyglot.WeakAssumedValue").getDeclaredField("profile"));
-        } catch (ReflectiveOperationException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+        this.weakAssumedValueProfile = metaAccess.lookupJavaField(ReflectionUtil.lookupField(ReflectionUtil.lookupClass("com.oracle.truffle.polyglot.WeakAssumedValue"), "profile"));
     }
 
     @Override

@@ -71,6 +71,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.truffle.TruffleFeature;
 import com.oracle.svm.truffle.api.SubstrateKnownTruffleTypes;
@@ -259,25 +260,21 @@ public final class TruffleBuildTimeCompilationFeature implements InternalFeature
         budget = parseBudget();
         heapScanner = access.getUniverse().getHeapScanner();
         MetaAccessProvider originalMetaAccess = access.getMetaAccess().getWrapped();
-        try {
-            profiledPERoot = access.getMetaAccess().lookupJavaMethod(OptimizedCallTarget.class.getDeclaredMethod("profiledPERoot", Object[].class));
-            callBoundary = access.getMetaAccess().lookupJavaMethod(OptimizedCallTarget.class.getDeclaredMethod("callBoundary", Object[].class));
-            enter = access.getMetaAccess().lookupJavaMethod(AOTInstalledCode.class.getDeclaredMethod("enter", AOTInstalledCode.class));
-            Field field = OptimizedCallTarget.class.getDeclaredField("aotCode");
-            aotCodeField = originalMetaAccess.lookupJavaField(field);
-            aotInitializedField = originalMetaAccess.lookupJavaField(OptimizedCallTarget.class.getDeclaredField("aotInitialized"));
-            unlinkedField = originalMetaAccess.lookupJavaField(AOTInstalledCode.class.getDeclaredField("unlinked"));
-            List<ResolvedJavaField> fields = new ArrayList<>();
-            for (String name : new String[]{"dependencies", "size", "sizeAfterLastRemove"}) {
-                fields.add(originalMetaAccess.lookupJavaField(OptimizedAssumption.class.getDeclaredField(name)));
-            }
-            assumptionDependencyFields = List.copyOf(fields);
-            assumptionEntryClass = Class.forName(OptimizedAssumption.class.getName() + "$Entry");
-            assumptionEntryFields = List.of(originalMetaAccess.lookupJavaField(assumptionEntryClass.getDeclaredField("dependency")),
-                            originalMetaAccess.lookupJavaField(assumptionEntryClass.getDeclaredField("pending")));
-        } catch (ReflectiveOperationException e) {
-            throw VMError.shouldNotReachHere(e);
+        profiledPERoot = access.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(OptimizedCallTarget.class, "profiledPERoot", Object[].class));
+        callBoundary = access.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(OptimizedCallTarget.class, "callBoundary", Object[].class));
+        enter = access.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(AOTInstalledCode.class, "enter", AOTInstalledCode.class));
+        Field field = ReflectionUtil.lookupField(OptimizedCallTarget.class, "aotCode");
+        aotCodeField = originalMetaAccess.lookupJavaField(field);
+        aotInitializedField = originalMetaAccess.lookupJavaField(ReflectionUtil.lookupField(OptimizedCallTarget.class, "aotInitialized"));
+        unlinkedField = originalMetaAccess.lookupJavaField(ReflectionUtil.lookupField(AOTInstalledCode.class, "unlinked"));
+        List<ResolvedJavaField> fields = new ArrayList<>();
+        for (String name : new String[]{"dependencies", "size", "sizeAfterLastRemove"}) {
+            fields.add(originalMetaAccess.lookupJavaField(ReflectionUtil.lookupField(OptimizedAssumption.class, name)));
         }
+        assumptionDependencyFields = List.copyOf(fields);
+        assumptionEntryClass = ReflectionUtil.lookupClass(OptimizedAssumption.class.getName() + "$Entry");
+        assumptionEntryFields = List.of(originalMetaAccess.lookupJavaField(ReflectionUtil.lookupField(assumptionEntryClass, "dependency")),
+                        originalMetaAccess.lookupJavaField(ReflectionUtil.lookupField(assumptionEntryClass, "pending")));
         /*
          * The graph of an AOT tier method is complete when the analysis parses it: inlining
          * original methods into it would add frames whose deoptimization targets may not be
@@ -506,7 +503,7 @@ public final class TruffleBuildTimeCompilationFeature implements InternalFeature
     static Class<?> findUnsupportedNode(StructuredGraph graph) {
         for (Node node : graph.getNodes()) {
             Class<? extends Node> nodeClass = node.getClass();
-            if (nodeClass.getPackageName().startsWith(TRUFFLE_NODES_PACKAGE) && !HOSTED_TRUFFLE_NODES.contains(nodeClass)) {
+            if (nodeClass.getName().startsWith(TRUFFLE_NODES_PACKAGE) && !HOSTED_TRUFFLE_NODES.contains(nodeClass)) {
                 return nodeClass;
             }
             if (node instanceof CommitAllocationNode commit && commit.getEnsureVirtual().contains(Boolean.TRUE)) {
@@ -521,7 +518,7 @@ public final class TruffleBuildTimeCompilationFeature implements InternalFeature
         return null;
     }
 
-    private static final String TRUFFLE_NODES_PACKAGE = TruffleSafepointNode.class.getPackageName();
+    private static final String TRUFFLE_NODES_PACKAGE = "jdk.graal.compiler.truffle.nodes.";
 
     /**
      * A copy of the partially evaluated {@code graph} in the form the analysis and the hosted

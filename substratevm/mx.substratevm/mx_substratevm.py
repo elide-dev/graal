@@ -529,6 +529,12 @@ def truffle_unittest_task(extra_build_args=None):
     # mapped at the first compilation, and without them Truffle runs interpreter-only.
     native_unittest(['com.oracle.svm.truffle.test.OutlinedJitDataRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
 
+    # Run the image tier once. The JIT smoke test below is repeated with multiple
+    # unrelated configurations (NMT, PLT/GOT, Ristretto, JDWP and collectors).
+    truffle_aot_tier_native_tests(extra_build_args)
+    truffle_linked_aot_tests(extra_build_args)
+    truffle_linked_aot_tests(['--control'] + extra_build_args)
+
     _truffle_runtime_compilation_test(extra_build_args)
     # Compilation isolates hand the installed code's metadata over to the client isolate, which
     # must keep native memory tracking consistent (elide-dev/graal#194).
@@ -609,8 +615,6 @@ def _truffle_runtime_compilation_test(extra_build_args, extra_tests=None, extra_
     finally:
         if success:
             os.unlink(logfile_name)
-
-    truffle_aot_tier_native_tests(extra_build_args)
 
 
 def _truffle_test_image_args_without_preinitialization():

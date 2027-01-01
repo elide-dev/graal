@@ -33,7 +33,7 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.graal.nodes.InlinedInvokeArgumentsNode;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
-import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.truffle.api.SubstrateOptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 
@@ -80,13 +80,9 @@ final class BuildTimePEGraphDecoder extends PEGraphDecoder {
                         specialCallTargetCache, invocationPluginsCache, false, false);
         this.bb = bb;
         this.rootGraphs = rootGraphs;
-        try {
-            this.doInvoke = bb.getMetaAccess().lookupJavaMethod(SubstrateOptimizedCallTarget.class.getDeclaredMethod("doInvoke", Object[].class));
-            this.profileArguments = bb.getMetaAccess().lookupJavaMethod(OptimizedCallTarget.class.getDeclaredMethod("profileArguments", Object[].class));
-            this.profileIndirectArguments = bb.getMetaAccess().lookupJavaMethod(OptimizedCallTarget.class.getDeclaredMethod("profileIndirectArguments", Object[].class));
-        } catch (NoSuchMethodException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+        this.doInvoke = bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(SubstrateOptimizedCallTarget.class, "doInvoke", Object[].class));
+        this.profileArguments = bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(OptimizedCallTarget.class, "profileArguments", Object[].class));
+        this.profileIndirectArguments = bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(OptimizedCallTarget.class, "profileIndirectArguments", Object[].class));
     }
 
     /**
@@ -134,7 +130,7 @@ final class BuildTimePEGraphDecoder extends PEGraphDecoder {
     protected PEMethodScope createMethodScope(StructuredGraph targetGraph, PEMethodScope caller, EncodedGraph encodedGraph, ResolvedJavaMethod method,
                     InvokeData invokeData, int inliningDepth, ValueNode[] arguments) {
         ResolvedJavaMethod scopeMethod = encodedGraph != null && !rootGraphs.containsKey(method) ? runtimeVariant(method) : method;
-        if (scopeMethod != method) {
+        if (!scopeMethod.equals(method)) {
             // Frame states reference the variant, while the decoder records the original callee.
             targetGraph.recordInlinedMethod(scopeMethod);
         }

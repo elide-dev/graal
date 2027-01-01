@@ -589,7 +589,7 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
              */
             AnalysisMethod aMethod = (AnalysisMethod) method;
             SubstrateCompilationDirectives directives = SubstrateCompilationDirectives.singleton();
-            boolean rootDeoptimizable = graph.method() instanceof AnalysisMethod root && root != aMethod && directives.isRegisteredAsDeoptimizable(root);
+            boolean rootDeoptimizable = graph.method() instanceof AnalysisMethod root && !root.equals(aMethod) && directives.isRegisteredAsDeoptimizable(root);
             if (aMethod.isOriginalMethod() && !directives.isRegisteredAsDeoptimizable(aMethod) && !rootDeoptimizable) {
                 BciBlockMapping.BciBlock dispatchBlock = getDispatchBlock(bci);
                 clearNonLiveLocals(dispatchState, dispatchBlock, true);
