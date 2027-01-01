@@ -35,21 +35,19 @@ import java.util.function.Predicate;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.UnmodifiableEconomicMap;
-import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
-import com.oracle.svm.guest.staging.option.RuntimeOptionValidationException;
+import com.oracle.svm.core.option.CommonOptions;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValidationException;
 import com.oracle.svm.shared.option.CommonOptionParser.OptionParseResult;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.IntentionallyUnsupportedOptions;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 
 import jdk.graal.compiler.core.common.EnterpriseCompatibility;
-import jdk.graal.compiler.core.common.util.CompilationAlarm;
-import jdk.graal.compiler.hotspot.CompilerConfigurationFactory;
 import jdk.graal.compiler.options.OptionDescriptor;
 import jdk.graal.compiler.options.OptionDescriptors;
 import jdk.graal.compiler.options.OptionKey;
@@ -78,37 +76,7 @@ public class HostedOptionParser implements HostedOptionProvider {
 
     public static void collectOptions(Iterable<OptionDescriptors> optionDescriptors, EconomicMap<String, OptionDescriptor> allHostedOptions,
                     EconomicMap<String, OptionDescriptor> allRuntimeOptions) {
-
-        // setup IntentionallyUnsupportedOptions
-        IntentionallyUnsupportedOptions.add(CompilerConfigurationFactory.Options.CompilerConfiguration);
-        IntentionallyUnsupportedOptions.add(CompilationAlarm.Options.CompilationNoProgressPeriod);
-
-        SubstrateOptionsParser.collectOptions(optionDescriptors, descriptor -> {
-            String name = descriptor.getName();
-
-            if (descriptor.getDeclaringClass().getAnnotation(Platforms.class) != null) {
-                throw UserError.abort("Options must not be declared in a class that has a @%s annotation: option %s declared in %s",
-                                Platforms.class.getSimpleName(), name, descriptor.getDeclaringClass().getTypeName());
-            }
-
-            if (!(descriptor.getOptionKey() instanceof RuntimeOptionKey)) {
-                putOption(allHostedOptions, name, descriptor);
-            }
-            if (!(descriptor.getOptionKey() instanceof HostedOptionKey)) {
-                putOption(allRuntimeOptions, name, descriptor);
-            }
-        });
-    }
-
-    private static void putOption(EconomicMap<String, OptionDescriptor> options, String name, OptionDescriptor descriptor) {
-        OptionDescriptor existing = options.put(name, descriptor);
-        if (existing != null) {
-            OptionDescriptor kept = EnterpriseCompatibility.resolveDuplicateOption(existing, descriptor);
-            if (kept == null) {
-                throw shouldNotReachHere("Option name \"" + name + "\" has multiple definitions: " + existing.getLocation() + " and " + descriptor.getLocation());
-            }
-            options.put(name, kept);
-        }
+        CommonOptions.collectOptions(optionDescriptors, allHostedOptions, allRuntimeOptions);
     }
 
     private static EconomicMap<String, OptionDescriptor> mergeOptions(EconomicMap<String, OptionDescriptor> allHostedOptions, EconomicMap<String, OptionDescriptor> allRuntimeOptions) {

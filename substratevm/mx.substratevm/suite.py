@@ -3678,7 +3678,7 @@ suite = {
                         "SubstrateOptions.9", "SubstrateOptions.ConcealedOptions",
                         "SubstrateOptions.ConcealedOptions.1", "SubstrateOptions.DeprecatedOptions",
                         "SubstrateOptions.DeprecatedOptions.1", "SubstrateOptions.DeprecatedOptions.2",
-                        "SubstrateOptions.DeprecatedOptions.3", "SubstrateOptions.OptionEnabledHandler",
+                        "SubstrateOptions.DeprecatedOptions.3", "SubstrateOptions.GCGroup", "SubstrateOptions.OptionEnabledHandler",
                         "SubstrateOptions.ReportingMode", "SubstrateOptions.TruffleStableOptions",
                         "SubstrateOptions.ValueUpdateHandler",
                         "SubstrateOptions_ConcealedOptions_OptionDescriptors",
@@ -4454,7 +4454,7 @@ suite = {
                         "ScopedMemExceptionHandlerClusterNode.ExceptionInputNode", "ScopedMemExceptionHandlerClusterNode.ExceptionPathNode",
                         "ScopedMemExceptionHandlerClusterNode.RegularPathNode", "ScopedMethodNode", "ScopedMethodNode.Type",
                     ],
-                    "core.option" : ["GCOptionValue"],
+                    "core.option" : ["CommonOptions", "GCOptionValue"],
                     "core.os" : [
                         "AbstractCommittedMemoryProvider", "AbstractCopyingImageHeapProvider",
                         "AbstractImageHeapProvider", "AbstractRawFileOperationSupport",

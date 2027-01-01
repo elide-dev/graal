@@ -50,9 +50,9 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.option.CommonOptions;
 import com.oracle.svm.driver.APIOptionHandler.HostedOptionInfo;
 import com.oracle.svm.driver.NativeImage.ArgumentQueue;
-import com.oracle.svm.hosted.option.HostedOptionParser;
 import com.oracle.svm.shared.option.APIOption;
 import com.oracle.svm.shared.option.APIOption.APIOptionKind;
 import com.oracle.svm.shared.option.APIOptionGroup;
@@ -146,7 +146,7 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
                     Map<String, HostedOptionInfo> allOptionNames) {
         EconomicMap<String, OptionDescriptor> hostedOptions = EconomicMap.create();
         EconomicMap<String, OptionDescriptor> runtimeOptions = EconomicMap.create();
-        HostedOptionParser.collectOptions(optionDescriptors, hostedOptions, runtimeOptions);
+        CommonOptions.collectOptions(optionDescriptors, hostedOptions, runtimeOptions);
         SortedMap<String, OptionInfo> apiOptions = new TreeMap<>();
         Map<Class<? extends APIOptionGroup>, APIOptionGroup> groupInstances = new HashMap<>();
         hostedOptions.getValues().forEach(o -> {
