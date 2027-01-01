@@ -260,7 +260,7 @@ def checkLinks(javadocDir):
                     path = full[0:minIndex]
 
                     sectionNames = filesToCheck.get(path, [])
-                    if sectionIndex >= 0:
+                    if 0 <= sectionIndex < len(full) - 1:  # An empty fragment points to the top of the document.
                         s = full[sectionIndex + 1 :]
                         sectionNames = [*sectionNames, (html, s)]
                     else:
