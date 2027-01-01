@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -72,6 +72,8 @@ public final class BytecodeSupport {
      * @since 25.7
      */
     public static final class AOTPlan {
+        private static final Assumption[] NO_GUARDS = new Assumption[0];
+
         private final BytecodeAOT facts;
         private final Map<Integer, Site> sites = new LinkedHashMap<>();
         private Site current;
@@ -94,7 +96,7 @@ public final class BytecodeSupport {
 
             Site(BytecodeAOT facts, Instruction instruction, int arity, boolean local, boolean merge, Map<Integer, Site> sites) {
                 this.merge = merge;
-                requested = facts.operands.getOrDefault(instruction, Map.of());
+                requested = facts == null ? Map.of() : facts.operands.getOrDefault(instruction, Map.of());
                 for (int index : requested.keySet()) {
                     if (index >= arity) {
                         throw new IllegalArgumentException("Invalid operand of " + instruction.getName());
@@ -126,7 +128,7 @@ public final class BytecodeSupport {
                 }
                 hasConstant = found && arity == 0 && !local;
                 constant = value;
-                storage = local ? facts.storage.getOrDefault(index < 0 ? slot : index, FrameSlotKind.Object) : FrameSlotKind.Object;
+                storage = local && facts != null ? facts.storage.getOrDefault(index < 0 ? slot : index, FrameSlotKind.Object) : FrameSlotKind.Object;
                 typed = storage != FrameSlotKind.Object || !requested.isEmpty() || children.stream().anyMatch(child -> child != null && child.typed);
             }
 
@@ -172,11 +174,14 @@ public final class BytecodeSupport {
          * @since 25.7
          */
         public AOTPlan(BytecodeRootNode root, BytecodeNode node, FrameSlotKind... supported) {
-            facts = new BytecodeAOT(node);
             if (root instanceof BytecodeAOT.Provider provider) {
+                facts = new BytecodeAOT(node);
                 provider.prepareBytecode(facts);
                 List<FrameSlotKind> supportedTypes = Arrays.asList(supported);
                 facts.storage.values().removeIf(kind -> !supportedTypes.contains(kind));
+            } else {
+                // Only a provider needs a snapshot of the descriptors and their identity sets.
+                facts = null;
             }
         }
 
@@ -225,7 +230,7 @@ public final class BytecodeSupport {
          * @since 25.7
          */
         public Assumption[] finish(byte[] tags) {
-            if (!facts.guards.stream().allMatch(Assumption::isValid)) {
+            if (facts != null && !facts.guards.stream().allMatch(Assumption::isValid)) {
                 return null;
             }
             // Multiple consumers of one stack value need a joint choice. Stay boxed if the
@@ -249,6 +254,9 @@ public final class BytecodeSupport {
                     }
                 }
             }
+            if (facts == null) {
+                return NO_GUARDS;
+            }
             if (tags != null) {
                 facts.storage.forEach((index, type) -> tags[index] = type.tag);
             }
@@ -271,7 +279,7 @@ public final class BytecodeSupport {
          * @since 25.7
          */
         public double probability(Instruction instruction) {
-            return facts.branches.getOrDefault(instruction, Double.NaN);
+            return facts == null ? Double.NaN : facts.branches.getOrDefault(instruction, Double.NaN);
         }
     }
 
