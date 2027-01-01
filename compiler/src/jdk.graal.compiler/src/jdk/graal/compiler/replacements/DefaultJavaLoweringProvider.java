@@ -219,7 +219,7 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
     protected final VectorArchitecture vectorArchitecture;
     protected Replacements replacements;
 
-    private BoxingSnippets.Templates boxingSnippets;
+    protected BoxingSnippets.Templates boxingSnippets;
     private IdentityHashCodeSnippets.Templates identityHashCodeSnippets;
     protected IsArraySnippets.Templates isArraySnippets;
     protected StringLatin1Snippets.Templates latin1Templates;

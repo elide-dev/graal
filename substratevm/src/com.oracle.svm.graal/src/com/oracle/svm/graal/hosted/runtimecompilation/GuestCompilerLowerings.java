@@ -27,6 +27,7 @@ package com.oracle.svm.graal.hosted.runtimecompilation;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.function.Function;
 
 import org.graalvm.word.LocationIdentity;
 
@@ -50,6 +51,7 @@ import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode.BytecodeException
 import jdk.graal.compiler.nodes.spi.SnippetParameterInfo;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
@@ -75,12 +77,14 @@ final class GuestCompilerLowerings {
     static GuestCompilerLowerings install(GuestCompilerMetadata metadata, GuestCompilerForeignCalls calls) {
         var transfer = new GuestCompilerLowerings(metadata, calls);
         var guest = transfer.guest;
-        var source = (SubstrateLoweringProvider) RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getLowerer();
+        var source = (SubstrateBasicLoweringProvider) RuntimeCompilationSupport.getImageBuildRuntimeConfig().getProviders().getLowerer();
         var stack = transfer.snippet(StackOverflowCheckImpl.getRuntimeSnippet(source.getLowerings()), Map.of());
         var safepoint = transfer.snippet(SafepointSnippets.getRuntimeSnippet(source.getLowerings()), Map.of());
+        var boxing = source.getRuntimeBoxingSnippets();
         var config = guest.invokeStatic(guest.lookupMethod(guest.lookupType(RuntimeCompilationSupport.class), "getImageBuildRuntimeConfig"));
-        var install = guest.lookupMethod(guest.lookupType(SubstrateBasicLoweringProvider.class), "installGuestLowerings", RuntimeConfiguration.class, SnippetInfo.class, SnippetInfo.class);
-        guest.invokeStatic(install, config, stack, safepoint);
+        var install = guest.lookupMethod(guest.lookupType(SubstrateBasicLoweringProvider.class), "installGuestLowerings", RuntimeConfiguration.class,
+                        SnippetInfo.class, SnippetInfo.class, Map.class, Map.class);
+        guest.invokeStatic(install, config, stack, safepoint, transfer.boxingSnippets(boxing.getBoxSnippets()), transfer.boxingSnippets(boxing.getUnboxSnippets()));
         var common = guest.lookupMethod(guest.lookupType(NonSnippetLowerings.InvokeLowering.class), "registerGuestLowerings", RuntimeConfiguration.class,
                         ForeignCallDescriptor.class, boolean.class, boolean.class, boolean.class);
         var verifyError = SubstrateOptions.VerifyTypes.getValue() ? calls.descriptor(NonSnippetLowerings.ForeignCalls.REPORT_VERIFY_TYPES_ERROR) : JavaConstant.NULL_POINTER;
@@ -93,18 +97,26 @@ final class GuestCompilerLowerings {
         return transfer;
     }
 
+    private JavaConstant boxingSnippets(Map<JavaKind, SnippetInfo> snippets) {
+        return enumMap(JavaKind.class, snippets, info -> snippet(info, Map.of()));
+    }
+
     private JavaConstant exceptionDescriptors(SubstrateLoweringProvider source, Class<? extends Node> nodeType) {
-        var kinds = guest.lookupType(BytecodeExceptionKind.class);
+        return enumMap(BytecodeExceptionKind.class, NonSnippetLowerings.runtimeExceptionDescriptors(source, nodeType), calls::descriptor);
+    }
+
+    private <K extends Enum<K>, V> JavaConstant enumMap(Class<K> kindType, Map<K, V> source, Function<V, JavaConstant> convert) {
+        var kinds = guest.lookupType(kindType);
         kinds.initialize();
         var map = guest.lookupType(EnumMap.class);
         var constructor = JVMCIReflectionUtil.getDeclaredConstructor(map, guest.elements.java_lang_Class);
-        var descriptors = guest.invoke(constructor, null, guest.getProviders().getConstantReflection().asJavaClass(kinds));
+        var result = guest.invoke(constructor, null, guest.getProviders().getConstantReflection().asJavaClass(kinds));
         var put = guest.lookupMethod(map, "put", Enum.class, Object.class);
-        NonSnippetLowerings.runtimeExceptionDescriptors(source, nodeType).forEach((kind, descriptor) -> {
+        source.forEach((kind, value) -> {
             var guestKind = JVMCIReflectionUtil.readStaticField(kinds, kind.name());
-            guest.invoke(put, descriptors, guestKind, calls.descriptor(descriptor));
+            guest.invoke(put, result, guestKind, convert.apply(value));
         });
-        return descriptors;
+        return result;
     }
 
     JavaConstant snippet(SnippetInfo source, Map<LocationIdentity, JavaConstant> featureLocations) {
