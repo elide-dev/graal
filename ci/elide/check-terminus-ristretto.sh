@@ -2,7 +2,19 @@
 # Verify that the builder can still compile Crema and that Ristretto can install code
 # for a module first seen at run time. Run against an Elide CE JDK on Linux AMD64.
 set -euo pipefail
-home=$(cd "${1:?usage: check-terminus-ristretto.sh <jdk-home>}" && pwd)
+vm_options=()
+image_options=(-H:+JNIRegistrationFallback)
+if [[ ${1:-} == --isolated ]]; then
+    shift
+    vm_options=(-J-Dtruffle.UseFallbackRuntime=true -Dorg.graalvm.nativeimage.vmaccess.name=espresso)
+    image_options=(-H:+RelativeCodePointers -H:-RistrettoInlineAOTMethods -H:-PreserveIncludesJNI
+                   -H:+SharedArenaSupport -H:+ForeignAPISupport)
+fi
+if [[ $# != 1 || ! -x "$1/bin/native-image" ]]; then
+    echo "usage: check-terminus-ristretto.sh [--isolated] <jdk-home>" >&2
+    exit 2
+fi
+home=$(cd "$1" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 cd "$work"
@@ -19,9 +31,9 @@ public class Launch {
 }
 JAVA
 "$home/bin/javac" -d classes Launch.java
-"$home/bin/native-image" -Ob -march=compatibility -H:+UnlockExperimentalVMOptions \
+"$home/bin/native-image" "${vm_options[@]}" -Ob -march=compatibility -H:+UnlockExperimentalVMOptions \
     -H:+RuntimeClassLoading -H:+GraalJITCompileAtRuntime -H:+StrictRuntimeJavaOptions \
-    -H:+AllowJRTFileSystem -H:+JNIRegistrationFallback -H:-UnlockExperimentalVMOptions \
+    -H:+AllowJRTFileSystem "${image_options[@]}" -H:-UnlockExperimentalVMOptions \
     -cp classes -o launch Launch
 
 # Compile the payload after the native executable so analysis cannot discover its classes.
@@ -47,6 +59,6 @@ public class Payload {
 JAVA
 "$home/bin/javac" -d payload module-info.java Payload.java
 timeout 120 ./launch -Djava.home="$home" --module-path="$work/payload" --add-modules=payload \
-    -XX:+JITXBatch -XX:JITCompileOnly=probe.Payload.compute -XX:+JITTraceCodeInstallations \
+    -XX:+JITXBatch -XX:JITCompileOnly=probe.Payload.compute -XX:+JITTraceCodeInstallations -XX:+JITPrintExceptions \
     probe.Payload 2>&1 | tee run.log
 grep -Fq '[Ristretto CodeMap] method=probe.Payload.compute(int)' run.log
