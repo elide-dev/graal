@@ -26,6 +26,7 @@ package com.oracle.svm.hosted.meta;
 
 import java.util.EnumSet;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.LocationIdentity;
 
 import com.oracle.graal.pointsto.ObjectScanner;
@@ -142,19 +143,21 @@ public class HostedSnippetReflectionProvider extends AbstractImageHeapSnippetRef
                         (object instanceof ReservedRegisters || object instanceof CalleeSavedRegisters || object instanceof SubstrateTarget || object instanceof Architecture)) {
             // Generated @Fold plugins run in the builder. Their results must refer to the same
             // target as the register configurations in the application.
+            // Use direct lookups here. Calling a @Fold accessor during bootstrap would embed
+            // the native generator's own register configuration in these identity checks.
             JavaConstant constant;
             if (object instanceof ReservedRegisters) {
-                VMError.guarantee(object == ReservedRegisters.singleton());
+                VMError.guarantee(object == ImageSingletons.lookup(ReservedRegisters.class));
                 constant = GuestImageSingletonSupport.lookup(ReservedRegisters.class);
             } else if (object instanceof CalleeSavedRegisters) {
-                VMError.guarantee(object == CalleeSavedRegisters.forCompilation());
+                VMError.guarantee(object == ImageSingletons.lookup(CalleeSavedRegisters.class));
                 constant = GuestImageSingletonSupport.lookup(CalleeSavedRegisters.class);
             } else {
                 constant = GuestImageSingletonSupport.lookup(SubstrateTarget.class);
                 if (object instanceof SubstrateTarget) {
-                    VMError.guarantee(object == SubstrateTarget.singleton());
+                    VMError.guarantee(object == ImageSingletons.lookup(SubstrateTarget.class));
                 } else {
-                    VMError.guarantee(object == SubstrateTarget.getArchitecture());
+                    VMError.guarantee(object == ImageSingletons.lookup(SubstrateTarget.class).arch);
                     constant = JVMCIReflectionUtil.readInstanceField(constant, GuestAccess.get().lookupType(TargetDescription.class), "arch");
                 }
             }
