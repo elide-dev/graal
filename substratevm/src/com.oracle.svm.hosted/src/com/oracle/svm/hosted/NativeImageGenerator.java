@@ -163,6 +163,7 @@ import com.oracle.svm.core.heap.BarrierSetProvider;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -2464,6 +2465,11 @@ public class NativeImageGenerator {
                 String name = target.getName();
                 // Hosted layout and code emission must use the target heap even when the
                 // generator itself runs a different collector. Keep runtime heap folds intact.
+                if (args.length == 0 && name.equals("singleton") && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(ObjectLayout.class)) && isHostedCaller(b)) {
+                    var wrapper = b.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(BuilderCalls.class, "applicationLayout"));
+                    b.handleReplacedInvoke(InvokeKind.Static, wrapper, args, false);
+                    return true;
+                }
                 if (args.length == 0 && name.equals("getHeap") && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(Heap.class)) && isHostedCaller(b)) {
                     var wrapper = b.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(BuilderCalls.class, "applicationHeap"));
                     b.handleReplacedInvoke(InvokeKind.Static, wrapper, args, false);
@@ -2540,6 +2546,10 @@ public class NativeImageGenerator {
 
             static JavaConstant forWord(WordBase word) {
                 return JavaConstant.forIntegerKind(SubstrateTarget.getWordKind(), word.rawValue());
+            }
+
+            static ObjectLayout applicationLayout() {
+                return ImageSingletonsSupport.get().lookup(ObjectLayout.class);
             }
 
             static Heap applicationHeap() {

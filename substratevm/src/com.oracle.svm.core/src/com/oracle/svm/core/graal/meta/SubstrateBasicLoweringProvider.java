@@ -55,7 +55,6 @@ import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
@@ -135,6 +134,8 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     private final DynamicHubOffsets dynamicHubOffsets;
     private final AbstractObjectStamp hubStamp;
     private final WordTypes wordTypes;
+    private final ObjectLayout objectLayout;
+    private long reservedHubBitsMask;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateBasicLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
@@ -144,6 +145,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
                         new SubstrateWordTypes(metaAccess, SubstrateTarget.getWordKind()));
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     protected SubstrateBasicLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider, TargetDescription target, VectorArchitecture vectorArchitecture, ResolvedJavaType hubType, WordTypes wordTypes) {
         super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, true, vectorArchitecture);
@@ -154,11 +156,15 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         hubStamp = hubRefStamp;
         dynamicHubOffsets = DynamicHubOffsets.forHostedCompilation();
         this.wordTypes = wordTypes;
+        // The runtime JIT and the hosted compiler can use different object headers.
+        objectLayout = ObjectLayout.singleton();
     }
 
     @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void setConfiguration(RuntimeConfiguration runtimeConfig, OptionValues options, Providers providers) {
         this.runtimeConfig = runtimeConfig;
+        reservedHubBitsMask = Heap.getHeap().getObjectHeader().getReservedHubBitsMask();
         this.isArraySnippets = new IsArraySnippets.Templates(new SubstrateIsArraySnippets(), options, providers);
         initialize(options, Group.NullFactory, providers);
         providers.getReplacements().registerSnippetTemplateCache(new VectorSnippets.Templates(options, Group.NullFactory, providers, SubstrateTarget.singleton(), vectorArchitecture));
@@ -201,7 +207,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     }
 
     protected ObjectLayout getObjectLayout() {
-        return ObjectLayout.singleton();
+        return objectLayout;
     }
 
     @Override
@@ -310,12 +316,10 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         GraalError.guarantee(!object.isConstant() || object.asJavaConstant().isNull(), "Object should either not be a constant or the null constant %s", object);
 
         ObjectLayout ol = getObjectLayout();
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
         int referenceSize = ol.getReferenceSize();
 
         int hubOffset = ol.getHubOffset();
         int bytesToRead = ol.getHubSize();
-        long reservedHubBitsMask = oh.getReservedHubBitsMask();
 
         /* Read the raw hub data from the correct part of the object header. */
         IntegerStamp readStamp = StampFactory.forUnsignedInteger(bytesToRead * Byte.SIZE);
