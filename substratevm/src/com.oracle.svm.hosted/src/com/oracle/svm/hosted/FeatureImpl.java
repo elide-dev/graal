@@ -614,7 +614,12 @@ public class FeatureImpl {
             if (replacer == null || replacer.isNull()) {
                 throw UserError.abort("'registerObjectReplacer' called with a null replacer");
             }
+            SVMHost hostVM = getHostVM();
             registerJVMCIObjectReplacer(object -> {
+                // Relocations have object kind but do not represent objects in the guest VM.
+                if (hostVM.isRelocatedPointer(object)) {
+                    return object;
+                }
                 GuestAccess guestAccess = GuestAccess.get();
                 return guestAccess.invoke(guestAccess.elements.java_util_function_Function_apply, replacer, object);
             });
