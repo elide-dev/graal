@@ -32,19 +32,26 @@ import com.oracle.truffle.api.RootCallTarget;
 import com.oracle.truffle.api.bytecode.BytecodeAOT;
 import com.oracle.truffle.api.bytecode.BytecodeConfig;
 import com.oracle.truffle.api.bytecode.BytecodeLocal;
+import com.oracle.truffle.api.bytecode.BytecodeNode;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
 import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.ConstantOperand;
+import com.oracle.truffle.api.bytecode.ContinuationRootNode;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
+import com.oracle.truffle.api.bytecode.LocalAccessor;
 import com.oracle.truffle.api.bytecode.Operation;
 import com.oracle.truffle.api.bytecode.OperationProxy;
 import com.oracle.truffle.api.bytecode.TagTreeNode;
+import com.oracle.truffle.api.bytecode.Yield;
+import com.oracle.truffle.api.dsl.Bind;
 import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.GenerateAOT;
 import com.oracle.truffle.api.dsl.Specialization;
 import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameSlotKind;
+import com.oracle.truffle.api.frame.MaterializedFrame;
+import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.instrumentation.StandardTags.ReadVariableTag;
 import com.oracle.truffle.api.instrumentation.StandardTags.RootTag;
 import com.oracle.truffle.api.instrumentation.StandardTags.StatementTag;
@@ -129,6 +136,35 @@ final class LinkedBytecode {
             b.endSource();
             b.endRoot();
         }).getNode(0);
+    }
+
+    static LinkedLoop suspending() {
+        return LinkedLoopGen.create(AOTTestLanguage.get(), BytecodeConfig.DEFAULT, b -> {
+            b.beginRoot();
+            BytecodeLocal local = b.createLocal();
+            b.beginStoreLocal(local);
+            b.emitLoadConstant(7);
+            b.endStoreLocal();
+            b.beginStoreLocal(local);
+            b.beginPause(local);
+            b.emitLoadLocal(local);
+            b.endPause();
+            b.endStoreLocal();
+            b.beginReturn();
+            b.beginFinish();
+            b.beginPause(local);
+            b.emitLoadLocal(local);
+            b.endPause();
+            b.endFinish();
+            b.endReturn();
+            b.endRoot();
+        }).getNode(0);
+    }
+
+    record Suspension(ContinuationRootNode root, MaterializedFrame frame, Object local) {
+        Object resume(Object value) {
+            return root.getCallTarget().call(frame, value);
+        }
     }
 
     record Binding(Assumption valid, RootCallTarget target) {
@@ -230,7 +266,8 @@ final class LinkedBytecode {
     }
 
     @GenerateAOT
-    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = AOTTestLanguage.class, enableQuickening = true, enableUncachedInterpreter = true,
+    @GenerateBytecode(version = BytecodeVersion.V2, languageClass = AOTTestLanguage.class, enableQuickening = true, enableUncachedInterpreter = true,
+                    inlinePrimitiveConstants = true, enableSpecializationIntrospection = true,
                     enableTagInstrumentation = true, enableRootTagging = false, enableRootBodyTagging = false, tagTreeNodeLibrary = TestScopes.class,
                     enableTailCallHandlers = true, defaultUncachedThreshold = "16", boxingEliminationTypes = {int.class, long.class, double.class, boolean.class})
     @OperationProxy(Add.class)
@@ -255,6 +292,27 @@ final class LinkedBytecode {
 
         protected LinkedLoop(AOTTestLanguage language, FrameDescriptor.Builder descriptor) {
             super(language, descriptor.build());
+        }
+
+        @Yield
+        @ConstantOperand(type = LocalAccessor.class)
+        static final class Pause {
+            @Specialization
+            static Object pause(VirtualFrame frame, LocalAccessor local, @SuppressWarnings("unused") Object value,
+                            @Bind BytecodeNode node, @Bind ContinuationRootNode root, @Bind MaterializedFrame materialized) {
+                return new Suspension(root, materialized, local.getObject(node, frame));
+            }
+        }
+
+        @Operation
+        static final class Finish {
+            @Specialization
+            static Object finish(Object value) {
+                if (value instanceof RuntimeException failure) {
+                    throw failure;
+                }
+                return value;
+            }
         }
 
         @Operation

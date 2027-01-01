@@ -44,6 +44,8 @@ To opt in, annotate a Bytecode DSL root with `@GenerateAOT`.
 You can enable tail call handlers. You can also enable tag instrumentation and prepare roots with source information alone.
 Preparation declines roots with materialized tags. Attaching a probe invalidates compiled code that depends on the absence of tags.
 Leave built-in yielding disabled.
+You can declare custom `@Yield` operations. Select only functions that do not emit them.
+If you select a suspending function, preparation reports the operation and its bytecode index before publishing the prepared node.
 You can enable the uncached interpreter for ordinary execution.
 
 Finish linking before you request compilation.
