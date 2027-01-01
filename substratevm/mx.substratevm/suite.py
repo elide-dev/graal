@@ -3602,7 +3602,8 @@ suite = {
                 # Guest language configuration, optimized call targets and compiler metadata.
                 "TRUFFLE_RUNTIME_SVM" : {
                     "truffle" : [
-                        "HasStackSpaceCheck", "NeedsAllEncodings", "SubstrateTruffleCompilationIdentifier", "Target_com_oracle_truffle_runtime_OptimizedCallTarget",
+                        "HasStackSpaceCheck", "NeedsAllEncodings", "SubstrateTruffleCompilationIdentifier", "SubstrateTruffleCompilationIdentifier.1",
+                        "Target_com_oracle_truffle_runtime_OptimizedCallTarget",
                         "Target_com_oracle_truffle_runtime_OptimizedCallTarget.TransformToTrue", "TruffleJitEnabled", "TruffleSupport",
                     ],
                     "truffle.api" : [
@@ -4151,6 +4152,7 @@ suite = {
                         "Target_java_lang_invoke_MemberName", "Target_java_lang_invoke_MemberName_Factory",
                     ],
                     "core.jdk" : [
+                        "JVMCISubstitutions", "Target_jdk_vm_ci_amd64_AMD64", "Target_jdk_vm_ci_services_Services",
                         # Recompute offsets stored by updaters initialized in the guest.
                         "AtomicFieldUpdaterAccessCheck",
                         "Target_java_util_concurrent_atomic_AtomicIntegerFieldUpdater_AtomicIntegerFieldUpdaterImpl",
