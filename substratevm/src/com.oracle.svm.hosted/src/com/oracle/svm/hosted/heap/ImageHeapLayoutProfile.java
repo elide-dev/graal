@@ -197,7 +197,8 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
             long times = universe.getMethods().stream().filter(m -> lookup.getFirstCallTimestampProfile(m).isPresent()).count();
             int paths = lookup.getContextAugmentedHeapPaths().map(List::size).orElse(0);
             int accesses = lookup.getImageHeapAccessProfiles().map(List::size).orElse(0);
-            System.out.printf("Image profiles: %d hosted methods, %d with counts, %d with timestamps, %d heap paths, %d access records.%n", universe.getMethods().size(), calls, times, paths, accesses);
+            System.out.printf("Image profiles: %d hosted methods, %d with counts, %d with timestamps, %d heap paths, %d access records.%n", universe.getMethods().size(), calls, times, paths,
+                            accesses);
         }
     }
 
