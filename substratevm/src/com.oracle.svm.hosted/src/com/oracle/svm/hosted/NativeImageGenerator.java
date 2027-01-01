@@ -2271,6 +2271,11 @@ public class NativeImageGenerator {
             return List.of(required);
         }
 
+        /** A Shenandoah builder only uses the Serial collector to build the application. */
+        public static boolean isApplicationCollectorMethod(ResolvedJavaMethod method) {
+            return SubstrateOptions.useShenandoahGC() && method.getDeclaringClass().getName().startsWith("Lcom/oracle/svm/core/genscavenge/");
+        }
+
         /** Calls inside a fold implementation run against the active build, including nested folds. */
         public static boolean isFoldImplementation(ResolvedJavaMethod caller) {
             var method = OriginalMethodProvider.getOriginalMethod(caller);

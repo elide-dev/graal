@@ -1287,6 +1287,9 @@ public final class GCImpl implements GC {
         @Override
         @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while collecting")
         protected void operate(NativeVMOperationData data) {
+            if (!SubstrateOptions.useSerialGC() && !SubstrateOptions.useEpsilonGC()) {
+                throw VMError.shouldNotReachHere("Serial collection requested in another GC runtime");
+            }
             NoAllocationVerifier nav = noAllocationVerifier.open();
             try {
                 collect((CollectionVMOperationData) data);
@@ -1316,6 +1319,9 @@ public final class GCImpl implements GC {
 
         @Override
         protected boolean hasWork(NativeVMOperationData data) {
+            if (!SubstrateOptions.useSerialGC() && !SubstrateOptions.useEpsilonGC()) {
+                throw VMError.shouldNotReachHere("Serial operation requested in another GC runtime");
+            }
             CollectionVMOperationData d = (CollectionVMOperationData) data;
             if (d.getForceFullGC()) {
                 /* Skip if another full GC happened in the meanwhile. */
@@ -1451,6 +1457,9 @@ public final class GCImpl implements GC {
 
         @Override
         protected void operate() {
+            if (!SubstrateOptions.useSerialGC() && !SubstrateOptions.useEpsilonGC()) {
+                throw VMError.shouldNotReachHere("Serial operation requested in another GC runtime");
+            }
             HeapImpl.getHeapImpl().makeParseable();
 
             Log log = Log.log();

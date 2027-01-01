@@ -32,6 +32,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.util.UserError;
@@ -55,6 +56,13 @@ public final class HeapParameters {
     private static final UnsignedWord consumedHeapChunkZapWord = consumedHeapChunkZapInt.shiftLeft(32).or(consumedHeapChunkZapInt);
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    static long imageChunkCapacity() {
+        // AlignedHeapChunk.getUsableSizeForObjects() folds against the running collector.
+        RememberedSet rememberedSet = ImageSingletons.lookup(RememberedSet.class);
+        return getAlignedHeapChunkSize().subtract(rememberedSet.getHeaderSizeOfAlignedChunk()).rawValue();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     static void initialize() {
         long alignedChunkSize = getAlignedHeapChunkSize().rawValue();
         if (!SubstrateUtil.isPowerOf2(alignedChunkSize)) {
@@ -62,7 +70,7 @@ public final class HeapParameters {
         }
 
         ObjectLayout layout = ObjectLayout.singleton();
-        long alignedChunkCapacity = AlignedHeapChunk.getUsableSizeForObjects().rawValue();
+        long alignedChunkCapacity = imageChunkCapacity();
         int maxIdentityHashGrowth = layout.isIdentityHashFieldOptional() ? layout.getAlignment() : 0;
         long maxLargeArrayThreshold = alignedChunkCapacity - maxIdentityHashGrowth + 1;
         if (SerialAndEpsilonGCOptions.AlignedHeapChunkSize.hasBeenSet() && !SerialAndEpsilonGCOptions.LargeArrayThreshold.hasBeenSet()) {

@@ -230,7 +230,7 @@ class GenScavengeGCFeature implements InternalFeature {
 
         @Override
         public int maxInstanceSize() {
-            return NumUtil.safeToInt(AlignedHeapChunk.getUsableSizeForObjects().rawValue());
+            return NumUtil.safeToInt(HeapParameters.imageChunkCapacity());
         }
 
         @Override
@@ -296,7 +296,8 @@ class GenScavengeGCFeature implements InternalFeature {
 
     @Override
     public void afterAnalysis(AfterAnalysisAccess access) {
-        ImageHeapLayouter heapLayouter = new ChunkedImageHeapLayouter(getCurrentLayerImageHeapInfo(), getCurrentLayerImageHeapStartOffset());
+        // The generator may run a different collector from the image being laid out.
+        ImageHeapLayouter heapLayouter = new ChunkedImageHeapLayouter(getCurrentLayerImageHeapInfo(), getCurrentLayerImageHeapStartOffset(), HeapParameters.imageChunkCapacity());
         ImageSingletons.add(ImageHeapLayouter.class, heapLayouter);
     }
 

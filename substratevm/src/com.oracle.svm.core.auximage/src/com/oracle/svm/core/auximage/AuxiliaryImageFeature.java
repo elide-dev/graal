@@ -36,6 +36,7 @@ import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 class AuxiliaryImageFeature implements InternalFeature {
@@ -82,9 +83,11 @@ class AuxiliaryImageFeature implements InternalFeature {
             throw UserError.invalidOptionValue(SubstrateOptions.ReservedAuxiliaryImageBytes, reservedBytes, message);
         }
 
+        // A native builder retains the class literal for its own reachability handler.
+        // Only constructing a builder requires auxiliary image support.
         access.registerReachabilityHandler(_ -> {
             throw UserError.abort(message);
-        }, AuxiliaryImageBuilder.class);
+        }, ReflectionUtil.lookupConstructor(AuxiliaryImageBuilder.class));
     }
 }
 

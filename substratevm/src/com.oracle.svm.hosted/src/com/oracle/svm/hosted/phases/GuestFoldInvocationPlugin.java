@@ -48,7 +48,8 @@ public final class GuestFoldInvocationPlugin implements NodePlugin {
     @Override
     public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode[] args) {
         if (!GuestAnnotationAccess.isAnnotationPresent(targetMethod, GuestFold.class) ||
-                        (NativeImageGenerator.BuilderFeature.enabled() && NativeImageGenerator.BuilderFeature.isFoldImplementation(b.getMethod()))) {
+                        (NativeImageGenerator.BuilderFeature.enabled() && (NativeImageGenerator.BuilderFeature.isFoldImplementation(b.getMethod()) ||
+                                        NativeImageGenerator.BuilderFeature.isApplicationCollectorMethod(targetMethod)))) {
             return false;
         }
         JavaKind returnKind = targetMethod.getSignature().getReturnKind();

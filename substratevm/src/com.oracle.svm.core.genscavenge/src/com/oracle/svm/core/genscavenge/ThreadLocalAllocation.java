@@ -39,6 +39,7 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.c.BooleanPointer;
 import com.oracle.svm.guest.staging.core.genscavenge.HeapChunkHeaders.UnalignedHeader;
@@ -130,7 +131,7 @@ public final class ThreadLocalAllocation {
      * This is necessary to avoid races between the GC and code that accesses or modifies the TLAB.
      */
     private static final FastThreadLocalBytes<TlabDescriptor> regularTLAB = FastThreadLocalFactory.createBytes(ThreadLocalAllocation::getTlabDescriptorSize, "ThreadLocalAllocation.regularTLAB")
-                    .setMaxOffset(FastThreadLocal.BYTE_OFFSET);
+                    .setMaxOffset(SubstrateOptions.useShenandoahGC() ? Integer.MAX_VALUE : FastThreadLocal.BYTE_OFFSET);
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private ThreadLocalAllocation() {

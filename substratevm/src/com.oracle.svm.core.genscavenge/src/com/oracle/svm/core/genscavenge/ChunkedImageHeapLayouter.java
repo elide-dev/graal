@@ -28,12 +28,10 @@ import java.nio.ByteBuffer;
 import java.util.List;
 
 import org.graalvm.nativeimage.PinnedObject;
-import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.AlignedChunk;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.Chunk;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapAllocator.UnalignedChunk;
-import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.image.ImageHeap;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
@@ -89,8 +87,12 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
     private ChunkedImageHeapAllocator allocator;
 
     /** @param startOffset Offset relative to the heap base. */
-    @SuppressWarnings("this-escape")
     public ChunkedImageHeapLayouter(ImageHeapInfo heapInfo, long startOffset) {
+        this(heapInfo, startOffset, AlignedHeapChunk.getUsableSizeForObjects().rawValue());
+    }
+
+    @SuppressWarnings("this-escape")
+    ChunkedImageHeapLayouter(ImageHeapInfo heapInfo, long startOffset, long alignedChunkCapacity) {
         assert startOffset % Heap.getHeap().getImageHeapAlignment() == 0 : "the start of each image heap must be aligned";
 
         this.partitions = new ChunkedImageHeapPartition[PARTITION_COUNT];
@@ -104,8 +106,7 @@ public class ChunkedImageHeapLayouter implements ImageHeapLayouter {
         this.heapInfo = heapInfo;
         this.startOffset = startOffset;
 
-        UnsignedWord alignedHeaderSize = RememberedSet.get().getHeaderSizeOfAlignedChunk();
-        this.alignedChunkCapacity = HeapParameters.getAlignedHeapChunkSize().subtract(alignedHeaderSize).rawValue();
+        this.alignedChunkCapacity = alignedChunkCapacity;
     }
 
     @Override

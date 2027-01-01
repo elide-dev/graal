@@ -1312,6 +1312,16 @@ public class SVMHost extends HostVM {
         if (!buildingNativeImageRunner) {
             return false;
         }
+        // A Shenandoah runner has no Serial heap configuration. Serial-only code in that
+        // runner belongs to the image build, so resolve its folds against the active image.
+        if (NativeImageGenerator.BuilderFeature.isApplicationCollectorMethod(target) && NativeImageGenerator.BuilderFeature.isFoldImplementation(target) &&
+                        !target.getSignature().getReturnType(null).getName().equals("Lorg/graalvm/word/LocationIdentity;")) {
+            return true;
+        }
+        if ((target.getName().equals("useSerialGC") || target.getName().equals("useEpsilonGC") || target.getName().equals("useShenandoahGC")) &&
+                        OriginalClassProvider.getOriginalType(target.getDeclaringClass()).equals(lookupOriginalType(SubstrateOptions.class))) {
+            return NativeImageGenerator.BuilderFeature.BuilderCalls.isHostedCaller(loader, featureType, caller);
+        }
         // Runtime compilation can enable additional CPU features on the runner's architecture.
         // Hosted code must use the target selected for this image, including its register set.
         if (target.getName().equals("singleton") || target.getName().equals("getArchitecture")) {

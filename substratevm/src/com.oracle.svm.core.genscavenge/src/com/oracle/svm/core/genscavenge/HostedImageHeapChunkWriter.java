@@ -27,6 +27,7 @@ package com.oracle.svm.core.genscavenge;
 import java.nio.ByteBuffer;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.struct.SizeOf;
@@ -55,7 +56,7 @@ final class HostedImageHeapChunkWriter implements ImageHeapChunkWriter {
     private final int spaceOffsetAt;
     private final int offsetToPreviousChunkAt;
     private final int offsetToNextChunkAt;
-    private final RememberedSet rememberedSet = RememberedSet.get();
+    private final RememberedSet rememberedSet = ImageSingletons.lookup(RememberedSet.class);
 
     HostedImageHeapChunkWriter(ByteBuffer heapBuffer, Pointer heapBegin, long layoutToBufferOffsetAddend) {
         buffer = heapBuffer;

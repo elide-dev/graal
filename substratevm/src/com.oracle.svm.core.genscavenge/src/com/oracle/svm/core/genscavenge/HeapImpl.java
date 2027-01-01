@@ -146,6 +146,10 @@ public final class HeapImpl extends Heap implements AllocationSupport {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static ImageHeapInfo[] getImageHeapInfos() {
+        // A native builder may retain Serial heap types for the target image alone.
+        if (!SubstrateOptions.useSerialGC() && !SubstrateOptions.useEpsilonGC()) {
+            throw VMError.shouldNotReachHere("Serial image heap is unavailable in this runtime");
+        }
         return MultiLayeredImageSingleton.getAllLayers(ImageHeapInfo.class);
     }
 
@@ -959,15 +963,27 @@ public final class HeapImpl extends Heap implements AllocationSupport {
         }
     }
 
-    public static final class DumpHeapSettingsAndStatistics extends DiagnosticThunk {
+    // The native builder can construct these thunks for a Serial target while running another GC.
+    private abstract static class SerialDiagnosticThunk extends DiagnosticThunk {
+        @Override
+        @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
+        public final void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
+            if (SubstrateOptions.useSerialGC() || SubstrateOptions.useEpsilonGC()) {
+                printHeapDiagnostics(log, context, maxDiagnosticLevel, invocationCount);
+            }
+        }
+
+        protected abstract void printHeapDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount);
+    }
+
+    public static final class DumpHeapSettingsAndStatistics extends SerialDiagnosticThunk {
         @Override
         public int maxInvocationCount() {
             return 1;
         }
 
         @Override
-        @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
-        public void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
+        protected void printHeapDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
             log.string("Heap settings and statistics:").indent(true);
             log.string("Reserved hub pointer bits: 0b").number(Heap.getHeap().getObjectHeader().getReservedHubBitsMask(), 2, false).newline();
 
@@ -984,30 +1000,28 @@ public final class HeapImpl extends Heap implements AllocationSupport {
         }
     }
 
-    public static final class DumpHeapUsage extends DiagnosticThunk {
+    public static final class DumpHeapUsage extends SerialDiagnosticThunk {
         @Override
         public int maxInvocationCount() {
             return 1;
         }
 
         @Override
-        @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
-        public void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
+        protected void printHeapDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
             log.string("Heap usage:").indent(true);
             HeapImpl.getHeapImpl().logUsage(log);
             log.indent(false);
         }
     }
 
-    public static final class DumpGCPolicy extends DiagnosticThunk {
+    public static final class DumpGCPolicy extends SerialDiagnosticThunk {
         @Override
         public int maxInvocationCount() {
             return 1;
         }
 
         @Override
-        @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
-        public void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
+        protected void printHeapDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
             CollectionPolicy policy = GCImpl.getPolicy();
 
             log.string("GC policy:").indent(true);
@@ -1021,15 +1035,14 @@ public final class HeapImpl extends Heap implements AllocationSupport {
         }
     }
 
-    public static final class DumpImageHeapInfo extends DiagnosticThunk {
+    public static final class DumpImageHeapInfo extends SerialDiagnosticThunk {
         @Override
         public int maxInvocationCount() {
             return 1;
         }
 
         @Override
-        @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
-        public void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
+        protected void printHeapDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
             log.string("Image heap:").indent(true);
             for (ImageHeapInfo info : HeapImpl.getImageHeapInfos()) {
                 info.print(log);
@@ -1047,15 +1060,14 @@ public final class HeapImpl extends Heap implements AllocationSupport {
         }
     }
 
-    public static final class DumpChunkInfo extends DiagnosticThunk {
+    public static final class DumpChunkInfo extends SerialDiagnosticThunk {
         @Override
         public int maxInvocationCount() {
             return 2;
         }
 
         @Override
-        @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
-        public void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
+        protected void printHeapDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
             log.string("Heap chunks: E=eden, S=survivor, O=old, F=free; A=aligned chunk, U=unaligned chunk; T=to space; *=all-pinned").indent(true);
             boolean allowUnsafe = invocationCount == 1 && SubstrateDiagnostics.DiagnosticLevel.unsafeOperationsAllowed(maxDiagnosticLevel);
             HeapImpl.getHeapImpl().logChunks(log, allowUnsafe);
