@@ -1,14 +1,18 @@
 # AGENTS.md
 
 ## Orientation
-- GraalVM is split into `compiler/`, `espresso/`, `espresso-compiler-stub/`, `espresso-shared/`, `regex/`, `sdk/`, `substratevm/`, `sulong/`, `tools/`, `truffle/`, `visualizer/`, `vm/`, `wasm/`, and `web-image/`; each suite is managed with `mx`.
+- GraalVM is split into `compiler/`, `espresso/`, `espresso-compiler-stub/`, `espresso-shared/`, `regex/`, `sdk/`, `substratevm/`, `sulong/`, `tools/`, `truffle/`, `visualizer/`, `vm/`, `wasm/`, and `web-image/`.
 - Read the local `AGENTS.md` or `README.md` for the suite you change.
 
+## Issue tracking
+- Use [GitHub Issues](https://github.com/elide-dev/graal/issues) for this fork. Use `gh issue view NUMBER --repo elide-dev/graal` to read an issue. Keep cross-repository references qualified, such as `elide-dev/graaljs#204`.
+- Track work and link pull requests on GitHub. Leave upstream Jira references in existing source and history intact.
+
 ## Build & Quality
-- Run `mx` from the relevant suite directory. Default to the `vm` suite when no better target is obvious, for example `mx -p vm build`.
-- Common commands: `mx build`, `mx clean`, `mx unittest`, `mx help`, and `mx help <command>`.
-- Unless explicitly asked otherwise, run `mx build` with `--build-logs=silent`.
-- Never run multiple `mx build` or `mx checkstyle` commands concurrently in the same workspace. They can race on shared `mx build` outputs and produce misleading failures or corrupt intermediate artifacts.
+- Use Bazel for builds and tests. Run `bazelisk` from the repository root so the pinned Bazel version and `ci/elide/bin/bazel` select the live checkout. Follow this workflow even when suite guides show upstream `mx` commands.
+- Use `bazelisk query 'tests(//graal:test)'` to discover tests. Run the narrowest relevant targets first, such as `bazelisk test @graal//truffle:sl.test.Fibonacci`. Use `bazelisk build //graal:build` for the component build.
+- Keep generated files in the Bazel output tree. Unset `MX_ALT_OUTPUT_ROOT` before using the launcher so the graph generator can resolve generated sources relative to each suite.
+- If a required check lacks a Bazel target, report the gap and state what you ran. Keep any explicitly requested upstream builds and style checks serialized in a shared workspace.
 
 ## Docs
 - Documentation sources live under `docs/`. Update the matching page for user-facing changes.
@@ -16,7 +20,7 @@
 - Apply `docs/AGENTS.md` to new or modified content only; do not refactor existing documentation in bulk just to match it.
 
 ## Before Submitting
-- [ ] Ensure formatting and checkstyle pass (`mx checkstyle`).
-- [ ] Confirm tests or builds relevant to your suite succeed (`mx build`, targeted tests, etc.).
+- [ ] Check formatting and style for changed files.
+- [ ] Confirm the relevant Bazel build and tests pass. Record the targets and any skips.
 - [ ] Verify documentation updates are included when behavior changes.
 - [ ] Flag and ask for extra permission for changes related to security (e.g., touching cryptographic code).
