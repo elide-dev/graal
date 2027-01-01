@@ -48,7 +48,8 @@ public final class TruffleProbe extends RootNode {
                     for (int i = 0; i < 100 && result != 42; i++) {
                         result = (int) target.call(40);
                     }
-                    if (result != 42 || (int) target.call(-1) != -1) {
+                    // Exercise a boxed result outside the default Integer cache before invalidation.
+                    if (result != 42 || (int) target.call(1000) != 1002 || (int) target.call(-1) != -1) {
                         throw new AssertionError("Truffle compilation or deoptimization failed");
                     }
                 }
