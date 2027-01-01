@@ -30,7 +30,6 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Objects;
@@ -113,6 +112,7 @@ import com.oracle.svm.hosted.dynamicaccessinference.StrictDynamicAccessInference
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.nodes.DeoptProxyNode;
 import com.oracle.svm.hosted.nodes.ReadReservedRegister;
+import com.oracle.svm.hosted.phases.GuestFoldInvocationPlugin;
 import com.oracle.svm.hosted.reflect.proxy.ProxyRegistry;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.shared.NeverInline;
@@ -877,43 +877,44 @@ public class SubstrateGraphBuilderPlugins {
         r.register(new RequiredInvocationPlugin("staticFieldOffset", Receiver.class, Field.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode fieldNode) {
-                Field targetField = asConstantObject(b, Field.class, fieldNode);
-                if (targetField != null) {
-                    ResolvedJavaField resolvedJavaField = b.getMetaAccess().lookupJavaField(targetField);
-                    return processFieldOffset(b, receiver, isSunMiscUnsafe, resolvedJavaField);
-                }
-                /* A NullPointerException will be thrown at run time for this call. */
-                return false;
+                ResolvedJavaField field = asConstantField(b, fieldNode);
+                return field != null && processFieldOffset(b, receiver, isSunMiscUnsafe, field);
             }
         });
         r.register(new RequiredInvocationPlugin("staticFieldBase", Receiver.class, Field.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode fieldNode) {
-                Field targetField = asConstantObject(b, Field.class, fieldNode);
-                if (targetField != null) {
-                    return processStaticFieldBase(b, receiver, targetField, isSunMiscUnsafe);
-                }
-                return false;
-
+                ResolvedJavaField field = asConstantField(b, fieldNode);
+                return field != null && processStaticFieldBase(b, receiver, field, isSunMiscUnsafe);
             }
         });
         r.register(new RequiredInvocationPlugin("objectFieldOffset", Receiver.class, Field.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode fieldNode) {
-                Field targetField = asConstantObject(b, Field.class, fieldNode);
-                if (targetField == null) {
-                    /* The field is either null or unknown at build time. */
-                    return false;
-                }
-                if (Modifier.isStatic(targetField.getModifiers())) {
-                    /* Let objectFieldOffset(Field) reject the static field. */
-                    return false;
-                }
-                ResolvedJavaField resolvedJavaField = b.getMetaAccess().lookupJavaField(targetField);
-                return processFieldOffset(b, receiver, isSunMiscUnsafe, resolvedJavaField);
+                ResolvedJavaField field = asConstantField(b, fieldNode);
+                /* Let objectFieldOffset(Field) reject a static field at run time. */
+                return field != null && !field.isStatic() && processFieldOffset(b, receiver, isSunMiscUnsafe, field);
             }
         });
         SubstrateSharedGraphBuilderPlugins.registerUnsafeAllocateInstancePlugin(r);
+    }
+
+    /** Keep the reflection mirror in the guest and resolve its field in the graph's universe. */
+    private static ResolvedJavaField asConstantField(GraphBuilderContext b, ValueNode node) {
+        if (!node.isJavaConstant() || node.asJavaConstant().isNull()) {
+            return null;
+        }
+        JavaConstant mirror = GuestFoldInvocationPlugin.asGuestConstant(b.getConstantReflection(), node.asJavaConstant());
+        ResolvedJavaField field = mirror == null ? null : GuestAccess.get().asResolvedJavaField(mirror);
+        return field == null ? null : lookupInCurrentUniverse(b.getMetaAccess(), field);
+    }
+
+    private static ResolvedJavaField lookupInCurrentUniverse(MetaAccessProvider metaAccess, ResolvedJavaField field) {
+        if (metaAccess instanceof UniverseMetaAccess universeMetaAccess) {
+            ResolvedJavaField wrappedField = lookupInCurrentUniverse(universeMetaAccess.getWrapped(), field);
+            return universeMetaAccess.getUniverse().lookup(wrappedField);
+        }
+        return field;
     }
 
     private static boolean processFieldOffset(GraphBuilderContext b, Receiver receiver, boolean isSunMiscUnsafe, ResolvedJavaField resolvedJavaField) {
@@ -939,12 +940,7 @@ public class SubstrateGraphBuilderPlugins {
         return !isSunMiscUnsafe || (!targetField.getDeclaringClass().isRecord() && !targetField.getDeclaringClass().isHidden());
     }
 
-    private static boolean processStaticFieldBase(GraphBuilderContext b, Receiver receiver, Field targetField, boolean isSunMiscUnsafe) {
-        if (targetField == null) {
-            /* A NullPointerException will be thrown at run time for this call. */
-            return false;
-        }
-        ResolvedJavaField resolvedJavaField = b.getMetaAccess().lookupJavaField(targetField);
+    private static boolean processStaticFieldBase(GraphBuilderContext b, Receiver receiver, ResolvedJavaField resolvedJavaField, boolean isSunMiscUnsafe) {
         if (!isValidField(resolvedJavaField, isSunMiscUnsafe)) {
             return false;
         }
