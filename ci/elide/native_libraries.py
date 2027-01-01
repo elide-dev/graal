@@ -25,14 +25,14 @@ def check_artifacts(output, flags):
                 raise FileNotFoundError(output / path)
 
 
-def check_client(output, flags):
+def check_client(output, flags, cflags):
     def run(*command):
         subprocess.run(command, cwd=output, check=True, timeout=60)
 
     # Compile the declarations and the dynamic typedefs separately. They share include guards.
     compiler = ["cc", "-std=c11", "-Wall", "-Werror", "-I."]
     run(*compiler, "-x", "c", "-fsyntax-only", "guest_api_dynamic.h")
-    run(*compiler, "-c", HEADERS / "guest.c", "-o", "guest.o")
+    run(*compiler, *cflags, "-c", HEADERS / "guest.c", "-o", "guest.o")
     if "--shared" in flags:
         run("cc", "guest.o", "-L.", "-l:libguest.so", "-Wl,-rpath,$ORIGIN", "-o", "check-shared")
         run("./check-shared")
@@ -54,8 +54,20 @@ def check_libraries(home, work, generate):
     ):
         output = work / f"out-{mode}"
         output.mkdir()
-        generate(["-Ob", "-cp", "header-classes", *flags, "-o", f"{output.name}/libguest",
+        classpath = "header-classes"
+        cflags = []
+        if mode == "static":
+            # Resolve the native method directly from the client object at the final static link.
+            snippets = home / "lib/svm/builder/guest/svm-snippets.jar"
+            subprocess.run([home / "bin/javac", "--add-modules", "org.graalvm.nativeimage",
+                            "-cp", f"{classpath}:{snippets}", "-d", "builtin-classes", HEADERS / "GuestBuiltin.java"],
+                           cwd=work, check=True)
+            classpath += ":builtin-classes"
+            inputs = ["--features=headers.GuestBuiltin$Registration",
+                      "--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.jdk=ALL-UNNAMED"]
+            cflags = ["-DCHECK_BUILTIN_JNI", "-I", home / "include", "-I", home / "include/linux"]
+        generate(["-Ob", "-cp", classpath, *flags, "-o", f"{output.name}/libguest",
                   "-H:+UnlockExperimentalVMOptions", "-H:CStandard=C11", "-H:+GenerateBuildArtifactsFile",
                   "-H:-UnlockExperimentalVMOptions", *inputs])
         check_artifacts(output, flags)
-        check_client(output, flags)
+        check_client(output, flags, cflags)

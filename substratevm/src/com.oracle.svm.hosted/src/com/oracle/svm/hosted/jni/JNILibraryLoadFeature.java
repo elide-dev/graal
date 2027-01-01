@@ -133,6 +133,22 @@ public class JNILibraryLoadFeature implements Feature {
         }
     }
 
+    /**
+     * Guest features can add built-ins after we install the linkage plan in the guest. Copy their
+     * names back before the first native method lookup seals the builder's symbol table.
+     */
+    public static void registerGuestBuiltinNatives() {
+        if (ImageSingletons.contains(JNILibraryLinkagePlan.class)) {
+            GuestAccess guest = GuestAccess.get();
+            var query = guest.lookupMethod(guest.lookupType(JNIPlatformNativeLibrarySupport.class), "additionalBuiltinNativeNames");
+            JavaConstant names = guest.invoke(query, GuestImageSingletonSupport.lookup(PlatformNativeLibrarySupport.class));
+            List<String> additional = guest.asGuestArrayElements(names, guest.elements.java_lang_String).map(guest::asHostString).toList();
+            if (!additional.isEmpty()) {
+                JNIPlatformNativeLibrarySupport.hostedSingleton().addBuiltinNatives(additional);
+            }
+        }
+    }
+
     private boolean shouldReferenceBuiltinOnLoad(String library) {
         String onLoadSymbol = JNILibraryInitializer.getOnLoadName(library, true);
         if (linkagePlan.getBuiltinSymbols(library).contains(onLoadSymbol)) {

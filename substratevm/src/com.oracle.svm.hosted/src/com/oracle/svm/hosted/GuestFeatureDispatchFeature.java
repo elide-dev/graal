@@ -52,6 +52,7 @@ import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.dynamicaccess.GuestRuntimeRegistrations;
 import com.oracle.svm.hosted.dynamicaccess.JVMCIForeignAccessImpl;
+import com.oracle.svm.hosted.jni.JNILibraryLoadFeature;
 import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -327,6 +328,7 @@ final class GuestFeatureDispatchFeature implements InternalFeature {
         } catch (InvocationException invocationException) {
             throw handleFeatureError(invocationException);
         }
+        JNILibraryLoadFeature.registerGuestBuiltinNatives();
     }
 
     @Override

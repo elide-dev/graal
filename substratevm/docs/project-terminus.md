@@ -270,6 +270,8 @@ The class path application checks one trusted issuer in the embedded store and t
 Use `--libraries` to build the same C entry points with `--static-lib`, `--shared`, and both options together.
 The check compiles a C client against the generated headers and links it separately with each library.
 The client creates an isolate, calls the exported functions, and tears down the isolate.
+For the static library, a guest feature registers a built-in JNI method in `beforeAnalysis`.
+The client supplies a hidden implementation at link time, so the call can succeed only if the builder receives the symbol name before analysis.
 
 Use `--foreign` to test the Foreign Function and Memory API.
 The test calls the C library, invokes Java callbacks from worker threads, and checks that closing a shared arena prevents further access.

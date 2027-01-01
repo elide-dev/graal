@@ -68,6 +68,9 @@ public abstract class JNIPlatformNativeLibrarySupport extends PlatformNativeLibr
     /// Stores JNI-mangled symbols that are associated with built-in native libraries.
     private final Set<String> builtinNatives = new HashSet<>();
 
+    /** Initial builder symbols, retained only in the isolated guest during image generation. */
+    @Platforms(Platform.HOSTED_ONLY.class) private String[] installedBuiltinNatives;
+
     private boolean builtinNativesSealed;
 
     private Set<String> libjavaSymbols;
@@ -133,8 +136,22 @@ public abstract class JNIPlatformNativeLibrarySupport extends PlatformNativeLibr
     @Platforms(Platform.HOSTED_ONLY.class)
     public void installSymbols(String[] builtins, String[] javaSymbols, boolean dynamic) {
         addBuiltinNatives(List.of(builtins));
+        installedBuiltinNatives = builtins;
         setLibjavaSymbols(List.of(javaSymbols));
         setLibjavaDynamic(dynamic);
+    }
+
+    /** Return only the names registered by guest features, including those added during setup. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public String[] additionalBuiltinNativeNames() {
+        if (builtinNatives.size() == installedBuiltinNatives.length) {
+            return new String[0];
+        }
+        Set<String> additional = new HashSet<>(builtinNatives);
+        for (String name : installedBuiltinNatives) {
+            additional.remove(name);
+        }
+        return additional.toArray(String[]::new);
     }
 
     @Fold
