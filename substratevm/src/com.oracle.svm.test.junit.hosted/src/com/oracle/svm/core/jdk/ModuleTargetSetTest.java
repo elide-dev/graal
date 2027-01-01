@@ -40,12 +40,13 @@ public class ModuleTargetSetTest {
     @Test
     public void orderIsIndependentOfInsertion() {
         Module base = Object.class.getModule();
-        Module logging = java.util.logging.Logger.class.getModule();
-        var source = new LinkedHashSet<>(List.of(logging, base));
-        var targets = new ModuleTargetSet(source, Comparator.comparing(Module::getName));
+        Module unnamed = new ClassLoader() {
+        }.getUnnamedModule();
+        var source = new LinkedHashSet<>(List.of(unnamed, base));
+        var targets = new ModuleTargetSet(source, Comparator.comparing(Module::getName, Comparator.nullsLast(Comparator.naturalOrder())));
         source.clear();
-        assertEquals(List.of(base, logging), List.copyOf(targets));
-        assertEquals(Set.of(base, logging), targets);
+        assertEquals(List.of(base, unnamed), List.copyOf(targets));
+        assertEquals(Set.of(base, unnamed), targets);
         assertThrows(UnsupportedOperationException.class, () -> targets.remove(base));
     }
 
