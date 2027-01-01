@@ -1114,6 +1114,30 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         return OptimizedTVMCI.getEngineData(rootNode);
     }
 
+    /**
+     * The isolated image builder resolves these methods in the application VM and returns its
+     * runtime metadata in the same order. The application's runtime meta access provider cannot
+     * look up reflective methods during image generation.
+     */
+    private static Method[] knownFrameMethods() {
+        return new Method[]{OptimizedFrameInstance.CALL_DIRECT, OptimizedFrameInstance.CALL_INDIRECT, OptimizedFrameInstance.CALL_INLINED,
+                        OptimizedFrameInstance.CALL_TARGET_METHOD, OptimizedFrameInstance.CALL_INLINED_CALL, OptimizedFrameInstance.CALL_ROOT};
+    }
+
+    private static ResolvedJavaMethod[] resolveFrameMethods(MetaAccessProvider metaAccess) {
+        Method[] frames = knownFrameMethods();
+        ResolvedJavaMethod[] methods = new ResolvedJavaMethod[frames.length];
+        for (int i = 0; i < frames.length; i++) {
+            methods[i] = metaAccess.lookupJavaMethod(frames[i]);
+        }
+        return methods;
+    }
+
+    @SuppressWarnings("unused") // Invoked by the isolated image builder.
+    private void initializeImageKnownMethods(ResolvedJavaMethod[] methods) {
+        knownMethods = new KnownMethods(methods);
+    }
+
     public final class KnownMethods {
 
         public final ResolvedJavaMethod callDirectMethod;
@@ -1126,13 +1150,17 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         private final ResolvedJavaMethod[] anyFrameMethods;
 
         public KnownMethods(MetaAccessProvider metaAccess) {
-            this.callDirectMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_DIRECT);
-            this.callIndirectMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_INDIRECT);
-            this.callInlinedMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_INLINED);
-            this.callInlinedCallMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_INLINED_CALL);
-            this.callTargetMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_TARGET_METHOD);
-            this.callRootMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_ROOT);
-            this.anyFrameMethods = new ResolvedJavaMethod[]{callDirectMethod, callIndirectMethod, callInlinedMethod, callTargetMethod, callInlinedCallMethod, callRootMethod};
+            this(resolveFrameMethods(metaAccess));
+        }
+
+        private KnownMethods(ResolvedJavaMethod[] methods) {
+            this.callDirectMethod = methods[0];
+            this.callIndirectMethod = methods[1];
+            this.callInlinedMethod = methods[2];
+            this.callTargetMethod = methods[3];
+            this.callInlinedCallMethod = methods[4];
+            this.callRootMethod = methods[5];
+            this.anyFrameMethods = methods;
         }
 
         public ResolvedJavaMethod[] getAnyFrameMethods() {

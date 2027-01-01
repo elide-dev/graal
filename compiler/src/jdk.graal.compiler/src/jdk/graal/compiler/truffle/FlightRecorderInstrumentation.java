@@ -24,7 +24,6 @@
  */
 package jdk.graal.compiler.truffle;
 
-import com.oracle.truffle.compiler.TruffleCompilerRuntime;
 import jdk.vm.ci.meta.JavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -50,10 +49,7 @@ final class FlightRecorderInstrumentation {
     private FlightRecorderInstrumentation() {
     }
 
-    static boolean isInstrumented(TruffleCompilerRuntime runtime, ResolvedJavaMethod method, KnownTruffleTypes types) {
-        if (!runtime.isJavaInstrumentationActive()) {
-            return false;
-        }
+    static boolean isInstrumented(ResolvedJavaMethod method, KnownTruffleTypes types) {
         if (("traceThrowable".equals(method.getName()) || "traceError".equals(method.getName())) && "Ljdk/jfr/internal/instrument/ThrowableTracer;".equals(method.getDeclaringClass().getName())) {
             return true;
         }

@@ -51,9 +51,31 @@ public abstract class AbstractKnownTruffleTypes {
     @FunctionalInterface
     protected interface TypeResolver {
         ResolvedJavaType resolve(MetaAccessProvider metaAccess, String className, boolean required);
+
+        default ResolvedJavaType resolve(MetaAccessProvider metaAccess, Class<?> type) {
+            return metaAccess.lookupJavaType(type);
+        }
+
+        default ResolvedJavaField[] fields(ResolvedJavaType type, boolean isStatic) {
+            return isStatic ? type.getStaticFields() : type.getInstanceFields(false);
+        }
+
+        default ResolvedJavaMethod[] methods(ResolvedJavaType type) {
+            return type.getDeclaredMethods(false);
+        }
+
+        /** Record only the members actually used when prebinding a separate application VM. */
+        default void onFieldLookup(ResolvedJavaField field) {
+        }
+
+        default void onMethodLookup(ResolvedJavaMethod method) {
+        }
+
+        default void onTypeLookup(ResolvedJavaType type) {
+        }
     }
 
-    private final TypeResolver typeResolver;
+    protected final TypeResolver typeResolver;
     protected final MetaAccessProvider metaAccess;
     private TypeCache typeCache;
 
@@ -79,7 +101,7 @@ public abstract class AbstractKnownTruffleTypes {
     }
 
     protected final ResolvedJavaType lookupType(Class<?> c) {
-        ResolvedJavaType type = metaAccess.lookupJavaType(c);
+        ResolvedJavaType type = typeResolver.resolve(metaAccess, c);
         onTypeLookup(type);
         return type;
     }
@@ -96,21 +118,21 @@ public abstract class AbstractKnownTruffleTypes {
     }
 
     protected final ResolvedJavaType lookupTypeCached(Class<?> c) {
-        ResolvedJavaType type = metaAccess.lookupJavaType(c);
+        ResolvedJavaType type = typeResolver.resolve(metaAccess, c);
         onTypeLookup(type);
         this.typeCache = createTypeCache(type);
         return typeCache.declaringClass;
     }
 
-    protected void onTypeLookup(@SuppressWarnings("unused") ResolvedJavaType type) {
-        /*
-         * Overridden by SVM to make type reachable.
-         */
+    protected void onTypeLookup(ResolvedJavaType type) {
+        typeResolver.onTypeLookup(type);
     }
 
     protected final ResolvedJavaMethod findMethod(ResolvedJavaType declaringClass, String name, ResolvedJavaType... types) {
         Collection<ResolvedJavaMethod> methods = getTypeCache(declaringClass).methods.get(name);
-        return findMethod(declaringClass, name, methods, types);
+        ResolvedJavaMethod method = findMethod(declaringClass, name, methods, types);
+        typeResolver.onMethodLookup(method);
+        return method;
     }
 
     private static ResolvedJavaMethod findMethod(ResolvedJavaType declaringClass, String name, Collection<ResolvedJavaMethod> methods, ResolvedJavaType... types) throws NoSuchMethodError {
@@ -138,6 +160,7 @@ public abstract class AbstractKnownTruffleTypes {
     ResolvedJavaMethod findMethod(ResolvedJavaType declaringClass, String name, String descriptor) {
         for (ResolvedJavaMethod method : getTypeCache(declaringClass).methods.get(name)) {
             if (method.getSignature().toMethodDescriptor().equals(descriptor)) {
+                typeResolver.onMethodLookup(method);
                 return method;
             }
         }
@@ -145,7 +168,11 @@ public abstract class AbstractKnownTruffleTypes {
     }
 
     protected ResolvedJavaField[] findInstanceFields(ResolvedJavaType declaringClass) {
-        return getTypeCache(declaringClass).instanceFields;
+        ResolvedJavaField[] fields = getTypeCache(declaringClass).instanceFields;
+        for (ResolvedJavaField field : fields) {
+            typeResolver.onFieldLookup(field);
+        }
+        return fields;
     }
 
     protected final ResolvedJavaField findField(ResolvedJavaType declaringClass, String name, boolean required) {
@@ -153,6 +180,9 @@ public abstract class AbstractKnownTruffleTypes {
         ResolvedJavaField field = fc.fields.get(name);
         if (field == null && required) {
             throw new GraalError("Could not find required field %s.%s", declaringClass.getName(), name);
+        }
+        if (field != null) {
+            typeResolver.onFieldLookup(field);
         }
         return field;
     }
@@ -171,8 +201,8 @@ public abstract class AbstractKnownTruffleTypes {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private TypeCache createTypeCache(ResolvedJavaType declaringClass) {
         GraalError.guarantee(this.typeCache == null || !declaringClass.equals(this.typeCache.declaringClass), "duplicate consecutive cached type lookup");
-        ResolvedJavaField[] instanceFields = declaringClass.getInstanceFields(false);
-        ResolvedJavaField[] staticFields = declaringClass.getStaticFields();
+        ResolvedJavaField[] instanceFields = typeResolver.fields(declaringClass, false);
+        ResolvedJavaField[] staticFields = typeResolver.fields(declaringClass, true);
 
         Map.Entry<String, ResolvedJavaField>[] entries = new Map.Entry[instanceFields.length + staticFields.length];
         for (int i = 0; i < instanceFields.length; i++) {
@@ -187,7 +217,7 @@ public abstract class AbstractKnownTruffleTypes {
         GraalError.guarantee(fields.size() == entries.length, "duplicate field name");
 
         Map<String, List<ResolvedJavaMethod>> methods = new EconomicHashMap<>();
-        for (ResolvedJavaMethod method : declaringClass.getDeclaredMethods(false)) {
+        for (ResolvedJavaMethod method : typeResolver.methods(declaringClass)) {
             methods.computeIfAbsent(method.getName(), (v) -> new ArrayList<>(2)).add(method);
         }
         return new TypeCache(declaringClass, instanceFields, fields, methods);

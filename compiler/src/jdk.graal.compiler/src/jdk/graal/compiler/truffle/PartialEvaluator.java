@@ -236,14 +236,22 @@ public abstract class PartialEvaluator {
                     ResolvedJavaMethod method,
                     Map<ResolvedJavaType, AnnotationValue> declaredAnnotationValues,
                     KnownTruffleTypes types, Function<ResolvedJavaType, ResolvedJavaType> unwrapType) {
+        return computePartialEvaluationMethodInfo(runtime.isJavaInstrumentationActive(), method, declaredAnnotationValues, types, unwrapType);
+    }
+
+    /** Allows an image builder to use the instrumentation state of a separate application VM. */
+    public static PartialEvaluationMethodInfo computePartialEvaluationMethodInfo(boolean javaInstrumentationActive,
+                    ResolvedJavaMethod method,
+                    Map<ResolvedJavaType, AnnotationValue> declaredAnnotationValues,
+                    KnownTruffleTypes types, Function<ResolvedJavaType, ResolvedJavaType> unwrapType) {
         AnnotationValue truffleBoundary = declaredAnnotationValues.get(unwrapType.apply(types.CompilerDirectives_TruffleBoundary));
         AnnotationValue truffleCallBoundary = declaredAnnotationValues.get(unwrapType.apply(types.TruffleCallBoundary));
         boolean specialization = declaredAnnotationValues.get(unwrapType.apply(types.Specialization)) != null;
         AnnotationValue explodeLoop = declaredAnnotationValues.get(unwrapType.apply(types.ExplodeLoop));
 
         return new PartialEvaluationMethodInfo(getLoopExplosionKind(explodeLoop, unwrapType.apply(types.ExplodeLoop_LoopExplosionKind)),
-                        getInlineKind(runtime, truffleBoundary, truffleCallBoundary, method, true, types),
-                        getInlineKind(runtime, truffleBoundary, truffleCallBoundary, method, false, types),
+                        getInlineKind(javaInstrumentationActive, truffleBoundary, truffleCallBoundary, method, true, types),
+                        getInlineKind(javaInstrumentationActive, truffleBoundary, truffleCallBoundary, method, false, types),
                         method.canBeInlined(),
                         specialization);
     }
@@ -259,7 +267,7 @@ public abstract class PartialEvaluator {
         return Enum.valueOf(LoopExplosionKind.class, enumElement.name);
     }
 
-    private static InlineKind getInlineKind(TruffleCompilerRuntime runtime, AnnotationValue truffleBoundary, AnnotationValue truffleCallBoundary,
+    private static InlineKind getInlineKind(boolean javaInstrumentationActive, AnnotationValue truffleBoundary, AnnotationValue truffleCallBoundary,
                     ResolvedJavaMethod method, boolean duringPartialEvaluation,
                     KnownTruffleTypes types) {
         if (truffleBoundary != null) {
@@ -278,7 +286,7 @@ public abstract class PartialEvaluator {
             }
         } else if (truffleCallBoundary != null) {
             return InlineKind.DO_NOT_INLINE_WITH_EXCEPTION;
-        } else if (FlightRecorderInstrumentation.isInstrumented(runtime, method, types)) {
+        } else if (javaInstrumentationActive && FlightRecorderInstrumentation.isInstrumented(method, types)) {
             return InlineKind.DO_NOT_INLINE_WITH_EXCEPTION;
         }
         return InlineKind.INLINE;
