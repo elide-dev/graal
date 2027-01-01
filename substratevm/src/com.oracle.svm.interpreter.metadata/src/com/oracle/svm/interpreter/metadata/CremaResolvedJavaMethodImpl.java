@@ -66,11 +66,15 @@ public class CremaResolvedJavaMethodImpl extends InterpreterResolvedJavaMethod i
                     ParserSymbols.ParserNames.RuntimeVisibleParameterAnnotations,
                     ParserSymbols.ParserNames.RuntimeVisibleTypeAnnotations);
 
+    private final String internedName;
     private final ExceptionHandler[] rawExceptionHandlers;
     private final Attribute[] attributes;
 
     private CremaResolvedJavaMethodImpl(InterpreterResolvedObjectType declaringClass, ParserMethod parserMethod, int vtableIndex) {
         super(declaringClass, parserMethod, vtableIndex);
+        // Both exception backtraces and live stack walks use getName(). Match ldc string
+        // identity without decoding a Symbol or entering the intern table during a stack walk.
+        this.internedName = getSymbolicName().toString().intern();
         CodeAttribute codeAttribute = (CodeAttribute) parserMethod.getAttribute(CodeAttribute.NAME);
         if (codeAttribute != null) {
             this.rawExceptionHandlers = codeAttribute.getExceptionHandlers();
@@ -78,6 +82,11 @@ public class CremaResolvedJavaMethodImpl extends InterpreterResolvedJavaMethod i
             this.rawExceptionHandlers = null;
         }
         this.attributes = filterAttributes(parserMethod.getAttributes());
+    }
+
+    @Override
+    public final String getName() {
+        return internedName;
     }
 
     public static InterpreterResolvedJavaMethod create(InterpreterResolvedObjectType declaringClass, ParserMethod m, int vtableIndex) {

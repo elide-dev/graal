@@ -134,6 +134,7 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     public DSLExpression defaultUncachedThresholdExpression;
     public boolean enableSerialization;
     public boolean enableQuickening;
+    public boolean generateAOT;
     public boolean allowUnsafe;
     public boolean enableYield;
     public boolean enableMaterializedLocalAccesses;

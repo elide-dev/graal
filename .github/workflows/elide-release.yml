@@ -14,7 +14,10 @@
 #
 # Triggers:
 #   - Push a tag `gvm-elide-<version>`, e.g. `gvm-elide-25.7.0-elide.1`, to build and publish.
-#     A tag ending in `-dryrun` builds and smoke-tests only.
+#     A tag ending in `-dryrun` stages the publication and runs all checks without publishing.
+#     Tag the same commit within seven days to promote that successful run byte for byte.
+#     Without a candidate, the publish job makes the release available before extended tests.
+#     A later failure is visible on the run and does not retract the published version.
 #   - Manual dispatch (once this file is on the default branch).
 #
 # The jobs run on self-hosted runners, so no pull request event triggers this workflow.
@@ -51,7 +54,7 @@ env:
   ROTE_PLATFORM_PRODUCER: ""
   GRAALJS_REF: 98ad40156e625dcf72f303fe1499db7e64851bf3
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: bbdb0d4ac4493cd187918d555e55107ccce41b2d
+  GRAALPYTHON_REF: 94b302dc8da92976587d581791585f78d3f0510d
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -134,10 +137,15 @@ env:
 
 jobs:
   meta:
+    permissions:
+      actions: read
+      contents: read
     name: Release metadata
     runs-on: linux-amd64-cipool
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      source_run: ${{ steps.candidate.outputs.run }}
+      source_attempt: ${{ steps.candidate.outputs.attempt }}
       publish: ${{ steps.meta.outputs.publish }}
       graalpython_ref: ${{ steps.meta.outputs.graalpython_ref }}
       toolchain_version: ${{ steps.meta.outputs.toolchain_version }}
@@ -170,7 +178,23 @@ jobs:
           echo "toolchain_version=${ELIDE_TOOLCHAIN_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "Release ${version}, publish=${publish}" >> "${GITHUB_STEP_SUMMARY}"
 
+      - name: Checkout candidate selector
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: release-selector
+          sparse-checkout: ci/elide
+          persist-credentials: false
+      - name: Check candidate selection and verification
+        run: python3 release-selector/ci/elide/test-release-candidate.py
+      - name: Look for a successful dry run of this tag's exact commit
+        if: github.event_name == 'push' && steps.meta.outputs.publish == 'true'
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-selector/ci/elide/release-candidate.py find "${{ steps.meta.outputs.version }}"
+
   build:
+    if: needs.meta.outputs.source_run == ''
     name: Build ${{ matrix.platform }}
     permissions:
       contents: read
@@ -203,7 +227,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Install build tools (Linux container)
+      - &linux-deps
+        name: Install build tools (Linux container)
         if: matrix.container
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -258,7 +283,8 @@ jobs:
           sparse-checkout: experiments/17-intellij-index/full
           persist-credentials: false
       # Use the published bundles on all four platforms. Only Linux installs the full toolchain.
-      - name: Fetch and verify the Elide toolchain
+      - &fetch-tools
+        name: Fetch and verify the Elide toolchain
         id: tools
         run: |
           case "$PLATFORM" in
@@ -285,13 +311,15 @@ jobs:
             echo "$sha  $file" | sha256sum -c -
           fi
           echo "archive=$RUNNER_TEMP/$file" >> "$GITHUB_OUTPUT"
-      - name: Install Elide toolchain (Linux)
+      - &linux-tools
+        name: Install Elide toolchain (Linux)
         if: runner.os == 'Linux'
         uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6  # v2026.12.5
         with:
           archive: ${{ steps.tools.outputs.archive }}
           addon: ${{ matrix.platform == 'linux-amd64' && 'cosmo' || '' }}
-      - name: Install the Mach-O linker and LLVM C library (macOS)
+      - &mac-tools
+        name: Install the Mach-O linker and LLVM C library (macOS)
         if: runner.os == 'macOS'
         env:
           ARCHIVE: ${{ steps.tools.outputs.archive }}
@@ -302,7 +330,8 @@ jobs:
           test -f "$dest/elide-toolchain/lib/libLLVM-C.dylib"
           echo "ELIDE_TOOLCHAIN_HOME=$dest/elide-toolchain" >> "$GITHUB_ENV"
           echo "ELIDE_MACOS_LLD=$dest/elide-toolchain/bin/lld" >> "$GITHUB_ENV"
-      - name: Remove the compressed toolchain after installation
+      - &remove-tools
+        name: Remove the compressed toolchain after installation
         if: runner.os != 'Windows'
         env:
           ARCHIVE: ${{ steps.tools.outputs.archive }}
@@ -523,7 +552,6 @@ jobs:
           # The JVM compiles with libgraal, as Oracle GraalVM's does, not jargraal.
           "${home}/bin/java" -XX:+PrintFlagsFinal -version | grep -E 'UseJVMCINativeLibrary +=.* true'
           "${home}/bin/native-image" --version
-          python3 graal/ci/elide/check-static-library.py "${home}"
           mkdir -p smoke && cd smoke
           # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
           printf 'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
@@ -532,24 +560,12 @@ jobs:
             "${home}/bin/native-image" --verbose --dry-run -cp . Hello hello > driver.log 2>&1
             grep -F -- '-H:-OutlinedDataSidecars@driver' driver.log
           fi
-          "${home}/bin/native-image" -cp . Hello hello
+          "${home}/bin/native-image" -Ob -cp . Hello hello
           ./hello
-          # The svmgc component: an image with the Shenandoah GC (generational mode).
-          "${home}/bin/native-image" --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions -cp . Hello hello-shenandoah | tee hello-shenandoah.log
-          grep -q 'Garbage collector: Shenandoah GC' hello-shenandoah.log
-          ./hello-shenandoah
-          "${home}/bin/native-image" --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading -cp . Hello hello-shenandoah-rcl
-          ./hello-shenandoah-rcl
-          "${WS}/graal/ci/elide/check-shenandoah-metaspace.sh" "${home}" "${WS}/smoke/metaspace"
           # CVE-2026-91403: build-dist.sh installs ci/elide/blocked.certs.
           "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
           "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
           ls -la "${WS}/out/dist"
-      - name: Verify adaptive Shenandoah, mimalloc and virtual threads (linux-amd64)
-        if: matrix.platform == 'linux-amd64'
-        run: |
-          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
-          ./graal/ci/elide/check-shenandoah-adaptive.sh "${home}" "${WS}/smoke/adaptive"
       - name: Check the isolated Native Image builder in the CE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64'
         run: ./graal/ci/elide/check-terminus.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"
@@ -572,45 +588,21 @@ jobs:
           # (2.39+, on a CPU and kernel with user_shstk), and this container's glibc 2.35 predates the
           # kernel's interface. The mark must not change how the image runs without them.
           ./hello-hw
-      - name: Check Native Image JDWP (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
-          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check
       - name: Check glibc floor (Linux)
         if: runner.os == 'Linux'
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
-          ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke/hello smoke/hello-shenandoah
+          ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke/hello
       - name: Check macOS floor (macOS)
         if: runner.os == 'macOS'
         run: |
           archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
-          python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${archive}" smoke/hello smoke/hello-shenandoah
+          python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${archive}" smoke/hello
       - name: Verify ThinLTO archives and Shenandoah profiling (Linux)
         if: runner.os == 'Linux'
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           ./graal/ci/elide/check-lto.sh "${ELIDE_TOOLCHAIN_HOME}/bin" "${LTO_LLVM_MAJOR}" "${home}" lto-check
-      - name: Check the LLVM backend add-on (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
-          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
-          [ -n "${addon}" ] || { echo "::error::build-dist.sh packaged no LLVM backend add-on"; exit 1; }
-          ./graal/ci/elide/check-llvm-backend.sh "${archive}" "${addon}" "${ELIDE_TOOLCHAIN_HOME}/bin" llvm-backend-check
-      - name: Verify the Apple Silicon bitcode add-on
-        if: runner.os == 'macOS'
-        run: |
-          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
-          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
-          mkdir llvm-backend-check
-          tar -C llvm-backend-check -xzf "${archive}"
-          home="$(pwd)/llvm-backend-check/graalvm-ce-${VERSION}-${PLATFORM}/Contents/Home"
-          tar -C "${home}" -xzf "${addon}"
-          python3 graal/ci/elide/check-bitcode-objects.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
-          python3 graal/ci/elide/check-bitcode-runtime.py "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
-          python3 graal/ci/elide/check-bitcode-shenandoah.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
       - name: Verify the Windows x64 bitcode add-on and run Crema with the pinned llc.exe
         if: runner.os == 'Windows'
         shell: pwsh
@@ -642,11 +634,6 @@ jobs:
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           python3 graal/ci/elide/build-ee.py "${VERSION}" "${PLATFORM}" "${home}" "${WS}/out/dist" | tee build-ee.out
-      - name: Verify Crema linkage with runtime compilation
-        if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
-        run: |
-          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
-          python3 graal/ci/elide/test-native-linkage.py "${home}" --jit
       - name: Smoke test EE (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
@@ -654,21 +641,18 @@ jobs:
           if [ "${RUNNER_OS}" = Linux ]; then
             python3 graal/ci/elide/check-lto-archives.py "${ELIDE_TOOLCHAIN_HOME}/bin" "${LTO_LLVM_MAJOR}" "${home}" --ee
           fi
-          ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee
-          python3 graal/ci/elide/check-static-library.py "${home}"
+          "${home}/bin/java" --version
+          "${home}/bin/native-image" --version
+          grep -q '^ELIDE_GRAALVM=' "${home}/release"
+          ./graal/ci/elide/check-blocked-certs.sh "${home}" smoke-ee/blocked-certs
       - name: Check Native Image --libc=cosmo in the EE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-ee.out | cut -d= -f2-)"
-      - name: Check Native Image JDWP EE (Unix)
-        if: runner.os != 'Windows' && env.BUILD_EE == 'true'
-        run: |
-          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
-          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check-ee
       - name: Check glibc floor EE (Linux)
         if: runner.os == 'Linux' && env.BUILD_EE == 'true'
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
-          ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke-ee/smoke-plain smoke-ee/smoke-g1 smoke-ee/smoke-shenandoah
+          ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke-ee/blocked-certs/check-blocked-certs
       - name: Check macOS floor EE (macOS)
         if: runner.os == 'macOS' && env.BUILD_EE == 'true'
         run: |
@@ -871,25 +855,6 @@ jobs:
       - name: Deploy Maven artifacts
         if: matrix.maven
         run: ./graal/ci/elide/deploy-maven.sh "${VERSION}" "${WS}/out/maven"
-      - name: Smoke test EE with GraalJS
-        if: matrix.maven && env.BUILD_EE == 'true'
-        run: |
-          # Truffle runtime compilation on the EE distribution, with the release's own Maven jars.
-          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
-          ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee-js "${WS}/out/maven" "${VERSION}"
-
-      - name: Check restored GraalPy flags on the JVM and in Native Image
-        if: matrix.maven
-        run: |
-          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
-          ./graal/ci/elide/check-python-preinit.sh "${home}" "${WS}/out/maven" "${VERSION}" \
-            graalpython/graalpython/com.oracle.graal.python.test/src/com/oracle/graal/python/test/advanced/PreinitializedSysFlags.java
-      - name: Check durable guest execution and reverse debugging on both languages
-        if: matrix.maven && env.BUILD_EE == 'true'
-        run: |
-          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
-          ./graal/ci/elide/check-guest-release.sh "${home}" "${WS}/out/maven" "${VERSION}"
-
       - name: Stage the pinned LLVM assembler and optimizer for release assembly
         if: matrix.maven
         run: |
@@ -929,6 +894,7 @@ jobs:
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
+    if: needs.meta.outputs.source_run == ''
     permissions:
       contents: read
       actions: read
@@ -941,6 +907,7 @@ jobs:
       toolchain-version: ${{ needs.meta.outputs.toolchain_version }}
 
   javadoc:
+    if: needs.meta.outputs.source_run == ''
     # mx maven-deploy writes standard Javadoc into each -javadoc.jar. Re-render the ones with real
     # content with elide-dev/doclet (ci/elide/apidocs.py jars): the same packages, from the
     # artifact's sources jar, in the GraalVM theme, linked to https://graalvm.elide.help. An
@@ -1022,16 +989,32 @@ jobs:
         run: rm -rf graal doclet mx maven javadoc-work javadoc-sites labsjdk "${RUNNER_TEMP}/jdks"
 
   publish:
-    name: Assemble and publish
+    # A promotion intentionally skips the three producers. Never treat a failed producer as skipped.
+    if: >-
+      !cancelled() && needs.meta.result == 'success' &&
+      ((needs.meta.outputs.source_run != '' && needs.meta.outputs.publish == 'true' &&
+        needs.build.result == 'skipped' && needs.javadoc.result == 'skipped' && needs.sanitizer-natives.result == 'skipped') ||
+       (needs.meta.outputs.source_run == '' && needs.build.result == 'success' &&
+        needs.javadoc.result == 'success' && needs.sanitizer-natives.result == 'success'))
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      validation_input: ${{ steps.inputs.outputs.name }}
+    concurrency: elide-publish-${{ needs.meta.outputs.version }}
+    name: Stage or publish release
     needs: [meta, build, javadoc, sanitizer-natives]
     runs-on: linux-amd64-cipool
     env:
+      SOURCE_RUN: ${{ needs.meta.outputs.source_run }}
+      SOURCE_ATTEMPT: ${{ needs.meta.outputs.source_attempt }}
       VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - name: Checkout the release scripts
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal-src
+          persist-credentials: false
           sparse-checkout: |
             ci/elide
             substratevm/src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow
@@ -1055,28 +1038,44 @@ jobs:
               exit 1
             fi
           done
+      - name: Restore the exact dry-run publication
+        if: env.SOURCE_RUN != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.SOURCE_RUN }}
+          name: release-${{ env.VERSION }}-${{ env.SOURCE_ATTEMPT }}
+          path: stage
+          digest-mismatch: error
+      - name: Verify promotion provenance and every staged file
+        if: env.SOURCE_RUN != ''
+        run: python3 graal-ci/release-candidate.py verify "$VERSION"
       - name: Download Maven repository
+        if: env.SOURCE_RUN == ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: maven
           path: stage/${{ env.VERSION }}
       - name: Download distributions
+        if: env.SOURCE_RUN == ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: dist-*
           merge-multiple: true
           path: stage/${{ env.VERSION }}/dist
       - name: Download natives
+        if: env.SOURCE_RUN == ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: natives-*
           path: natives
       - name: Merge natives into the Maven jars
+        if: env.SOURCE_RUN == ''
         shell: bash
         run: |
           # Each jar gets every platform's native resources; fails if one is missing.
           python3 graal-ci/natives.py merge "stage/${VERSION}" "${VERSION}" natives/natives-*
-      - name: List release contents
+      - name: Verify release contents
         shell: bash
         run: |
           ls -la "stage/${VERSION}/dist"
@@ -1104,12 +1103,14 @@ jobs:
           done
           (cd "stage/${VERSION}/dist" && sha256sum --strict -c -- *.sha256)
       - name: Download method facts and pinned LLVM tools
+        if: env.SOURCE_RUN == ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           pattern: rote-*
           merge-multiple: true
           path: rote-inputs
       - name: Assemble portable graphs and bitcode in every standard SDK and Maven repository
+        if: env.SOURCE_RUN == ''
         shell: bash
         run: |
           chmod +x rote-inputs/bin/{llvm-as,opt}
@@ -1118,6 +1119,7 @@ jobs:
           python3 graal-ci/package-rote.py stage "$VERSION" rote-inputs "${args[@]}"
           (cd "stage/$VERSION/dist" && sha256sum --strict -c -- *.sha256)
       - name: Stage component repositories with merged native resources
+        if: env.SOURCE_RUN == ''
         shell: bash
         run: |
           python3 graal-ci/stage-language-repos.py stage "${VERSION}"
@@ -1125,12 +1127,32 @@ jobs:
             python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
           done
       - name: Write SHA-256 and SHA-512 checksums for every Maven file
+        if: env.SOURCE_RUN == ''
         shell: bash
         run: |
           # mx maven-deploy writes only MD5 and SHA-1. This runs after the last step that
           # changes the repositories, and covers the component repositories too.
           python3 graal-ci/write-maven-checksums.py "stage/${VERSION}" \
             "stage/graaljs/${VERSION}" "stage/graalpython/${VERSION}" "stage/replay/${VERSION}"
+      - name: Record final checksums and validation input
+        id: inputs
+        if: env.SOURCE_RUN == ''
+        shell: bash
+        run: |
+          python3 graal-ci/release-candidate.py seal "$VERSION"
+          echo "name=release-${VERSION}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      # Only a dry run needs to store the multi-GB tree. A fresh publication is checked
+      # through the public endpoint against the manifest recorded before the first upload.
+      - name: Preserve validation input
+        if: env.SOURCE_RUN == ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ steps.inputs.outputs.name }}
+          path: ${{ needs.meta.outputs.publish == 'true' && 'stage/release-manifest.json' || 'stage' }}
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload graaljs to R2
         if: needs.meta.outputs.publish == 'true'
         uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
@@ -1204,3 +1226,185 @@ jobs:
             [ "${remote}" = "${local}" ] || { echo "::error::${f}: published ${remote}, built ${local}"; exit 1; }
             echo "${PUBLIC_BASE}/${VERSION}/dist/${f%.sha256}" | tee -a "${GITHUB_STEP_SUMMARY}"
           done
+
+          echo "### Published $VERSION — downstream builds can start" >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up assembly workspace
+        if: always()
+        run: rm -rf -- stage natives graal-ci rote-inputs graal-src
+
+  validate:
+    # A promoted dry run has already completed this matrix on the same bytes.
+    needs: [meta, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && needs.meta.outputs.source_run == ''
+    name: Extended validation (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: linux-amd64-cipool
+            container: docker.io/library/ubuntu:22.04
+            maven: true
+          - platform: linux-aarch64
+            runner: linux-arm64-cipool
+            container: docker.io/library/ubuntu:22.04
+          - platform: macos-aarch64
+            runner: macos-15
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *linux-deps
+      - name: Checkout validation scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: graal
+          persist-credentials: false
+          sparse-checkout: |
+            ci/elide
+            substratevm/src/native-image-tests/shenandoah
+      - name: Checkout JS smoke source
+        if: matrix.maven
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ${{ env.GRAALJS_REPOSITORY }}
+          ref: ${{ env.GRAALJS_REF }}
+          path: graaljs
+          persist-credentials: false
+          sparse-checkout: ci/elide
+      - name: Checkout Python smoke source
+        if: matrix.maven
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ${{ env.GRAALPYTHON_REPOSITORY }}
+          ref: ${{ env.GRAALPYTHON_REF }}
+          path: graalpython
+          persist-credentials: false
+          sparse-checkout: graalpython/com.oracle.graal.python.test/src/com/oracle/graal/python/test/advanced
+      - *fetch-tools
+      - *linux-tools
+      - *mac-tools
+      - *remove-tools
+      - name: Clear previous validation output
+        run: rm -rf -- stage sdks smoke smoke-ee smoke-ee-js llvm-backend-check jdwp-check jdwp-check-ee
+      - name: Download dry-run tree or publication manifest
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ needs.publish.outputs.validation_input }}
+          path: stage
+          digest-mismatch: error
+      - name: Fetch and verify the published SDKs and guest inputs
+        if: needs.meta.outputs.publish == 'true'
+        run: python3 graal/ci/elide/release-candidate.py fetch "$VERSION"
+      - name: Extract the assembled SDKs
+        run: |
+          dist="$PWD/stage/$VERSION/dist"
+          mkdir sdks
+          suffix=
+          if [[ $RUNNER_OS == macOS ]]; then
+            suffix=/Contents/Home
+            echo "MACOSX_DEPLOYMENT_TARGET=$MACOS_FLOOR" >> "$GITHUB_ENV"
+            echo "NATIVE_IMAGE_OPTIONS=-EMACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
+          fi
+          for edition in ce ee; do
+            if [[ $edition == ee && $BUILD_EE != true ]]; then continue; fi
+            base="graalvm-$edition-$VERSION-$PLATFORM"
+            tar -C sdks -xzf "$dist/$base.tar.gz"
+            echo "${edition}_home=$PWD/sdks/$base$suffix" >> "$GITHUB_ENV"
+          done
+          echo "DIST=$dist" >> "$GITHUB_ENV"
+          echo "WS=$PWD" >> "$GITHUB_ENV"
+      - name: Smoke test CE static linking and Shenandoah
+        run: |
+          home=$ce_home
+          python3 graal/ci/elide/check-static-library.py "$home"
+          mkdir smoke && cd smoke
+          printf 'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
+          "$home/bin/javac" Hello.java
+          # The svmgc component: an image with the Shenandoah GC (generational mode).
+          "${home}/bin/native-image" --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions -cp . Hello hello-shenandoah | tee hello-shenandoah.log
+          grep -q 'Garbage collector: Shenandoah GC' hello-shenandoah.log
+          ./hello-shenandoah
+          "${home}/bin/native-image" --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading -cp . Hello hello-shenandoah-rcl
+          ./hello-shenandoah-rcl
+          "${WS}/graal/ci/elide/check-shenandoah-metaspace.sh" "${home}" "${WS}/smoke/metaspace"
+          if [[ $RUNNER_OS == Linux ]]; then
+            "$WS/graal/ci/elide/check-glibc.sh" "$GLIBC_FLOOR" hello-shenandoah
+          else
+            python3 "$WS/graal/ci/elide/check-macos-minos.py" "$MACOS_FLOOR" hello-shenandoah
+          fi
+      - name: Verify adaptive Shenandoah, mimalloc and virtual threads (linux-amd64)
+        if: matrix.platform == 'linux-amd64'
+        run: |
+          home=$ce_home
+          ./graal/ci/elide/check-shenandoah-adaptive.sh "${home}" "${WS}/smoke/adaptive"
+      - name: Check Native Image JDWP (Unix)
+        run: |
+          home=$ce_home
+          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check
+      - name: Check the LLVM backend add-on (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          archive="$DIST/graalvm-ce-$VERSION-$PLATFORM.tar.gz"
+          addon="$DIST/graalvm-llvm-backend-$VERSION-$PLATFORM.tar.gz"
+          [ -s "${addon}" ] || { echo "::error::build-dist.sh packaged no LLVM backend add-on"; exit 1; }
+          ./graal/ci/elide/check-llvm-backend.sh "${archive}" "${addon}" "${ELIDE_TOOLCHAIN_HOME}/bin" llvm-backend-check
+      - name: Verify the Apple Silicon bitcode add-on
+        if: runner.os == 'macOS'
+        run: |
+          archive="$DIST/graalvm-ce-$VERSION-$PLATFORM.tar.gz"
+          addon="$DIST/graalvm-llvm-backend-$VERSION-$PLATFORM.tar.gz"
+          mkdir llvm-backend-check
+          tar -C llvm-backend-check -xzf "${archive}"
+          home="$(pwd)/llvm-backend-check/graalvm-ce-${VERSION}-${PLATFORM}/Contents/Home"
+          tar -C "${home}" -xzf "${addon}"
+          python3 graal/ci/elide/check-bitcode-objects.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          python3 graal/ci/elide/check-bitcode-runtime.py "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          python3 graal/ci/elide/check-bitcode-shenandoah.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+      - name: Verify Crema linkage with runtime compilation
+        if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
+        run: |
+          home=$ee_home
+          python3 graal/ci/elide/test-native-linkage.py "${home}" --jit
+      - name: Smoke test EE PGO, collectors, code compression and static linking
+        if: env.BUILD_EE == 'true'
+        run: |
+          ./graal/ci/elide/smoke-ee.sh "$ee_home" "$PLATFORM" smoke-ee
+          python3 graal/ci/elide/check-static-library.py "$ee_home"
+          if [[ $RUNNER_OS == Linux ]]; then
+            ./graal/ci/elide/check-glibc.sh "$GLIBC_FLOOR" smoke-ee/smoke-plain smoke-ee/smoke-g1 smoke-ee/smoke-shenandoah
+          fi
+      - name: Check Native Image JDWP EE (Unix)
+        if: env.BUILD_EE == 'true'
+        run: |
+          home=$ee_home
+          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check-ee
+      - name: Smoke test EE with GraalJS
+        if: matrix.maven && env.BUILD_EE == 'true'
+        run: |
+          # Truffle runtime compilation on the EE distribution, with the release's own Maven jars.
+          home=$ee_home
+          ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee-js "${WS}/stage/${VERSION}" "${VERSION}"
+
+      - name: Check restored GraalPy flags on the JVM and in Native Image
+        if: matrix.maven
+        run: |
+          home=$ce_home
+          ./graal/ci/elide/check-python-preinit.sh "${home}" "${WS}/stage/${VERSION}" "${VERSION}" \
+            graalpython/graalpython/com.oracle.graal.python.test/src/com/oracle/graal/python/test/advanced/PreinitializedSysFlags.java
+      - name: Check durable guest execution and reverse debugging on both languages
+        if: matrix.maven && env.BUILD_EE == 'true'
+        run: |
+          home=$ee_home
+          ./graal/ci/elide/check-guest-release.sh "${home}" "${WS}/stage/${VERSION}" "${VERSION}"
+
+      - name: Clean up validation workspace
+        if: always()
+        run: rm -rf -- graal graaljs graalpython stage sdks smoke smoke-ee smoke-ee-js llvm-backend-check jdwp-check jdwp-check-ee

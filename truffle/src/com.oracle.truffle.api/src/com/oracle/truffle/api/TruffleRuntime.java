@@ -210,6 +210,33 @@ public interface TruffleRuntime {
     }
 
     /**
+     * Requests compilation of a linked program before its first guest call. Pass all selected
+     * targets, including shared callees and members of recursive groups, after resolving their
+     * links. The runtime prepares each distinct target by identity before requesting any
+     * compilations. It does not discover callees by executing guest code.
+     * <p>
+     * The caller must own the targets exclusively during this operation and must not have
+     * executed them. The request waits for compilation, including when background compilation
+     * is enabled. Preparation is per target. A failed request can leave earlier targets prepared
+     * or compiled. Normal execution remains available and installed code can be invalidated at
+     * any time.
+     * <p>
+     * This experimental Elide extension is optional. The default implementation returns
+     * {@code false}.
+     *
+     * @param targets linked targets in preparation order
+     * @return {@code true} if all selected targets have valid compiled code on completion,
+     *         {@code false} if unsupported or compilation could not complete
+     * @throws IllegalStateException if the optimizing runtime detects an already executed target
+     *             or a root reports a preparation failure
+     * @see com.oracle.truffle.api.nodes.RootNode#prepareForAOT()
+     * @since 25.7
+     */
+    default boolean compileAOT(@SuppressWarnings("unused") RootCallTarget... targets) {
+        return false;
+    }
+
+    /**
      * Requests a capability from the runtime.
      *
      * @param capability the type of the interface representing the capability

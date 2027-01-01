@@ -332,7 +332,12 @@ public class BytecodeDSLParser extends AbstractParser<BytecodeDSLModels> {
         }
 
         List<? extends AnnotationMirror> annotations = typeElement.getAnnotationMirrors();
-        checkUnsupportedAnnotation(model, annotations, types.GenerateAOT, null);
+        List<AnnotationValue> boxingEliminatedTypes = (List<AnnotationValue>) ElementUtils.getAnnotationValue(generateBytecodeMirror, "boxingEliminationTypes").getValue();
+        model.generateAOT = ElementUtils.findAnnotationMirror(annotations, types.GenerateAOT) != null;
+        if (model.generateAOT && (model.enableQuickening || model.enableYield || model.enableTagInstrumentation || model.enableTailCallHandlers ||
+                        !boxingEliminatedTypes.isEmpty())) {
+            model.addError(typeElement, "Bytecode DSL AOT preparation requires a boxed interpreter without quickening, yield, tag instrumentation or tail call handlers.");
+        }
         checkUnsupportedAnnotation(model, annotations, types.GenerateInline, null);
         checkUnsupportedAnnotation(model, annotations, types.GenerateCached, "Bytecode DSL always generates a cached interpreter.");
         checkUnsupportedAnnotation(model, annotations, types.GenerateUncached, "Set GenerateBytecode#enableUncachedInterpreter to generate an uncached interpreter.");
@@ -563,7 +568,6 @@ public class BytecodeDSLParser extends AbstractParser<BytecodeDSLModels> {
         // find and bind boxing elimination types
         Set<TypeMirror> beTypes = new LinkedHashSet<>();
 
-        List<AnnotationValue> boxingEliminatedTypes = (List<AnnotationValue>) ElementUtils.getAnnotationValue(generateBytecodeMirror, "boxingEliminationTypes").getValue();
         for (AnnotationValue value : boxingEliminatedTypes) {
 
             TypeMirror mir = getTypeMirror(context, value);
@@ -826,6 +830,9 @@ public class BytecodeDSLParser extends AbstractParser<BytecodeDSLModels> {
                         ElementUtils.findMethod(types.BytecodeOSRNode, "storeParentFrameInArguments"),
                         ElementUtils.findMethod(types.BytecodeOSRNode, "restoreParentFrameFromArguments")));
 
+        if (model.generateAOT) {
+            overrides.add(ElementUtils.findMethod(types.RootNode, "prepareForAOT"));
+        }
         for (ExecutableElement override : overrides) {
             checkRootNodeOverride(typeElement, override, model, false, null);
         }

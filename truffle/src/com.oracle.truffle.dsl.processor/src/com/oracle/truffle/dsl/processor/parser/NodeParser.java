@@ -1189,7 +1189,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
                     }
                 }
 
-                if (specialization.isDynamicParameterBound(cache.getDefaultExpression(), true)) {
+                if (specialization.bindsRuntimeOperand(cache.getDefaultExpression())) {
 
                     if (!cachedLibraryAOT) {
                         cache.addError("Failed to generate code for @%s: " + //

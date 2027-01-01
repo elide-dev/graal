@@ -53,6 +53,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -800,6 +801,47 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     }
 
     protected abstract StackIntrospection getStackIntrospection();
+
+    @Override
+    @TruffleBoundary
+    public final boolean compileAOT(RootCallTarget... targets) {
+        if (ImageInfo.inImageCode() || targets.length == 0) {
+            return false;
+        }
+        var seen = new IdentityHashMap<OptimizedCallTarget, Boolean>();
+        var selected = new ArrayList<OptimizedCallTarget>(targets.length);
+        for (RootCallTarget target : targets) {
+            if (!(Objects.requireNonNull(target) instanceof OptimizedCallTarget optimized)) {
+                return false;
+            }
+            if (seen.put(optimized, Boolean.TRUE) != null) {
+                continue;
+            }
+            if (optimized.wasExecuted()) {
+                throw new IllegalStateException("Cannot prepare an executed target: " + optimized.getRootNode().getClass().getName());
+            }
+            if (!optimized.acceptForCompilation() || optimized.isCompilationFailed()) {
+                return false;
+            }
+            selected.add(optimized);
+        }
+
+        // Finish all link and cache initialization before the compiler can inline any callee.
+        for (OptimizedCallTarget target : selected) {
+            if (!target.isPreparedForAOT() && !target.prepareForAOT()) {
+                return false;
+            }
+        }
+        for (OptimizedCallTarget target : selected) {
+            target.compile(true);
+        }
+        boolean valid = true;
+        for (OptimizedCallTarget target : selected) {
+            target.waitForCompilation();
+            valid &= target.isValid();
+        }
+        return valid;
+    }
 
     @SuppressWarnings("deprecation")
     @Override

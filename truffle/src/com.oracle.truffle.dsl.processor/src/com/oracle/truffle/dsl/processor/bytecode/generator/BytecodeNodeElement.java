@@ -130,6 +130,9 @@ final class BytecodeNodeElement extends AbstractElement {
             }
             this.add(createLoadConstantCompiled());
             this.add(createAdoptNodesAfterUpdate());
+            if (parent.model.generateAOT) {
+                this.add(parent.compFinal(new CodeVariableElement(Set.of(PRIVATE), type(boolean.class), "prepared_")));
+            }
             this.addAll(createBranchProfileMembers());
 
             // Define the members required to support OSR.
@@ -2936,6 +2939,12 @@ final class BytecodeNodeElement extends AbstractElement {
 
         b.startAssign("t").tree(BytecodeRootNodeElement.readIntArray("branchProfiles", "profileIndex * 2")).end();
         b.startAssign("f").tree(BytecodeRootNodeElement.readIntArray("branchProfiles", "profileIndex * 2 + 1")).end();
+        if (parent.model.generateAOT) {
+            // An unobserved edge on a prepared root is still reachable.
+            b.startIf().string("prepared_ && (t == 0 || f == 0)").end().startBlock();
+            b.statement("return condition");
+            b.end();
+        }
 
         b.startIf().string("condition").end().startBlock();
 
