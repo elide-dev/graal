@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature.BeforeAnalysisAccess;
@@ -65,6 +66,7 @@ import com.oracle.svm.hosted.imagelayer.LayeredFieldValueTransformerSupport;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.hosted.substitute.AutomaticUnsafeTransformationSupport;
 import com.oracle.svm.hosted.substitute.FieldValueTransformation;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
@@ -527,12 +529,35 @@ public final class FieldValueInterceptionSupport {
         return null;
     }
 
+    private static final List<BooleanSupplier> BUILD_PHASE_CHECKS = List.of(
+                    new BuildPhaseProvider.AfterAnalysis(), new BuildPhaseProvider.AfterHostedUniverse(),
+                    new BuildPhaseProvider.ReadyForCompilation(), new BuildPhaseProvider.CompileQueueFinished(),
+                    new BuildPhaseProvider.AfterCompilation(), new BuildPhaseProvider.AfterHeapLayout());
+
+    private static BooleanSupplier fieldAvailability(ResolvedJavaType supplierType) {
+        GuestAccess guest = GuestAccess.get();
+        if (guest.isFullyIsolated()) {
+            /*
+             * BuildPhaseProviderImpl exposes the builder's phase state through a guest proxy. For
+             * these exact, stateless predicates we can query that same provider directly, avoiding
+             * a round trip through the application VM on every heap field read. Keep polling the
+             * predicate as the build advances. Subclasses and custom predicates stay in the guest.
+             */
+            for (BooleanSupplier check : BUILD_PHASE_CHECKS) {
+                if (supplierType.equals(guest.lookupType(check.getClass()))) {
+                    return check;
+                }
+            }
+        }
+        return guest.createBooleanSupplier(supplierType);
+    }
+
     private static FieldValueComputer createFieldValueComputer(AnalysisField field) {
         UnknownObjectFieldGuestValue unknownObjectField = UnknownObjectFieldGuestValue.get(field);
         if (unknownObjectField != null) {
             checkMisplacedAnnotation(field.getStorageKind().isObject(), field);
             return new FieldValueComputer(
-                            GuestAccess.get().createBooleanSupplier(unknownObjectField.availability()),
+                            fieldAvailability(unknownObjectField.availability()),
                             extractAnnotationTypes(field, unknownObjectField.types(), unknownObjectField.fullyQualifiedTypes()),
                             unknownObjectField.canBeNull());
         }
@@ -540,7 +565,7 @@ public final class FieldValueInterceptionSupport {
         if (unknownPrimitiveField != null) {
             checkMisplacedAnnotation(field.getStorageKind().isPrimitive(), field);
             return new FieldValueComputer(
-                            GuestAccess.get().createBooleanSupplier(unknownPrimitiveField.availability()),
+                            fieldAvailability(unknownPrimitiveField.availability()),
                             List.of(field.getType()),
                             false);
         }
