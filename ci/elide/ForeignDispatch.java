@@ -3,6 +3,7 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -20,7 +21,7 @@ public final class ForeignDispatch {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) throws Throwable {
         Linker linker = Linker.nativeLinker();
         var descriptor = FunctionDescriptor.of(JAVA_INT, JAVA_INT);
         MethodHandle call = linker.downcallHandle(descriptor);
@@ -36,6 +37,18 @@ public final class ForeignDispatch {
         int[] expected = {8, 14, 49};
         MemorySegment value;
         try (Arena arena = Arena.ofShared()) {
+            // close(-1) deterministically sets EBADF on Linux. This needs the injected
+            // NativeEntryPoint.captureMask even when the generator was compiled ahead of time.
+            var stateLayout = Linker.Option.captureStateLayout();
+            MemorySegment state = arena.allocate(stateLayout);
+            MethodHandle close = linker.downcallHandle(linker.defaultLookup().find("close").orElseThrow(),
+                            descriptor, Linker.Option.captureCallState("errno"));
+            int result = (int) close.invokeExact(state, -1);
+            int errno = state.get(JAVA_INT, stateLayout.byteOffset(MemoryLayout.PathElement.groupElement("errno")));
+            if (result != -1 || errno != 9) {
+                throw new AssertionError("Expected close(-1) to set EBADF, got " + result + " with errno " + errno);
+            }
+
             value = arena.allocate(JAVA_INT);
             for (int i = 0; i < operations.length; i++) {
                 int index = (args.length + i) % operations.length;
