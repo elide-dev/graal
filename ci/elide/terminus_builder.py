@@ -166,15 +166,24 @@ def run_generator(run, home, target_home, args, *, engine_options=(), native_bac
         "-Djava.system.class.loader=", "-Djava.util.concurrent.ForkJoinPool.common.", "-Dsvm.modulesupport.",
         "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
         "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
+    start = next(i for i, arg in enumerate(args) if arg in ("-imagecp", "-imagemp"))
+    launcher = args[:start]
+    # Honor the driver's builder heap settings, including -J options from NATIVE_IMAGE_OPTIONS.
+    # Keep HotSpot-specific GC flags out of the native runtime. Explicit runner options win.
+    heap = []
+    for flag in ("-Xms", "-Xmx", "-Xmn"):
+        if not any(arg.startswith(flag) for arg in engine_options):
+            values = [arg for arg in launcher if arg.startswith(flag)]
+            if values:
+                heap.append(values[-1])
     # Recreate the launcher's saved exports for guest initialization. The runner filters the
     # source modules, and keeps these JavaArgs grants separate from the application's exports.
-    start = next(i for i, arg in enumerate(args) if arg in ("-imagecp", "-imagemp"))
-    exports = [arg.removeprefix("--add-exports=") for arg in args[:start]
+    exports = [arg.removeprefix("--add-exports=") for arg in launcher
                if arg.startswith("--add-exports=") and "ALL-UNNAMED" in arg.rsplit("=", 1)[-1].split(",")]
     properties.extend(f"-Dsvm.modulesupport.builderExports.{index}={value}" for index, value in enumerate(exports))
     # Start with the image paths, skipping the bootstrap process's obsolete keepalive argument.
     # Default to a separate ELF namespace. Some JNI libraries require the process libc
     # and its thread-local state. Each invocation has its own process and Espresso VM.
-    run("./builder", f"-Djava.home={target_home}", *engine_options, f"-Dpolyglot.java.NativeBackend={native_backend}",
+    run("./builder", f"-Djava.home={target_home}", *heap, *engine_options, f"-Dpolyglot.java.NativeBackend={native_backend}",
         "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[start:],
         env={**os.environ, "JAVA_HOME": str(target_home), "GRAALVM_HOME": str(target_home)})
