@@ -99,12 +99,12 @@ import com.oracle.svm.core.util.ClasspathUtils;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
-import com.oracle.svm.hosted.driver.LayerOptionsSupport;
 import com.oracle.svm.hosted.image.PreserveOptionsSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.option.HostedOptionParser;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.LayerOptionsSupport;
 import com.oracle.svm.shared.option.LocatableMultiOptionValue.ValueWithOrigin;
 import com.oracle.svm.shared.option.OptionOrigin;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
@@ -510,7 +510,7 @@ public final class NativeImageClassLoaderSupport {
                             .formatted(SubstrateOptionsParser.commandArgument(SubstrateOptions.Preserve, PreserveOptionsSupport.PRESERVE_ALL));
             LogUtils.warning(msg);
 
-            var origin = new IncludeOptionsSupport.ExtendedOptionWithOrigin(new IncludeOptionsSupport.ExtendedOption("", PreserveOptionsSupport.PRESERVE_ALL), preserveAllOrigin);
+            var origin = new IncludeOptionsSupport.ExtendedOptionWithOrigin(new LayerOptionsSupport.ExtendedOption("", PreserveOptionsSupport.PRESERVE_ALL), preserveAllOrigin);
             for (ModuleReference m : getModulePathsFinder().findAll()) {
                 var modulePath = m.location().map(Path::of).orElse(null);
                 if (!imageProvidedJars.contains(modulePath)) {
@@ -1546,7 +1546,7 @@ public final class NativeImageClassLoaderSupport {
     }
 
     public void setTrackAllDynamicAccess(ValueWithOrigin<String> valueWithOrigin) {
-        var origin = new IncludeOptionsSupport.ExtendedOptionWithOrigin(new IncludeOptionsSupport.ExtendedOption("", DynamicAccessDetectionFeature.TRACK_ALL), valueWithOrigin);
+        var origin = new IncludeOptionsSupport.ExtendedOptionWithOrigin(new LayerOptionsSupport.ExtendedOption("", DynamicAccessDetectionFeature.TRACK_ALL), valueWithOrigin);
         for (ModuleReference m : getModulePathsFinder().findAll()) {
             var modulePath = m.location().map(Path::of).orElse(null);
             if (!imageProvidedJars.contains(modulePath)) {
@@ -1566,7 +1566,7 @@ public final class NativeImageClassLoaderSupport {
          */
         private ValueWithOrigin<?> preserveClassPathOrigin;
         private final Map<String, IncludeOptionsSupport.ExtendedOptionWithOrigin> moduleNames = new LinkedHashMap<>();
-        private final Map<IncludeOptionsSupport.PackageOptionValue, IncludeOptionsSupport.ExtendedOptionWithOrigin> packages = new LinkedHashMap<>();
+        private final Map<LayerOptionsSupport.PackageOptionValue, IncludeOptionsSupport.ExtendedOptionWithOrigin> packages = new LinkedHashMap<>();
         private final Map<Path, IncludeOptionsSupport.ExtendedOptionWithOrigin> classpathEntries = new LinkedHashMap<>();
         private final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> option;
 
@@ -1703,7 +1703,7 @@ public final class NativeImageClassLoaderSupport {
             return moduleNames.keySet();
         }
 
-        public Set<IncludeOptionsSupport.PackageOptionValue> packages() {
+        public Set<LayerOptionsSupport.PackageOptionValue> packages() {
             return packages.keySet();
         }
     }

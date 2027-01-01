@@ -37,9 +37,11 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.graalvm.collections.Pair;
+import org.graalvm.nativeimage.ImageInfo;
 
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.container.Container;
 import com.oracle.svm.core.util.ExitStatus;
 import com.oracle.svm.driver.NativeImage.HostFlags;
 import com.oracle.svm.driver.NativeImage.NativeImageError;
@@ -270,6 +272,10 @@ public final class MemoryUtil {
     private static boolean isContainerized() {
         if (!OS.LINUX.isCurrent()) {
             return false;
+        }
+        // Embedded native drivers can run without JFR. Use its underlying container query directly.
+        if (ImageInfo.inImageRuntimeCode()) {
+            return Container.singleton().isContainerized();
         }
         return JVM.isContainerized();
     }

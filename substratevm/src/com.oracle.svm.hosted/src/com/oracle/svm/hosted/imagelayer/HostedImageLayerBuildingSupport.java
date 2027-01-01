@@ -65,7 +65,6 @@ import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
-import com.oracle.svm.hosted.driver.LayerOptionsSupport.LayerOption;
 import com.oracle.svm.hosted.option.HostedOptionParser;
 import com.oracle.svm.hosted.snapshot.capnproto.CapnProtoSharedLayerSnapshotFormat;
 import com.oracle.svm.hosted.snapshot.layer.SharedLayerSnapshotData;
@@ -73,6 +72,8 @@ import com.oracle.svm.hosted.snapshot.layer.SharedLayerSnapshotFormat;
 import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
 import com.oracle.svm.shared.collections.ConcurrentIdentityHashMap;
 import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.option.LayerOptionsSupport;
+import com.oracle.svm.shared.option.LayerOptionsSupport.LayerOption;
 import com.oracle.svm.shared.option.LayerVerifiedOption;
 import com.oracle.svm.shared.option.LocatableMultiOptionValue.ValueWithOrigin;
 import com.oracle.svm.shared.option.OptionUtils;
@@ -339,8 +340,8 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
             classLoaderSupport.setLayerFile(layerFile);
 
             NativeImageClassLoaderSupport.IncludeSelectors layerSelectors = classLoaderSupport.getLayerSelectors();
-            IncludeOptionsSupport.ExtendedOption digestIgnoreExtendedOption = new IncludeOptionsSupport.ExtendedOption(DIGEST_IGNORE, null);
-            for (IncludeOptionsSupport.ExtendedOption option : layerOption.extendedOptions()) {
+            LayerOptionsSupport.ExtendedOption digestIgnoreExtendedOption = new LayerOptionsSupport.ExtendedOption(DIGEST_IGNORE, null);
+            for (LayerOptionsSupport.ExtendedOption option : layerOption.extendedOptions()) {
                 if (option.equals(digestIgnoreExtendedOption)) {
                     digestIgnorePath = valueWithOrigin.origin().location();
                     continue;

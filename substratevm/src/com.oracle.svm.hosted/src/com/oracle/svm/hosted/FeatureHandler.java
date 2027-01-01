@@ -48,6 +48,7 @@ import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.AutomaticallyRegisteredFeatureServiceRegistration;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.option.CommonOptions;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.util.UserError.UserException;
@@ -55,7 +56,6 @@ import com.oracle.svm.guest.staging.feature.FeatureHandlerBase;
 import com.oracle.svm.hosted.FeatureImpl.IsInConfigurationAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.OnRegistrationAccessImpl;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.shared.option.APIOption;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
@@ -67,7 +67,6 @@ import com.oracle.svm.shared.util.VMError.HostedError;
 import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.vmaccess.guest.HostProxyException;
 import jdk.vm.ci.meta.MetaAccessProvider;
 
@@ -137,9 +136,7 @@ public class FeatureHandler extends FeatureHandlerBase {
     }
 
     public static class Options {
-        @APIOption(name = "features") //
-        @Option(help = "A comma-separated list of fully qualified Feature implementation classes")//
-        public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> Features = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
+        public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> Features = CommonOptions.Features;
 
         static List<String> userEnabledFeatures() {
             return Options.Features.getValue().values();

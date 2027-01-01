@@ -25,9 +25,9 @@
 package com.oracle.svm.driver;
 
 import com.oracle.svm.driver.NativeImage.ArgumentQueue;
-import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
-import com.oracle.svm.hosted.driver.IncludeOptionsSupport.ExtendedOption;
-import com.oracle.svm.hosted.driver.LayerOptionsSupport.LayerOption;
+import com.oracle.svm.shared.option.LayerOptionsSupport;
+import com.oracle.svm.shared.option.LayerOptionsSupport.ExtendedOption;
+import com.oracle.svm.shared.option.LayerOptionsSupport.LayerOption;
 import com.oracle.svm.shared.option.OptionOrigin;
 import com.oracle.svm.shared.util.LogUtils;
 
@@ -112,7 +112,7 @@ class DefaultOptionHandler extends NativeImage.OptionHandler<NativeImage> {
                     throw NativeImage.showError(e.getMessage());
                 }
                 for (ExtendedOption option : layerOption.extendedOptions()) {
-                    var packageOptionValue = IncludeOptionsSupport.PackageOptionValue.from(option);
+                    var packageOptionValue = LayerOptionsSupport.PackageOptionValue.from(option);
                     if (packageOptionValue == null) {
                         continue;
                     }

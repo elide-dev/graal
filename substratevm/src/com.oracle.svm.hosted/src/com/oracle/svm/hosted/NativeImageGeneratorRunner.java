@@ -106,7 +106,7 @@ import jdk.vm.ci.runtime.JVMCI;
 public class NativeImageGeneratorRunner {
 
     public static final String NATIVE_IMAGE_MODULE_PREFIX = "org.graalvm.nativeimage.";
-    public static final String IMAGE_BUILDER_ARG_FILE_OPTION = "--image-args-file=";
+    public static final String IMAGE_BUILDER_ARG_FILE_OPTION = SharedConstants.IMAGE_BUILDER_ARG_FILE_OPTION;
 
     private volatile NativeImageGenerator generator;
 

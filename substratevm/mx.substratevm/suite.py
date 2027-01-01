@@ -3593,6 +3593,8 @@ suite = {
             "layout" : {
                 # TruffleAPIFeature checks the builder version in the guest without loading hosted Truffle classes.
                 "META-INF/graalvm/org.graalvm.truffle.runtime.svm/version" : "dependency:sdk:VERSION/version",
+                # The embedded driver discovers its core API options from the guest module.
+                "META-INF/services/jdk.graal.compiler.options.OptionDescriptors" : "string:com.oracle.svm.core.NativeImageClassLoaderOptions_OptionDescriptors\ncom.oracle.svm.core.SubstrateOptions_OptionDescriptors\ncom.oracle.svm.core.SubstrateOptions_ConcealedOptions_OptionDescriptors\ncom.oracle.svm.core.option.CommonOptions_OptionDescriptors\n",
                 # The guest runs C header callbacks, including the built-in isolate header.
                 "graal_isolate.preamble" : "extracted-dependency:SVM/graal_isolate.preamble",
                 "META-INF/MANIFEST.MF" : "string:Manifest-Version: 1.0\nAutomatic-Module-Name: org.graalvm.nativeimage.builder\n\n",
@@ -3647,6 +3649,7 @@ suite = {
                         "JavaMainWrapper__startAndJoinMainRunner0__I__org_graalvm_nativeimage_IsolateJorg_graalvm_nativeimage_c_type_WordPointerorg_graalvm_nativeimage_c_function_CFunctionPointer",
                         "LibCHelper", "MemoryWalker", "MemoryWalker.ImageHeapRegionVisitor",
                         "MemoryWalker.NativeImageHeapRegionAccess", "MissingRegistrationSupport",
+                        "NativeImageClassLoaderOptions", "NativeImageClassLoaderOptions_OptionDescriptors", "NativeImageClassLoaderOptions_OptionDescriptors.1",
                         "MissingRegistrationUtils", "MissingRegistrationUtils.1",
                         "MissingRegistrationUtils.ExitException", "MultiLayeredStaticFieldsBase",
                         "NativeSecureRandomFilesCloserTearDownHook", "OS", "PosixSunSecuritySubstitutions",
@@ -3670,7 +3673,7 @@ suite = {
                         "SubstrateDiagnostics.DumpVMOperationHistory", "SubstrateDiagnostics.FatalErrorState",
                         "SubstrateDiagnostics.ImageCodeLocationInfoPrinter", "SubstrateDiagnostics.Options",
                         "SubstrateDiagnostics_Options_OptionDescriptors", "SubstrateExitHandlerStartupHook",
-                        "SubstrateMetadata",
+                        "SharedConstants", "SubstrateMetadata",
                         "SubstrateOptions", "SubstrateOptions.1", "SubstrateOptions.10", "SubstrateOptions.11",
                         "SubstrateOptions.12", "SubstrateOptions.2", "SubstrateOptions.3", "SubstrateOptions.4",
                         "SubstrateOptions.5", "SubstrateOptions.6", "SubstrateOptions.7", "SubstrateOptions.8",
@@ -3680,9 +3683,9 @@ suite = {
                         "SubstrateOptions.DeprecatedOptions.3", "SubstrateOptions.GCGroup", "SubstrateOptions.OptionEnabledHandler",
                         "SubstrateOptions.ReportingMode", "SubstrateOptions.TruffleStableOptions",
                         "SubstrateOptions.ValueUpdateHandler",
-                        "SubstrateOptions_ConcealedOptions_OptionDescriptors",
+                        "SubstrateOptions_ConcealedOptions_OptionDescriptors", "SubstrateOptions_ConcealedOptions_OptionDescriptors.1",
                         "SubstrateOptions_DeprecatedOptions_OptionDescriptors",
-                        "SubstrateOptions_OptionDescriptors",
+                        "SubstrateOptions_OptionDescriptors", "SubstrateOptions_OptionDescriptors.1",
                         "SubstrateOptions_TruffleStableOptions_OptionDescriptors", "SubstrateSegfaultHandler",
                         "SubstrateSegfaultHandler.ConcealedOptions",
                         "SubstrateSegfaultHandler.SingleIsolateSegfaultSetup",
@@ -4454,7 +4457,11 @@ suite = {
                         "ScopedMemExceptionHandlerClusterNode.ExceptionInputNode", "ScopedMemExceptionHandlerClusterNode.ExceptionPathNode",
                         "ScopedMemExceptionHandlerClusterNode.RegularPathNode", "ScopedMethodNode", "ScopedMethodNode.Type",
                     ],
-                    "core.option" : ["CommonOptions", "GCOptionValue"],
+                    "core.option" : [
+                        "CommonOptions", "CommonOptions.InitializationValueBuildTime", "CommonOptions.InitializationValueRunTime",
+                        "CommonOptions.InitializationValueTransformer", "CommonOptions_OptionDescriptors", "CommonOptions_OptionDescriptors.1",
+                        "GCOptionValue",
+                    ],
                     "core.os" : [
                         "AbstractCommittedMemoryProvider", "AbstractCopyingImageHeapProvider",
                         "AbstractImageHeapProvider", "AbstractRawFileOperationSupport",
@@ -4626,7 +4633,8 @@ suite = {
                     ],
                     "core.threadlocal" : ["VMThreadLocalInfo", "VMThreadLocalInfos", "VMThreadLocalOffsetProvider", "VMThreadLocalSupport"],
                     "core.util" : [
-                        "ByteArrayReader", "ExitStatus", "MetricsLogUtils", "MetricsLogUtils.MemoryUnit",
+                        "ArchiveSupport", "ByteArrayReader", "ByteFormattingUtil", "ByteFormattingUtil.Unit", "ClasspathUtils",
+                        "EnvVariableUtils", "EnvVariableUtils.EnvironmentVariable", "ExitStatus", "MetricsLogUtils", "MetricsLogUtils.MemoryUnit",
                         "MetricsLogUtils.MemoryUnit.1", "MetricsLogUtils.MemoryUnit.2", "MetricsLogUtils.MemoryUnit.3",
                         "MetricsLogUtils.MemoryUnit.4", "MetricsLogUtils.TimeUnit", "MetricsLogUtils.TimeUnit.1",
                         "MetricsLogUtils.TimeUnit.2", "MetricsLogUtils.TimeUnit.3", "NonmovableByteArrayReader", "NonmovableByteArrayTypeReader", "PointerUtils", "Timer",

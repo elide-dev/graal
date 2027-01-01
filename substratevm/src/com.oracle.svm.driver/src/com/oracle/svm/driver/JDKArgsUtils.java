@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.hosted.util;
+package com.oracle.svm.driver;
 
 import java.util.ArrayList;
 import java.util.List;

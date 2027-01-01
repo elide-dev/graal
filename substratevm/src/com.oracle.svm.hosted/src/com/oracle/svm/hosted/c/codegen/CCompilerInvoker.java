@@ -44,6 +44,7 @@ import org.graalvm.nativeimage.Platform;
 
 import com.oracle.svm.core.JavaVersionUtil;
 import com.oracle.svm.core.OS;
+import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.util.InterruptImageBuilding;
@@ -64,8 +65,8 @@ import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.riscv64.RISCV64;
 
 public abstract class CCompilerInvoker {
-    public static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION = "17.6";
-    public static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT = "Visual Studio 2022 version %s.0".formatted(VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION);
+    public static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION = SharedConstants.VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION;
+    public static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT = SharedConstants.VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT;
 
     public final Path tempDirectory;
     public final CompilerInfo compilerInfo;

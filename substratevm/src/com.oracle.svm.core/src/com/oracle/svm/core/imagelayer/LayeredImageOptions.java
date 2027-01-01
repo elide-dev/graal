@@ -30,6 +30,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.BundleMember;
+import com.oracle.svm.shared.option.CommonOptionNames;
 import com.oracle.svm.shared.option.HostedOptionKey;
 
 import jdk.graal.compiler.options.Option;
@@ -43,12 +44,12 @@ public class LayeredImageOptions {
 
     // @APIOption(name = LAYER_CREATE_OPTION) // use when non-experimental
     @BundleMember(role = BundleMember.Role.InputReference, valuePrefix = "path=", delimiter = ",")//
-    @Option(help = "Build a Native Image layer. See NativeImageLayers.md for more info.")//
+    @Option(name = CommonOptionNames.LayerCreate, help = "Build a Native Image layer. See NativeImageLayers.md for more info.")//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> LayerCreate = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
 
     // public static final String LAYER_USE_OPTION = LAYER_OPTION_PREFIX + "-use";
     // @APIOption(name = LAYER_USE_OPTION) // use when non-experimental
-    @Option(help = "Build an image based on a Native Image layer.")//
+    @Option(name = CommonOptionNames.LayerUse, help = "Build an image based on a Native Image layer.")//
     @BundleMember(role = BundleMember.Role.Input) //
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Paths> LayerUse = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Paths.build());
 

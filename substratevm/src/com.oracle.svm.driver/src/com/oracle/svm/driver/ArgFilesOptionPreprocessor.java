@@ -36,7 +36,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
 
-import com.oracle.svm.hosted.util.JDKArgsUtils;
 import com.oracle.svm.shared.option.OptionOrigin;
 
 public class ArgFilesOptionPreprocessor {

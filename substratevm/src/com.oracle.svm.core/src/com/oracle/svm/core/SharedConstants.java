@@ -26,10 +26,26 @@ package com.oracle.svm.core;
 
 import java.util.function.BiConsumer;
 
+import jdk.graal.compiler.util.Digest;
+
 /**
  * Contains constants shared between the driver and the image builder.
  */
 public final class SharedConstants {
+    /* Launch protocol for a separate builder. An embedded driver cannot resolve its classes. */
+    public static final String GENERATOR_MODULE = "org.graalvm.nativeimage.builder";
+    public static final String GENERATOR_CLASS = "com.oracle.svm.hosted.NativeImageGeneratorRunner";
+    public static final String SYSTEM_CLASS_LOADER = "com.oracle.svm.hosted.NativeImageSystemClassLoader";
+    public static final String COMMON_POOL_THREAD_FACTORY = SYSTEM_CLASS_LOADER + "$NativeImageForkJoinWorkerThreadFactory";
+    public static final String COMMON_POOL_EXCEPTION_HANDLER = "com.oracle.svm.hosted.CommonPoolUncaughtExceptionHandler";
+    public static final String IMAGE_BUILDER_ARG_FILE_OPTION = "--image-args-file=";
+    public static final String CLASS_IDENTITY_HASH_CODES_FILE_NAME = "class-identity-hash-codes.bin";
+    public static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION = "17.6";
+    public static final String VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION_TEXT = "Visual Studio 2022 version " + VISUAL_STUDIO_MINIMUM_REQUIRED_VERSION + ".0";
+
+    public static String imageBuildID(String value) {
+        return Digest.digestAsUUID(value).toString();
+    }
 
     /**
      * The name of the environment variable containing the path to the temporary directory that is

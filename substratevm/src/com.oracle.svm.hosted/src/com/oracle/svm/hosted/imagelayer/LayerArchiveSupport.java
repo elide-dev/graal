@@ -44,14 +44,15 @@ import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.shared.option.LayerOptionsSupport;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 
 public class LayerArchiveSupport {
 
     static final String UNRESOLVED_DISPATCH_SYMBOLS = "unresolved-dispatch-symbols.txt";
-    public static final String CLASS_IDENTITY_HASH_CODES_FILE_NAME = "class-identity-hash-codes.bin";
-    public static final String LAYER_FILE_EXTENSION = ".nil";
+    public static final String CLASS_IDENTITY_HASH_CODES_FILE_NAME = SharedConstants.CLASS_IDENTITY_HASH_CODES_FILE_NAME;
+    public static final String LAYER_FILE_EXTENSION = LayerOptionsSupport.LAYER_FILE_EXTENSION;
 
     protected static final String LAYER_TEMP_DIR_PREFIX = "layerRoot_";
     protected static final String SHARED_LIB_NAME_PREFIX = "lib";
