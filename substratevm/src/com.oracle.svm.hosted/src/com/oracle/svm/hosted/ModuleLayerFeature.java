@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -56,8 +56,10 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.jar.JarFile;
@@ -78,6 +80,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.LayeredModuleSingleton;
+import com.oracle.svm.core.jdk.ModuleTargetSet;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.RuntimeClassLoaderValueSupport;
 import com.oracle.svm.core.jdk.RuntimeModuleSupport;
@@ -318,6 +321,15 @@ public class ModuleLayerFeature implements InternalFeature {
         Function<String, ClassLoader> clf = moduleLayerFeatureUtils::getClassLoaderForBootLayerModule;
         ModuleLayer runtimeBootLayer = synthesizeRuntimeModuleLayer(new ArrayList<>(List.of(ModuleLayer.empty())), accessImpl, accessImpl.imageClassLoader, baseModules, EconomicSet.emptySet(), clf,
                         null);
+        if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+            // The final module tables are installed after analysis. Show their concrete types on
+            // the actual Module fields now, before analysis devirtualizes Map.get / Set.contains.
+            try {
+                moduleLayerFeatureUtils.orderModuleTables(accessImpl);
+            } catch (IllegalAccessException ex) {
+                throw VMError.shouldNotReachHere(ex);
+            }
+        }
         /* Only scan the value if module support is enabled and bootLayer field is reachable. */
         accessImpl.registerReachabilityHandler((a) -> accessImpl.rescanObject(runtimeBootLayer, scanReason), ReflectionUtil.lookupField(RuntimeModuleSupport.class, "bootLayer"));
         return runtimeBootLayer;
@@ -656,6 +668,12 @@ public class ModuleLayerFeature implements InternalFeature {
             }
             ServicesCatalog servicesCatalog = synthesizeRuntimeModuleLayerServicesCatalog(nameToModule);
             patchRuntimeModuleLayer(accessImpl, runtimeModuleLayer, nameToModule, parentLayers, servicesCatalog);
+            if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+                // Keep the layer's lookup map intact. Only replace the JDK's cached Set.copyOf
+                // result, which otherwise stores modules in identity-hash order.
+                Set<Module> modules = runtimeModuleLayer.modules();
+                moduleLayerFeatureUtils.moduleLayerModulesField.set(runtimeModuleLayer, new ModuleTargetSet(modules, moduleLayerFeatureUtils.moduleOrder));
+            }
             accessImpl.rescanField(runtimeModuleLayer, moduleLayerFeatureUtils.moduleLayerModulesField, scanReason);
             return runtimeModuleLayer;
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException ex) {
@@ -693,13 +711,17 @@ public class ModuleLayerFeature implements InternalFeature {
         try {
             var builderExports = getBuilderPackageGrants(RuntimeBootModuleLayerOptions.ADD_EXPORTS_PROPERTY_PREFIX);
             var builderOpens = getBuilderPackageGrants(RuntimeBootModuleLayerOptions.ADD_OPENS_PROPERTY_PREFIX);
-            for (Map.Entry<Module, Module> e1 : namedModulePairs.entrySet()) {
+            // A broad grant can make a later, narrower grant redundant. Replay in a fixed order
+            // so that the stored targets are deterministic as well as their iteration order.
+            var named = moduleLayerFeatureUtils.orderedPairs(namedModulePairs);
+            var unnamed = moduleLayerFeatureUtils.orderedPairs(unnamedModulePairs);
+            for (Map.Entry<Module, Module> e1 : named) {
                 Module hostedFrom = e1.getKey();
                 Module runtimeFrom = e1.getValue();
-                for (Map.Entry<Module, Module> e2 : namedModulePairs.entrySet()) {
+                for (Map.Entry<Module, Module> e2 : named) {
                     replicateVisibilityModification(accessImpl, hostedFrom, e2.getKey(), runtimeFrom, e2.getValue(), builderExports, builderOpens);
                 }
-                for (Map.Entry<Module, Module> e2 : unnamedModulePairs.entrySet()) {
+                for (Map.Entry<Module, Module> e2 : unnamed) {
                     replicateVisibilityModification(accessImpl, hostedFrom, e2.getKey(), runtimeFrom, e2.getValue(), builderExports, builderOpens);
                 }
             }
@@ -710,6 +732,9 @@ public class ModuleLayerFeature implements InternalFeature {
             applyImagePackageGrants(accessImpl, namedModulePairs, cl.classLoaderSupport.getImageExports(), false);
             for (Module runtimeFrom : namedModulePairs.values()) {
                 moduleLayerFeatureUtils.encodeFields(accessImpl, runtimeFrom);
+            }
+            if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+                moduleLayerFeatureUtils.orderModuleTables(accessImpl);
             }
         } catch (IllegalAccessException ex) {
             throw VMError.shouldNotReachHere("Failed to transfer hosted module relations to the runtime boot module layer.", ex);
@@ -896,7 +921,7 @@ public class ModuleLayerFeature implements InternalFeature {
     }
 
     /**
-     * Compact immutable JDK collection implementations are only safe for closed executable images.
+     * Compact immutable collections are only safe for closed executable images.
      * Layered image builds keep module metadata mutable/observable across layer patching and
      * rescanning, and shared-library images preserve more runtime module state than ordinary
      * executables.
@@ -1347,15 +1372,82 @@ public class ModuleLayerFeature implements InternalFeature {
             return nameToModule;
         }
 
-        private static Map<String, Set<Module>> compactPackageMap(Map<String, Set<Module>> packages) {
-            if (!shouldCompactModuleMetadata()) {
-                return packages;
+        /**
+         * Module equality is identity based. Use names only to order storage, never to decide
+         * membership. The two special unnamed targets have the same loader and a null name.
+         */
+        private int moduleKind(Module module) {
+            if (module == everyoneModule) {
+                return 0;
             }
-            Map<String, Set<Module>> compactPackages = new HashMap<>(packages.size());
-            for (Map.Entry<String, Set<Module>> entry : packages.entrySet()) {
-                compactPackages.put(entry.getKey(), Set.copyOf(entry.getValue()));
+            if (module == allUnnamedModule) {
+                return 1;
             }
-            return compactPackages;
+            return module.isNamed() ? 2 : 3;
+        }
+
+        private final Comparator<Module> moduleOrder = Comparator.comparingInt(this::moduleKind)
+                        .thenComparing(Module::getName, Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(m -> m.getClassLoader() == null ? "" : m.getClassLoader().getClass().getName())
+                        .thenComparing(m -> m.getClassLoader() == null ? null : m.getClassLoader().getName(), Comparator.nullsFirst(Comparator.naturalOrder()));
+
+        private List<Map.Entry<Module, Module>> orderedPairs(Map<Module, Module> pairs) {
+            var entries = new ArrayList<>(pairs.entrySet());
+            if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+                entries.sort(Map.Entry.comparingByValue(moduleOrder));
+            }
+            return entries;
+        }
+
+        private Set<Module> orderedTargets(Set<Module> targets) {
+            if (shouldCompactModuleMetadata()) {
+                return targets.size() <= 1 ? Set.copyOf(targets) : new ModuleTargetSet(targets, moduleOrder);
+            }
+            List<Module> sorted = new ArrayList<>(targets);
+            sorted.sort(moduleOrder);
+            return new CopyOnWriteArraySet<>(sorted);
+        }
+
+        /**
+         * Include modules resolved as dependencies even if no class of the module was reachable.
+         * Install the tables only after replaying the last explicit grant.
+         */
+        @SuppressWarnings("unchecked")
+        void orderModuleTables(AnalysisAccessBase access) throws IllegalAccessException {
+            List<Module> modules = new ArrayList<>();
+            synchronized (runtimeModules) {
+                runtimeModules.values().forEach(byName -> modules.addAll(byName.values()));
+            }
+            modules.sort(moduleOrder);
+            Module previous = null;
+            for (Module module : modules) {
+                if (previous != null && moduleOrder.compare(previous, module) == 0) {
+                    LogUtils.warning("Cannot order distinct modules named %s with identical class loader types and names deterministically. Both identities are retained.", module.getName());
+                }
+                previous = module;
+                var reads = (Set<Module>) moduleReadsField.get(module);
+                if (reads != null) {
+                    moduleReadsField.set(module, orderedTargets(reads));
+                    access.rescanField(module, moduleReadsField, scanReason);
+                }
+                orderPackages(module, moduleOpenPackagesField, access);
+                orderPackages(module, moduleExportedPackagesField, access);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private void orderPackages(Module module, Field field, AnalysisAccessBase access) throws IllegalAccessException {
+            var packages = (Map<String, Set<Module>>) field.get(module);
+            if (packages == null) {
+                return;
+            }
+            // Inserting in sorted order also makes the shape of the tree independent of the input.
+            var sorted = new TreeMap<String, Set<Module>>();
+            for (String name : packages.keySet().stream().sorted().toList()) {
+                sorted.put(name, orderedTargets(packages.get(name)));
+            }
+            field.set(module, sorted);
+            access.rescanField(module, field, scanReason);
         }
 
         /// Gets the runtime built-in class loader that owns module metadata for `loader`.
@@ -1461,7 +1553,6 @@ public class ModuleLayerFeature implements InternalFeature {
             for (Map.Entry<String, Set<Module>> entry : fieldValue.entrySet()) {
                 encodedFieldValue.put(encoder.encodePackage(entry.getKey()), entry.getValue());
             }
-            encodedFieldValue = compactPackageMap(encodedFieldValue);
             field.set(module, encodedFieldValue);
             if (ImageLayerBuildingSupport.buildingImageLayer()) {
                 accessImpl.rescanObject(encodedFieldValue, scanReason);

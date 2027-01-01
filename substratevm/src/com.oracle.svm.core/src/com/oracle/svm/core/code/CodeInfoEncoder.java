@@ -121,6 +121,9 @@ public class CodeInfoEncoder {
         @Option(help = "Statistics about code and deoptimization information") //
         public static final HostedOptionKey<Boolean> CodeInfoEncoderCounters = new HostedOptionKey<>(false);
 
+        @Option(help = "Pack the class, name, signature offset and flags of a JFR method table into 8-byte entries when the table fits and becomes smaller.") //
+        public static final HostedOptionKey<Boolean> PackJFRMethodTable = new HostedOptionKey<>(true);
+
         @Option(help = "Store the bytecode index of every frame in the code metadata. Stack traces only need line numbers, so by default frames without " +
                         "local values omit the bci, which makes StackWalker.StackFrame.getByteCodeIndex() report -1 for them.") //
         public static final HostedOptionKey<Boolean> IncludeFrameByteCodeIndex = new HostedOptionKey<>(false);
@@ -429,9 +432,10 @@ public class CodeInfoEncoder {
             encodedMethods = encodeArray(methods, Member[]::new);
 
             /*
-             * With signatures, the entries are followed by the signature records, the symbol pool
-             * of the records, and the start offsets of the records and of the pool (see
-             * MethodDescriptors).
+             * With signatures, the entries are followed by an optional dictionary of flags, the
+             * signature records, the symbol pool of the records, and the start offsets of the records
+             * and of the pool (see MethodDescriptors). The sign bit of the signature start tags the
+             * packed format independently in each layer.
              */
             int[] signatureOffsets = null;
             byte[] signatureSection = null;
@@ -451,10 +455,14 @@ public class CodeInfoEncoder {
             final boolean shortSignatureOffsets = signatureOffsets != null && signatureRecordsLength <= 0xffff;
             UnsafeArrayTypeWriter writer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
             assert encodedMethods[0] == null : "id 0 must mean invalid";
-            encodeMethod(writer, INVALID_CLASS, INVALID_METHOD_NAME, 0, INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
-            for (int id = 1; id < encodedMethods.length; id++) {
-                encodeMethod(writer, encodedMethods[id].clazz, encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags, shortClassIndexes,
-                                shortNameIndexes, shortSignatureOffsets);
+            boolean packed = SubstrateUtil.HOSTED && signatureOffsets != null && Options.PackJFRMethodTable.getValue() &&
+                            PackedMethodTable.tryEncode(writer, encodedMethods, classes, memberNames, signatureOffsets);
+            if (!packed) {
+                encodeMethod(writer, INVALID_CLASS, INVALID_METHOD_NAME, 0, INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
+                for (int id = 1; id < encodedMethods.length; id++) {
+                    encodeMethod(writer, encodedMethods[id].clazz, encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags, shortClassIndexes,
+                                    shortNameIndexes, shortSignatureOffsets);
+                }
             }
             if (!shouldEncodeMethodSignatureAndModifiers()) {
                 encodeMethodFlags(writer);
@@ -465,9 +473,9 @@ public class CodeInfoEncoder {
                     writer.putS1(b);
                 }
                 long poolStart = signaturesStart + signatureRecordsLength;
-                writer.putS4(NumUtil.safeToInt(signaturesStart));
+                writer.putS4(NumUtil.safeToInt(signaturesStart) | (packed ? Integer.MIN_VALUE : 0));
                 writer.putS4(NumUtil.safeToInt(poolStart));
-                assert (poolStart - signaturesStart <= 0xffff) == shortSignatureOffsets : "must match CodeInfoDecoder.hasShortSignatureOffsets";
+                assert (poolStart - signaturesStart <= 0xffff) == shortSignatureOffsets : "must match CodeInfoDecoder.getMethodEntryLayout";
             }
             NonmovableArray<Byte> bytes = NonmovableArrays.createByteArray(NumUtil.safeToInt(writer.getBytesWritten()), NmtCategory.Code);
             writer.toByteBuffer(NonmovableArrays.asByteBuffer(bytes));

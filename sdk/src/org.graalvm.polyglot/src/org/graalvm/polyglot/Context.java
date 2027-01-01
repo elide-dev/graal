@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -66,6 +66,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -1136,6 +1137,8 @@ public final class Context implements AutoCloseable {
         private ResourceLimits resourceLimits;
         private Map<String, String> environment;
         private ZoneId zone;
+        private GuestClock guestClock;
+        private LongSupplier randomSeedSupplier;
         private Path currentWorkingDirectory;
         private ClassLoader hostClassLoader;
         private Map<String, Class<?>> preloadedHostClasses;
@@ -1847,6 +1850,35 @@ public final class Context implements AutoCloseable {
         }
 
         /**
+         * Supplies a clock to participating guest languages and their inner contexts. Passing
+         * {@code null} restores language defaults. This setting is independent of {@link #timeZone}
+         * and does not change host scheduling or engine timeouts. A reused builder shares the same
+         * clock until you replace it.
+         *
+         * @return this builder
+         * @since 25.7
+         */
+        public Builder guestClock(GuestClock clock) {
+            this.guestClock = clock;
+            return this;
+        }
+
+        /**
+         * Supplies seeds for noncryptographic guest pseudo-random generators. Participating
+         * languages decide when to request a seed and how to process subsequent draws. Explicit
+         * guest seeds and secure randomness are unaffected. The supplier must be thread-safe and
+         * must not reenter the context. Inner contexts and contexts built with this builder share
+         * the supplier. Pass {@code null} to restore language defaults.
+         *
+         * @return this builder
+         * @since 25.7
+         */
+        public Builder randomSeedSupplier(LongSupplier supplier) {
+            this.randomSeedSupplier = supplier;
+            return this;
+        }
+
+        /**
          * Installs a new logging {@link Handler} using given {@link OutputStream}. The logger's
          * {@link Level} configuration is done using the {@link #options(java.util.Map) Context's
          * options}. The level option key has the following format:
@@ -2374,7 +2406,8 @@ public final class Context implements AutoCloseable {
                             hostAccess, polyglotAccess, nativeAccess, createThread, hostClassLoading, innerContextOptions,
                             experimentalOptions, localHostLookupFilter, contextOptions, arguments == null ? Collections.emptyMap() : arguments,
                             permittedLanguages, useIOAccess, logHandler, createProcess, processHandler, exceptionHandler, useEnvironmentAccess, environment, useTimeZone,
-                            limits, localCurrentWorkingDirectory, tmpDir, hostClassLoader, resolvedPreloadedHostClasses, allowValueSharing, useSystemExit, true);
+                            limits, localCurrentWorkingDirectory, tmpDir, hostClassLoader, resolvedPreloadedHostClasses, allowValueSharing, useSystemExit, true,
+                            guestClock, randomSeedSupplier);
             return ctx;
         }
 
@@ -2458,6 +2491,12 @@ public final class Context implements AutoCloseable {
             }
             if (zone != null) {
                 ToStringSupport.appendCall(b, "timeZone", "ZoneId.of(" + ToStringSupport.quote(zone.getId()) + ")");
+            }
+            if (guestClock != null) {
+                ToStringSupport.appendCall(b, "guestClock", guestClock);
+            }
+            if (randomSeedSupplier != null) {
+                ToStringSupport.appendCall(b, "randomSeedSupplier", randomSeedSupplier);
             }
             if (processHandler != null) {
                 ToStringSupport.appendCall(b, "processHandler", processHandler);

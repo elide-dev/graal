@@ -30,6 +30,18 @@ For example:
 ./javaapplication -XX:StartFlightRecording="filename=recording.jfr"
 ```
 
+## JFR Method Table Size
+
+When you build a native executable with JFR support, Native Image automatically packs eligible method records into eight bytes each and shares a dictionary of method flags.
+The builder keeps the original format if a field does not fit or the dictionary would offset the savings.
+Both formats preserve the same stack trace information.
+
+To disable packing, use the experimental option `-H:-PackJFRMethodTable`.
+
+```shell
+native-image --enable-monitoring=jfr -H:+UnlockExperimentalVMOptions -H:-PackJFRMethodTable -H:-UnlockExperimentalVMOptions JavaApplication
+```
+
 ## Configure JFR Recording
 
 Similar to how JFR recordings can be started on HotSpot, you start recording by passing a comma-separated list of key-value pairs to the `-XX:StartFlightRecording` option.

@@ -453,7 +453,7 @@ public abstract class NativeImageCodeCache {
 
     public void addConstantsToHeap() {
         ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
-        getEmbeddedConstants().forEach((constant, reason) -> {
+        EmbeddedConstantOrder.forEach(getEmbeddedConstants(), this::embeddedObject, (constant, reason) -> {
             Object addReason = reason instanceof BytecodePosition position
                             ? reasonSupport.bytecodePosition(position)
                             : reason;
@@ -478,6 +478,13 @@ public abstract class NativeImageCodeCache {
      */
     protected boolean requiresEmbeddedConstantsAfterHeapConstruction() {
         return false;
+    }
+
+    private Object embeddedObject(Constant constant) {
+        if (constant instanceof JavaConstant object) {
+            return imageHeap.hUniverse.getSnippetReflection().asObject(Object.class, CompressibleConstant.uncompress(object));
+        }
+        return null;
     }
 
     private void addConstantToHeap(Constant constant, Object reason) {

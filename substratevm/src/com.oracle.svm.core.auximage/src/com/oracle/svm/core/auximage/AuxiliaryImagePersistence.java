@@ -406,7 +406,7 @@ final class AuxiliaryImagePersistence {
                 if (obj instanceof String s) {
                     // Precompute hash for fast access and to avoid unnecessarily dirtying pages.
                     // We don't do this in a replacer to cover cases where replacers are not called.
-                    s.hashCode();
+                    int _ = s.hashCode();
                 }
                 heap.addObject(obj, from);
                 traversal.addObject(obj);

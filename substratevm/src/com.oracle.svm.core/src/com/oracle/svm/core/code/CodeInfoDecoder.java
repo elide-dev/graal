@@ -595,12 +595,12 @@ public final class CodeInfoDecoder {
 
     /**
      * The start of the method signature section in a method table with signatures, which is stored
-     * in the second-to-last 4 bytes of the table.
+     * in the second-to-last 4 bytes of the table. The sign bit marks packed entries.
      *
      * @see CodeInfoEncoder.Encoders#encodeMethodTable
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static int getMethodSignaturesStart(NonmovableArray<Byte> methodTable) {
+    private static int getTaggedMethodSignaturesStart(NonmovableArray<Byte> methodTable) {
         assert CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers();
         Pointer p = NonmovableArrays.addressOf(methodTable, NonmovableArrays.lengthOf(methodTable) - 2 * Integer.BYTES);
         return p.readInt(0);
@@ -617,23 +617,17 @@ public final class CodeInfoDecoder {
         return p.readInt(0);
     }
 
-    /** Whether the signature offsets of a method table with signatures are stored in 2 bytes. */
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static boolean hasShortSignatureOffsets(NonmovableArray<Byte> methodTable) {
-        return getMethodSymbolPoolStart(methodTable) - getMethodSignaturesStart(methodTable) <= 0xffff;
-    }
-
     /**
      * Returns the layout of the method table entries of {@code info} as bits that are set when a
      * field is stored in 2 instead of 4 bytes: the class index (bit 0), the name index (bit 1) and
      * the signature offset (bit 2).
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static int getMethodEntryLayout(CodeInfo info) {
-        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
+    private static int getMethodEntryLayout(CodeInfo info, int signaturesStart) {
+        assert signaturesStart >= 0;
         boolean shortClass = NonmovableArrays.lengthOf(CodeInfoAccess.getClasses(info)) <= 0xffff;
         boolean shortName = NonmovableArrays.lengthOf(CodeInfoAccess.getMemberNames(info)) <= 0xffff;
-        boolean shortSignature = CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() && hasShortSignatureOffsets(methodEncodings);
+        boolean shortSignature = CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() && getMethodSymbolPoolStart(CodeInfoAccess.getMethodTable(info)) - signaturesStart <= 0xffff;
         return (shortClass ? 1 : 0) | (shortName ? 2 : 0) | (shortSignature ? 4 : 0);
     }
 
@@ -675,11 +669,19 @@ public final class CodeInfoDecoder {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static Pointer getMethodSignatureRecord(CodeInfo info, int methodId) {
         assert CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers();
-        int layout = getMethodEntryLayout(info);
         NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
-        Pointer p = NonmovableArrays.addressOf(methodEncodings, getMethodIndex(info, methodId) * methodEntryBytes(layout));
-        int signatureOffset = readIndex(p, signatureOffsetBytes(layout) == Short.BYTES, classIndexBytes(layout) + nameIndexBytes(layout));
-        return NonmovableArrays.addressOf(methodEncodings, getMethodSignaturesStart(methodEncodings) + signatureOffset);
+        int methodIndex = getMethodIndex(info, methodId);
+        int start = getTaggedMethodSignaturesStart(methodEncodings);
+        int signatureOffset;
+        if (start < 0) {
+            long entry = NonmovableByteArrayReader.getS8(methodEncodings, methodIndex * Long.BYTES);
+            signatureOffset = PackedMethodTable.signatureOffset(entry);
+        } else {
+            int layout = getMethodEntryLayout(info, start);
+            Pointer p = NonmovableArrays.addressOf(methodEncodings, methodIndex * methodEntryBytes(layout));
+            signatureOffset = readIndex(p, signatureOffsetBytes(layout) == Short.BYTES, classIndexBytes(layout) + nameIndexBytes(layout));
+        }
+        return NonmovableArrays.addressOf(methodEncodings, (start & Integer.MAX_VALUE) + signatureOffset);
     }
 
     /** Returns the {@link SymbolPool} of the method table of {@code info}. */
@@ -700,16 +702,25 @@ public final class CodeInfoDecoder {
     static void fillSourceFields(FrameInfoQueryResult result) {
         int methodId = result.sourceMethodId;
         CodeInfo info = findMethodTableCodeInfo(methodId);
+        int methodIndex = getMethodIndex(info, methodId);
+        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
+        int start = CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() ? getTaggedMethodSignaturesStart(methodEncodings) : 0;
+        if (start < 0) {
+            long entry = NonmovableByteArrayReader.getS8(methodEncodings, methodIndex * Long.BYTES);
+            Class<?> sourceClass = NonmovableArrays.getObject(CodeInfoAccess.getClasses(info), PackedMethodTable.classIndex(entry));
+            String sourceMethodName = NonmovableArrays.getObject(CodeInfoAccess.getMemberNames(info), PackedMethodTable.nameIndex(entry));
+            int flagsOffset = CodeInfoAccess.getMethodCount(info) * Long.BYTES + PackedMethodTable.flagsIndex(entry) * Short.BYTES;
+            int flags = NonmovableByteArrayReader.getU2(methodEncodings, flagsOffset);
+            result.setSourceFields(sourceClass, sourceMethodName, CodeInfoEncoder.Encoders.INVALID_METHOD_SIGNATURE, flags);
+            return;
+        }
 
-        int layout = getMethodEntryLayout(info);
+        int layout = getMethodEntryLayout(info, start);
         int classOffset = 0;
         int nameOffset = classOffset + classIndexBytes(layout);
         int signatureOffset = nameOffset + nameIndexBytes(layout);
         int flagsOffset = signatureOffset + signatureOffsetBytes(layout);
         int entryBytes = methodEntryBytes(layout);
-
-        int methodIndex = getMethodIndex(info, methodId);
-        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
 
         Pointer p = NonmovableArrays.addressOf(methodEncodings, methodIndex * entryBytes);
         int classIndex = readIndex(p, (layout & 1) != 0, classOffset);

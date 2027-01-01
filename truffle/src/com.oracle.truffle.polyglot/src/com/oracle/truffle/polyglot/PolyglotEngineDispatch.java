@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -53,12 +53,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
 import com.oracle.truffle.api.impl.TruffleVersions;
 import org.graalvm.options.OptionDescriptors;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.SandboxPolicy;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl.APIAccess;
@@ -196,11 +198,27 @@ final class PolyglotEngineDispatch extends AbstractEngineDispatch {
                     ProcessHandler processHandler, Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
                     String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
                     boolean registerInActiveContexts) {
+        return createContext(oreceiver, engineApi, sandboxPolicy, out, err, in, allowHostLookup, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread,
+                        allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler,
+                        allowCreateProcess, processHandler, exceptionHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir,
+                        hostClassLoader, preloadedHostClasses, allowValueSharing, useSystemExit, registerInActiveContexts, null, null);
+    }
+
+    @Override
+    public Context createContext(Object oreceiver, Engine engineApi, SandboxPolicy sandboxPolicy, OutputStream out, OutputStream err, InputStream in,
+                    boolean allowHostLookup,
+                    Object hostAccess, Object polyglotAccess, boolean allowNativeAccess,
+                    boolean allowCreateThread, boolean allowHostClassLoading, boolean allowInnerContextOptions,
+                    boolean allowExperimentalOptions, Predicate<String> classFilter,
+                    Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguages, Object ioAccess, Object logHandler, boolean allowCreateProcess,
+                    ProcessHandler processHandler, Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
+                    String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
+                    boolean registerInActiveContexts, GuestClock guestClock, LongSupplier randomSeedSupplier) {
         PolyglotEngineImpl receiver = (PolyglotEngineImpl) oreceiver;
         return receiver.createContext(engineApi, sandboxPolicy, out, err, in, allowHostLookup, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread, null,
                         allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler, allowCreateProcess,
                         processHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir, hostClassLoader, preloadedHostClasses, allowValueSharing,
-                        useSystemExit, registerInActiveContexts, exceptionHandler);
+                        useSystemExit, registerInActiveContexts, exceptionHandler, guestClock, randomSeedSupplier);
     }
 
     @Override

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -70,6 +70,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -83,6 +84,7 @@ import org.graalvm.options.OptionKey;
 import org.graalvm.options.OptionMap;
 import org.graalvm.options.OptionValues;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.SandboxPolicy;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl.APIAccess;
@@ -256,6 +258,16 @@ final class EngineAccessor extends Accessor {
         @Override
         public ZoneId getTimeZone(Object polyglotLanguageContext) {
             return ((PolyglotLanguageContext) polyglotLanguageContext).context.config.getTimeZone();
+        }
+
+        @Override
+        public GuestClock getGuestClock(Object polyglotLanguageContext) {
+            return ((PolyglotLanguageContext) polyglotLanguageContext).context.config.guestClock;
+        }
+
+        @Override
+        public LongSupplier getRandomSeedSupplier(Object polyglotLanguageContext) {
+            return ((PolyglotLanguageContext) polyglotLanguageContext).context.config.randomSeedSupplier;
         }
 
         @Override
@@ -1219,7 +1231,7 @@ final class EngineAccessor extends Accessor {
                             useAllowInnerContextOptions, creatorConfig.allowExperimentalOptions,
                             useClassFilter, useArguments, allowedLanguages, useOptions, fileSystemConfig, creatorConfig.logHandler,
                             useAllowCreateProcess, useProcessHandler, useEnvironmentAccess, useCustomEnvironment,
-                            useTimeZone, creatorConfig.limits, creatorConfig.hostClassLoader, usePreloadedHostClasses, useAllowHostAccess,
+                            useTimeZone, creatorConfig.guestClock, creatorConfig.randomSeedSupplier, creatorConfig.limits, creatorConfig.hostClassLoader, usePreloadedHostClasses, useAllowHostAccess,
                             creatorConfig.allowValueSharing, false,
                             config, onCancelledRunnable, onExitedRunnable, onClosedRunnable);
             TruffleContext creatorContext;

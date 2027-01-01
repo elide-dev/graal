@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -82,6 +82,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -95,6 +96,7 @@ import org.graalvm.options.OptionKey;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.EnvironmentAccess;
+import org.graalvm.polyglot.GuestClock;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.SandboxPolicy;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl;
@@ -2211,7 +2213,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                         allowNativeAccess, allowCreateThread, threadAccessDeniedHandler, allowHostClassLoading, allowContextOptions, allowExperimentalOptions,
                         classFilter, options, arguments, onlyLanguagesArray, ioAccess, handler, allowCreateProcess, processHandler, environmentAccess,
                         environment, zone, limitsImpl, currentWorkingDirectory, tmpDir, hostClassLoader, Collections.emptyMap(), allowValueSharing,
-                        useSystemExit, registerInActiveContexts, exceptionHandler);
+                        useSystemExit, registerInActiveContexts, exceptionHandler, null, null);
     }
 
     @SuppressWarnings("hiding")
@@ -2223,7 +2225,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                     Predicate<String> classFilter, Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguagesArray, Object ioAccess, Object handler,
                     boolean allowCreateProcess, ProcessHandler processHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
                     String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
-                    boolean registerInActiveContexts, Consumer<PolyglotException> contextExceptionHandler) {
+                    boolean registerInActiveContexts, Consumer<PolyglotException> contextExceptionHandler, GuestClock guestClock, LongSupplier randomSeedSupplier) {
         PolyglotContextImpl context;
         Context contextAPI;
         boolean replayEvents;
@@ -2341,7 +2343,8 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
             PolyglotContextConfig config = new PolyglotContextConfig(this, contextSandboxPolicy, null, useOut, useErr, useIn,
                             allowHostLookup, polyglotAccess, allowNativeAccess, allowCreateThread, threadAccessDeniedHandler, allowHostClassLoading, allowContextOptions,
                             contextAllowExperimentalOptions, classFilter, arguments, allowedLanguages, options, fileSystemConfig, useHandler, allowCreateProcess, useProcessHandler,
-                            environmentAccess, environment, zone, polyglotLimits, hostClassLoader, preloadedHostClasses, hostAccess, allowValueSharing, useSystemExit, null, null, null, null);
+                            environmentAccess, environment, zone, guestClock, randomSeedSupplier, polyglotLimits, hostClassLoader, preloadedHostClasses,
+                            hostAccess, allowValueSharing, useSystemExit, null, null, null, null);
             contextAPI = loadPreinitializedContext(config, engineAPI, registerInActiveContexts);
             replayEvents = false;
             if (contextAPI == null) {
