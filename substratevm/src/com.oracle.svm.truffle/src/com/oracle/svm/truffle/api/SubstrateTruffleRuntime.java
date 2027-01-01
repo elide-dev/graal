@@ -59,6 +59,7 @@ import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.stack.SubstrateStackIntrospection;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.truffle.buildtime.AOTInstalledCode;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.frame.FrameInstanceVisitor;
@@ -149,6 +150,11 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime imple
         truffleCompiler = null;
         engineOptions = null;
         initializeEngineCacheSupport(new EngineCacheSupport.Disabled());
+    }
+
+    @Override
+    protected void onPreinitializedContextPatched(EngineData engine) {
+        AOTInstalledCode.linkAfterPreinitializedContextPatch();
     }
 
     @Override

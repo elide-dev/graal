@@ -255,10 +255,13 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
 
     final List<PolyglotSharingLayer> sharedLayers = new ArrayList<>();
 
+    /** Parse results of build-time sources; strong so they survive into the image heap. */
+    final List<CallTarget> preinitializedCallTargets = new ArrayList<>();
+
     /**
-     * The sources parsed during context pre-initialization. The source cache references its keys
-     * weakly, so without these, its entries, and with them the call targets parsed at build time,
-     * would be dropped, and parsing an equal source at run time would not find them.
+     * The build-time sources of {@link #preinitializedCallTargets}. The source cache references
+     * its keys weakly, so without these, the entries would be dropped and parsing an equal source
+     * at run time would not find the pre-initialized call targets.
      */
     final List<Source> preinitializedSources = new ArrayList<>();
 
@@ -2211,6 +2214,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                         useSystemExit, registerInActiveContexts, exceptionHandler);
     }
 
+    @SuppressWarnings("hiding")
     synchronized Context createContext(Engine engineAPI, SandboxPolicy contextSandboxPolicy, OutputStream configOut, OutputStream configErr, InputStream configIn,
                     boolean allowHostLookup,
                     Object hostAccess, Object polyglotAccess,
@@ -2469,10 +2473,10 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
             // patched to shared. In that case the pre-init context is stored in the
             // AtomicReference, not in a sharing layer.
             if (context == null) {
-                context = preInitializedContext.getAndSet(null);
+                context = takePreinitializedContext(config);
             }
         } else {
-            context = preInitializedContext.getAndSet(null);
+            context = takePreinitializedContext(config);
         }
 
         if (context == null) {
@@ -2513,6 +2517,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                 synchronized (this.lock) {
                     addContext(context);
                 }
+                RUNTIME.onPreinitializedContextPatched(this.runtimeData);
             } else {
                 context.closeImpl(false);
                 config.fileSystemConfig = oldFileSystemConfig;
@@ -2542,6 +2547,21 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
             throw PolyglotEngineException.illegalState("engine.RequirePreinitializedContext: the preinitialized context could not be patched for the requested configuration.");
         }
         return contextAPI;
+    }
+
+    /**
+     * Takes the pre-initialized context stored in the engine, unless it was pre-initialized in a
+     * shared layer whose code a context with {@code config} must not share: then it is left for a
+     * later context with compatible options.
+     */
+    private PolyglotContextImpl takePreinitializedContext(PolyglotContextConfig config) {
+        synchronized (this.lock) {
+            PolyglotContextImpl context = preInitializedContext.get();
+            if (context != null && !context.layer.isCompatibleWithPreinitializedContext(config)) {
+                return null;
+            }
+            return preInitializedContext.getAndSet(null);
+        }
     }
 
     private static boolean arePreInitializedLanguagesCompatible(PolyglotContextImpl context, PolyglotContextConfig config) {
@@ -3025,7 +3045,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                 if (fallbackEngine == null) {
                     PolyglotImpl polyglot = PolyglotImpl.findInstance();
                     TruffleLanguage<Object> hostLanguage = polyglot.createHostLanguage(polyglot.createHostAccess());
-                    fallbackEngine = PolyglotImpl.findInstance().createDefaultEngine(hostLanguage);
+                    fallbackEngine = PolyglotImpl.findInstance().createDefaultEngine(hostLanguage, true);
                 }
             }
         }

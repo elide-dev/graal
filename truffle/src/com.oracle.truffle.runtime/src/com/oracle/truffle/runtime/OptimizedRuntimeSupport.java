@@ -138,6 +138,14 @@ final class OptimizedRuntimeSupport extends RuntimeSupport {
     @Override
     public DirectCallNode createDirectCallNode(CallTarget target) {
         OptimizedCallTarget optimizedTarget = (OptimizedCallTarget) target;
+        if (optimizedTarget.isAOTShadow()) {
+            /*
+             * E.g., a call node the shadow's AST creates for its own getCallTarget(). A call of a
+             * shadow is a call of its live target, so the node calls the live target, which is
+             * also the one splitting may clone.
+             */
+            optimizedTarget = optimizedTarget.getSourceCallTarget();
+        }
         final OptimizedDirectCallNode directCallNode = new OptimizedDirectCallNode(optimizedTarget);
         optimizedTarget.addDirectCallNode(directCallNode);
         return directCallNode;
@@ -148,8 +156,18 @@ final class OptimizedRuntimeSupport extends RuntimeSupport {
         CompilerAsserts.neverPartOfCompilation();
         OptimizedCallTarget target = (OptimizedCallTarget) callTarget;
         OptimizedRuntimeAccessor.INSTRUMENT.onLoad(target.getRootNode());
+        RootNode shadowRoot = OptimizedCallTarget.CREATING_AOT_SHADOW.get();
+        if (shadowRoot != null && shadowRoot == target.getRootNode()) {
+            /*
+             * An AOT shadow is prepared and compiled by the image builder, and it is not a split
+             * the splitting strategy should account for.
+             */
+            target.setLoaded();
+            return;
+        }
         if (target.engine.compileAOTOnCreate) {
             if (target.prepareForAOT()) {
+                target.startExecutionProfilesGenericForAOT();
                 target.compile(true);
             }
         }
@@ -383,6 +401,11 @@ final class OptimizedRuntimeSupport extends RuntimeSupport {
     @Override
     public void onEnginePatchSuccess(Object runtimeData) {
         ((EngineData) runtimeData).onEnginePatchSuccess();
+    }
+
+    @Override
+    public void onPreinitializedContextPatched(Object runtimeData) {
+        OptimizedTruffleRuntime.getRuntime().onPreinitializedContextPatched((EngineData) runtimeData);
     }
 
     @Override

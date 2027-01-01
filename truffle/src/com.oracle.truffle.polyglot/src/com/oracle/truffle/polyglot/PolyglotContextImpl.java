@@ -3877,6 +3877,10 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             s.sourceCache.patch(TracingSourceCacheListener.createOrNull(engine), engine.sourceCacheStatisticsListener);
             layer.initializeInstructionTracers(s);
         }
+        synchronized (engine.lock) {
+            // other contexts may share the layer from now on
+            layer.markPatched();
+        }
         return true;
     }
 
@@ -4086,7 +4090,8 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                     for (Source source : preinitializedSources) {
                         PolyglotLanguage language = engine.idToLanguage.get(source.getLanguage());
                         PolyglotLanguageContext languageContext = context.getContextInitialized(language, null);
-                        languageContext.parseCached(ParseOrigin.EMBEDDING, null, source, null);
+                        CallTarget target = languageContext.parseCached(ParseOrigin.EMBEDDING, null, source, null);
+                        engine.preinitializedCallTargets.add(target);
                         engine.preinitializedSources.add(source);
                     }
 
@@ -4107,6 +4112,13 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                                                     "pre-initialization completed. All inner contexts must be explicitly closed. " +
                                                     "Unclosed context: %s",
                                     childContext));
+                }
+            }
+            if (sharableLayer == null) {
+                // Only a new, engine-owned layer is waiting for its first patch. An explicit
+                // engine can be populating a pool of contexts on an already shared layer.
+                synchronized (engine.lock) {
+                    context.layer.markPatchPending();
                 }
             }
             return context;

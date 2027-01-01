@@ -2629,7 +2629,8 @@ public class FlatNodeGenFactory {
         frameState.setSkipStateChecks(skipStateChecks);
         builder.tree(createFastPath(builder, specializations, group, type, frameState));
 
-        if (!group.hasFallthrough() && skipStateChecks) {
+        // The interpreter reset of an AOT specialization can still unbox a generic result.
+        if (!group.hasFallthrough() && skipStateChecks && !needsAOTReset(node, sharingNodes)) {
             boolean removeUnexpectedResult = true;
             for (SpecializationData specialization : specializations) {
                 SpecializationData overload = specialization.lookupBoxingOverload(type);

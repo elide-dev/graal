@@ -253,14 +253,20 @@ public abstract class TruffleCompilerImpl implements TruffleCompiler, Compilatio
     public OptionValues getOrCreateCompilerOptions(TruffleCompilable compilable) throws IllegalArgumentException {
         // Options are guaranteed to be unchanged per engine.
         Long engineId = compilable.engineId();
-        return cachedOptions.computeIfAbsent(engineId, (id) -> {
-            OptionValues graalOptions = getGraalOptions();
-            Map<String, String> options = compilable.getCompilerOptions();
-            EconomicMap<OptionKey<?>, Object> map = parseOptions(options);
-            graalOptions = TruffleCompilerOptions.updateValues(graalOptions, map);
-            map.putAll(graalOptions.getMap());
-            return new OptionValues(map);
-        });
+        return cachedOptions.computeIfAbsent(engineId, (id) -> createCompilerOptions(compilable));
+    }
+
+    /**
+     * Creates the compiler options for {@code compilable}, without caching them like
+     * {@link #getOrCreateCompilerOptions(TruffleCompilable)} does.
+     */
+    protected final OptionValues createCompilerOptions(TruffleCompilable compilable) throws IllegalArgumentException {
+        OptionValues graalOptions = getGraalOptions();
+        Map<String, String> options = compilable.getCompilerOptions();
+        EconomicMap<OptionKey<?>, Object> map = parseOptions(options);
+        graalOptions = TruffleCompilerOptions.updateValues(graalOptions, map);
+        map.putAll(graalOptions.getMap());
+        return new OptionValues(map);
     }
 
     private static EconomicMap<OptionKey<?>, Object> parseOptions(Map<String, String> options) {
@@ -623,6 +629,56 @@ public abstract class TruffleCompilerImpl implements TruffleCompiler, Compilatio
             wrapper.listener.onTruffleTierFinished(wrapper.compilable, wrapper.task, new GraphInfoImpl(graph));
         }
         return graph;
+    }
+
+    /**
+     * Partially evaluates {@code compilable} as first-tier code (with call/loop counting) and applies
+     * the Truffle tier, stopping before the backend. Used by Native Image to compile the AOT tier at
+     * build time. No speculation log is used. Returns null on a bailout; the reason is passed to
+     * {@code onBailout}; other failures propagate. The partial evaluator and the Truffle tier are
+     * this compiler's, which is {@linkplain #initialize initialized} first.
+     */
+    @SuppressWarnings("try")
+    public StructuredGraph partialEvaluateForBuildTime(TruffleCompilable compilable, DebugContext debug, Consumer<String> onBailout) {
+        initialize(compilable, true);
+        TruffleCompilationTask task = new BuildTimeCompilationTask();
+        OptionValues compilerOptions = getOrCreateCompilerOptions(compilable);
+        try (TruffleCompilation compilation = openCompilation(task, compilable)) {
+            try (DebugContext.Scope s = debug.scope("TruffleBuildTimeCompilation", new TruffleDebugJavaMethod(task, compilable));
+                            PerformanceInformationHandler handler = PerformanceInformationHandler.install(config.runtime(), compilerOptions);
+                            CompilationAlarm alarm = CompilationAlarm.trackCompilationPeriod(debug.getOptions())) {
+                TruffleTierContext context = TruffleTierContext.createInitialContext(partialEvaluator, compilerOptions, debug, compilable,
+                                compilation.getCompilationId(), null, task, handler);
+                truffleTier.apply(context.graph, context);
+                return context.graph;
+            } catch (BailoutException e) {
+                onBailout.accept(e.getMessage());
+                return null;
+            } catch (Throwable e) {
+                throw debug.handle(e);
+            }
+        }
+    }
+
+    /**
+     * The first-tier task of a build-time compilation: it is never cancelled and has a next tier,
+     * so call and loop counting is compiled in.
+     */
+    private static final class BuildTimeCompilationTask implements TruffleCompilationTask {
+        @Override
+        public boolean isCancelled() {
+            return false;
+        }
+
+        @Override
+        public boolean isLastTier() {
+            return false;
+        }
+
+        @Override
+        public boolean hasNextTier() {
+            return true;
+        }
     }
 
     /**

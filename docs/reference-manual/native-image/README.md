@@ -352,6 +352,9 @@ To learn more, see [Parsing Sources During Context Pre-Initialization](TruffleCo
 Native executables that compile code at run time, for example, with the Truffle JIT compiler, can also back virtual threads with continuations.
 To learn more, see [Virtual Threads with Runtime Compilation](VirtualThreadsWithRuntimeCompilation.md).
 
+If your application embeds a Truffle language, Native Image can compile ahead-of-time prepared call targets of a pre-initialized context at build time, so that code runs without prior interpretation from the first call.
+To learn more, see [Truffle Build-Time Compilation](TruffleBuildTimeCompilation.md).
+
 ### Further Reading
 
 This getting started guide is intended for new users or those with little experience of using Native Image.

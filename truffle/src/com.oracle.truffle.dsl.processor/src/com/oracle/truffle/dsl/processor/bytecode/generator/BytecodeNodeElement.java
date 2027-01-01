@@ -132,6 +132,8 @@ final class BytecodeNodeElement extends AbstractElement {
             this.add(createAdoptNodesAfterUpdate());
             if (parent.model.generateAOT) {
                 this.add(parent.compFinal(new CodeVariableElement(Set.of(PRIVATE), type(boolean.class), "prepared_")));
+                this.add(parent.compFinal(1, new CodeVariableElement(Set.of(PRIVATE), arrayOf(types.Assumption), "guards_")));
+                this.add(parent.compFinal(1, new CodeVariableElement(Set.of(PRIVATE), arrayOf(type(double.class)), "probabilities_")));
             }
             this.addAll(createBranchProfileMembers());
 
@@ -2940,6 +2942,18 @@ final class BytecodeNodeElement extends AbstractElement {
         b.startAssign("t").tree(BytecodeRootNodeElement.readIntArray("branchProfiles", "profileIndex * 2")).end();
         b.startAssign("f").tree(BytecodeRootNodeElement.readIntArray("branchProfiles", "profileIndex * 2 + 1")).end();
         if (parent.model.generateAOT) {
+            b.startIf().string("probabilities_ != null").end().startBlock();
+            b.statement("double probability = probabilities_[profileIndex]");
+            b.startIf().string("probability == 0.0 || probability == 1.0").end().startBlock();
+            b.startIf().string("condition != (probability == 1.0)").end().startBlock();
+            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+            b.statement("return condition");
+            b.end();
+            b.statement("return probability == 1.0");
+            b.end();
+            b.startIf().string("probability > 0.0").end().startBlock();
+            b.startReturn().startStaticCall(types.CompilerDirectives, "injectBranchProbability").string("probability").string("condition").end(2);
+            b.end(2);
             // An unobserved edge on a prepared root is still reachable.
             b.startIf().string("prepared_ && (t == 0 || f == 0)").end().startBlock();
             b.statement("return condition");

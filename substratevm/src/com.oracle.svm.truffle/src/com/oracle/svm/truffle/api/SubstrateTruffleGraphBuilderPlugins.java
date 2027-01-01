@@ -36,7 +36,7 @@ import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class SubstrateTruffleGraphBuilderPlugins {
-    static void registerInvocationPlugins(InvocationPlugins plugins, boolean canDelayIntrinsification, SubstrateKnownTruffleTypes types) {
+    public static void registerInvocationPlugins(InvocationPlugins plugins, boolean canDelayIntrinsification, SubstrateKnownTruffleTypes types) {
         registerCompilationFinalReferencePlugins(plugins, canDelayIntrinsification, types);
     }
 
@@ -45,9 +45,16 @@ public class SubstrateTruffleGraphBuilderPlugins {
         r.register(new RequiredInvocationPlugin("get", InvocationPlugin.Receiver.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                if (!canDelayIntrinsification && receiver.get(false).asConstant() instanceof JavaConstant reference && reference.isNonNull() &&
-                                (types.weakReference.isInstance(reference) || types.softReference.isInstance(reference))) {
+                if (!canDelayIntrinsification && receiver.get(false).asConstant() instanceof JavaConstant reference && reference.isNonNull()) {
+                    // In hosted partial evaluation the receiver may be an image heap constant.
+                    var type = b.getMetaAccess().lookupJavaType(reference);
+                    if (!types.weakReference.isAssignableFrom(type) && !types.softReference.isAssignableFrom(type)) {
+                        return false;
+                    }
                     JavaConstant referent = b.getConstantReflection().readFieldValue(types.Reference_referent, reference);
+                    if (referent == null) {
+                        return false;
+                    }
                     b.addPush(JavaKind.Object, ConstantNode.forConstant(referent, b.getMetaAccess()));
                     return true;
                 }
