@@ -557,7 +557,7 @@ public class HeapDumpWriter {
         for (int i = 0; i < HeapDumpMetadata.singleton().getClassInfoCount(); i++) {
             ClassInfo classInfo = HeapDumpMetadata.singleton().getClassInfo(i);
             if (ClassInfoAccess.isValid(classInfo)) {
-                writeSymbol(classInfo.getHub().getName(), dotWithSlashReplacer);
+                writeSymbol(classInfo.getHub().getNameNoAllocation(), dotWithSlashReplacer);
             }
         }
     }
@@ -604,7 +604,7 @@ public class HeapDumpWriter {
         writeInt(classInfo.getSerialNum());
         writeClassId(hub);
         writeInt(DUMMY_STACK_TRACE_ID);
-        writeObjectId(hub.getName());
+        writeObjectId(hub.getNameNoAllocation());
         endTopLevelRecord();
     }
 

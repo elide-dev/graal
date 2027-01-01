@@ -476,7 +476,7 @@ public final class VMOperationControl {
                     try {
                         queues.waitForWorkAndExecute();
                     } catch (Throwable e) {
-                        log().string("[VMOperation.execute caught: ").string(e.getClass().getName()).string("]").newline();
+                        log().string("[VMOperation.execute caught: ").className(e.getClass()).string("]").newline();
                         throw VMError.shouldNotReachHere(e);
                     }
                 }

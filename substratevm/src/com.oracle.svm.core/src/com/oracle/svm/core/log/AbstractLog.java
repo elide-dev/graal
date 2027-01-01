@@ -45,6 +45,8 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+import com.oracle.svm.guest.staging.core.hub.ClassNamePool;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.jdk.JDKUtils;
 import com.oracle.svm.shared.Uninterruptible;
@@ -435,12 +437,25 @@ abstract class AbstractLog implements Log {
         string0(value ? "true" : "false");
     }
 
+    /** Prints a class name without allocating, also when its string was not created yet. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    final void className0(Class<?> clazz) {
+        DynamicHub hub = DynamicHub.fromClass(clazz);
+        String name = hub.getNameIfPresent();
+        if (name != null) {
+            string0(name);
+        } else {
+            CCharPointer buffer = UnsafeStackValue.get(ClassNamePool.LOG_BUFFER_SIZE);
+            string0(buffer, ClassNamePool.decodeTo(hub, (Pointer) buffer, ClassNamePool.LOG_BUFFER_SIZE));
+        }
+    }
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     final void object0(Object value) {
         if (value == null) {
             string0("null");
         } else {
-            string0(value.getClass().getName());
+            className0(value.getClass());
             string0("@");
             zhex0(Word.objectToUntrackedPointer(value));
         }
@@ -480,7 +495,7 @@ abstract class AbstractLog implements Log {
              */
             String detailMessage = JDKUtils.getRawMessage(cur);
 
-            string0(cur.getClass().getName());
+            className0(cur.getClass());
             string0(": ");
             string0(detailMessage);
             if (!JDKUtils.isStackTraceValid(cur)) {

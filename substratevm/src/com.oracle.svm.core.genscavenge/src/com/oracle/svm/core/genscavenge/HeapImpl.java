@@ -299,7 +299,7 @@ public final class HeapImpl extends Heap {
 
     @NeverInline("Keep allocation failure diagnostics out of allocation slow paths.")
     private static RuntimeException reportAllocationDisallowed(String callSite, DynamicHub hub) {
-        return NoAllocationVerifier.exit(callSite, hub.getName());
+        return NoAllocationVerifier.exit(callSite, hub.getNameNoAllocation());
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -752,7 +752,7 @@ public final class HeapImpl extends Heap {
         if (objectHeaderImpl.isEncodedObjectHeader((Word) value)) {
             log.string("is the encoded object header for an object of type ");
             DynamicHub hub = objectHeaderImpl.dynamicHubFromObjectHeader((Word) value);
-            log.string(hub.getName());
+            log.className(DynamicHub.toClass(hub));
             return true;
         }
 

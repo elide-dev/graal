@@ -156,8 +156,8 @@ public abstract class ExceptionUnwind {
      */
     @Uninterruptible(reason = "Does not need to be uninterruptible because it throws a fatal error.", calleeMustBe = false)
     private static void reportRecursiveUnwind(Throwable exception) {
-        Log.log().string("Fatal error: recursion in exception handling: ").string(exception.getClass().getName());
-        Log.log().string(" thrown while unwinding ").string(currentException.get().getClass().getName()).newline().newline();
+        Log.log().string("Fatal error: recursion in exception handling: ").className(exception.getClass());
+        Log.log().string(" thrown while unwinding ").className(currentException.get().getClass()).newline().newline();
         VMError.shouldNotReachHere("Recursion in exception handling");
     }
 

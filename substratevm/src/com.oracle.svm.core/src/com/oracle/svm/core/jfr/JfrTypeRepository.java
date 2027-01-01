@@ -286,7 +286,7 @@ public class JfrTypeRepository implements JfrRepository {
     private void writeClass(TypeInfo typeInfo, JfrChunkWriter writer, Class<?> clazz) {
         writer.writeCompressedLong(JfrTraceId.getTraceId(clazz));
         writer.writeCompressedLong(getClassLoaderId(typeInfo, clazz.getClassLoader()));
-        writer.writeCompressedLong(getSymbolId(writer, clazz.getName(), true));
+        writer.writeCompressedLong(getSymbolId(writer, DynamicHub.fromClass(clazz).getNameNoAllocation(), true));
         writer.writeCompressedLong(getPackageId(typeInfo, clazz));
         writer.writeCompressedLong(clazz.getModifiers());
         writer.writeBoolean(clazz.isHidden());
@@ -596,7 +596,7 @@ public class JfrTypeRepository implements JfrRepository {
         }
 
         classEntry.setClassLoaderId(getClassLoaderId(snapshot, clazz.getClassLoader()));
-        classEntry.setNameSymbolId(getSymbolId(clazz.getName(), true, true));
+        classEntry.setNameSymbolId(getSymbolId(DynamicHub.fromClass(clazz).getNameNoAllocation(), true, true));
         classEntry.setPackageId(getPackageId(snapshot, clazz));
         classEntry.setModifiers(clazz.getModifiers());
         classEntry.setHidden(clazz.isHidden());
@@ -770,7 +770,7 @@ public class JfrTypeRepository implements JfrRepository {
             return;
         }
 
-        String name = hub.getName();
+        String name = hub.getNameNoAllocation();
         int dot = name.lastIndexOf('.');
         if (dot == -1) {
             dot = 0;

@@ -377,7 +377,7 @@ public final class JavaThreads {
             }
         } catch (Throwable e) {
             /* See JavaThread::exit() in HotSpot. */
-            Log.log().newline().string("Exception: ").string(e.getClass().getName()).string(" thrown from the UncaughtExceptionHandler in thread \"").string(thread.getName()).string("\"").newline();
+            Log.log().newline().string("Exception: ").className(e.getClass()).string(" thrown from the UncaughtExceptionHandler in thread \"").string(thread.getName()).string("\"").newline();
         }
     }
 

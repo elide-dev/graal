@@ -193,7 +193,7 @@ public class VMErrorSubstitutions {
                     log.string(": ").string(msg);
                 }
                 if (ex != null) {
-                    log.string(": ").string(ex.getClass().getName()).string(": ").string(JDKUtils.getRawMessage(ex));
+                    log.string(": ").className(ex.getClass()).string(": ").string(JDKUtils.getRawMessage(ex));
                 }
                 log.newline();
             } catch (Throwable ignored) {

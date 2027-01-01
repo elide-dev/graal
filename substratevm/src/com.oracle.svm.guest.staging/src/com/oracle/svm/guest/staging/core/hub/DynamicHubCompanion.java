@@ -69,6 +69,9 @@ public final class DynamicHubCompanion {
     /** Field used for module information access at run-time. */
     final Module module;
 
+    /** The name of a class whose image heap name is in the {@link ClassNamePool}, once created. */
+    String lazyName;
+
     /**
      * The hub for the superclass, or null if an interface, a primitive type, or
      * {@link java.lang.Object}.

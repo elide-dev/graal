@@ -460,7 +460,7 @@ public class HeapVerifier {
             Log.log().string(")").indent(false);
         } else {
             assert parentObject != null;
-            Log.log().string("The object that contains the invalid reference is of type ").string(parentObject.getClass().getName()).newline();
+            Log.log().string("The object that contains the invalid reference is of type ").className(parentObject.getClass()).newline();
         }
     }
 

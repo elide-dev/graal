@@ -110,7 +110,7 @@ public abstract class VMOperation {
             operate(data);
             trace.string("]");
         } catch (Throwable t) {
-            trace.string("[VMOperation.execute caught: ").string(t.getClass().getName()).string("]").newline();
+            trace.string("[VMOperation.execute caught: ").className(t.getClass()).string("]").newline();
             throw VMError.shouldNotReachHere(t);
         } finally {
             ExecuteVMOperationEvent.emit(this, requestingThread, startTicks);

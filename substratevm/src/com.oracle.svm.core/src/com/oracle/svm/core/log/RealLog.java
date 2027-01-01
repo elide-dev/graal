@@ -434,7 +434,7 @@ public class RealLog extends AbstractLog {
         @Override
         @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate when logging.")
         protected void processSourceReference(Class<?> sourceClass, String sourceMethodName, int sourceLineNumber) {
-            String sourceClassName = sourceClass != null ? sourceClass.getName() : "";
+            String sourceClassName = sourceClass != null ? DynamicHub.fromClass(sourceClass).getNameNoAllocation() : "";
             String sourceFileName = sourceClass != null ? DynamicHub.fromClass(sourceClass).getSourceFileName() : null;
             printJavaFrame0(sourceClassName, sourceMethodName, sourceFileName, sourceLineNumber);
         }
