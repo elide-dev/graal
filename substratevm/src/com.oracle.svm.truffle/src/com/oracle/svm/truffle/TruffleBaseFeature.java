@@ -52,7 +52,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,10 +71,9 @@ import org.graalvm.home.HomeFinder;
 import org.graalvm.home.Version;
 import org.graalvm.home.impl.DefaultHomeFinder;
 import org.graalvm.nativeimage.AnnotationAccess;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.HostAccess.Optimized;
@@ -134,6 +132,7 @@ import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.Truffle;
@@ -276,6 +275,8 @@ public final class TruffleBaseFeature implements InternalFeature {
     private ClassLoader imageClassLoader;
     private AnalysisMetaAccess metaAccess;
     private GraalGraphObjectReplacer graalGraphObjectReplacer;
+    private final EconomicSet<ResolvedJavaType> guestNodes = EconomicSet.create();
+    private final EconomicSet<ResolvedJavaType> registeredFactories = EconomicSet.create();
     private final EconomicSet<Class<?>> registeredClasses = EconomicSet.create();
     private final EconomicSet<Class<?>> registeredExportLibraryClasses = EconomicSet.create();
     private final EconomicSet<Class<?>> registeredExportLibraryReceiverClasses = EconomicSet.create();
@@ -298,6 +299,28 @@ public final class TruffleBaseFeature implements InternalFeature {
     private boolean includeLanguageResources;
 
     private final ScanReason scanReason = new OtherReason("Manual rescan triggered from " + TruffleBaseFeature.class);
+
+    private static JavaConstant invokeGuest(String type, String name) {
+        GuestAccess guest = GuestAccess.get();
+        return guest.invokeStatic(guest.lookupMethod(guest.lookupType(type), name));
+    }
+
+    private void initializeGuestTruffle() {
+        GuestAccess guest = GuestAccess.get();
+        JavaConstant loader = guest.invokeStatic(guest.elements.java_lang_ClassLoader_getSystemClassLoader);
+        invokeGuest("com.oracle.truffle.api.impl.Accessor", "getTVMCI");
+        for (String cache : List.of("InternalResourceCache", "LanguageCache", "InstrumentCache")) {
+            var type = guest.lookupType("com.oracle.truffle.polyglot." + cache);
+            guest.invokeStatic(guest.lookupMethod(type, "initializeNativeImageState", ClassLoader.class), loader);
+        }
+        var home = guest.lookupType(DefaultHomeFinder.class.getName());
+        guest.invokeStatic(guest.lookupMethod(home, "setNativeImageLanguages", Set.class), invokeGuest("com.oracle.truffle.polyglot.LanguageCache", "collectLanguages"));
+        guest.invokeStatic(guest.lookupMethod(home, "setNativeImageTools", Set.class), invokeGuest("com.oracle.truffle.polyglot.InstrumentCache", "collectInstruments"));
+        needsAllEncodings = invokeGuest("com.oracle.truffle.polyglot.LanguageCache", "getNeedsAllEncodings").asBoolean();
+        invokeGuest("com.oracle.truffle.api.library.LibraryFactory", "reinitializeNativeImageState");
+        invokeGuest("com.oracle.truffle.api.TruffleLogger$LoggerCache", "getInstance");
+        invokeGuest("com.oracle.truffle.polyglot.InternalResourceCacheSymbol", "initialize");
+    }
 
     private static void initializeTruffleReflectively(ClassLoader imageClassLoader) {
         invokeStaticMethod("com.oracle.truffle.api.impl.Accessor", "getTVMCI", Collections.emptyList());
@@ -369,6 +392,14 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess a) {
+        if (GuestAccess.get().isFullyIsolated()) {
+            // TruffleAPIFeature performs the version check in the application VM. Mutating the
+            // builder's Truffle caches here would invalidate the live Espresso engine.
+            JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime("com.oracle.graalvm.locator",
+                            "Truffle classes are always initialized at build time");
+            initializeGuestTruffle();
+            return;
+        }
         /*
          * The actual check is now performed in the Truffle API (TruffleAPIFeature). This fallback
          * branch can be removed once all supported Truffle versions include TruffleAPIFeature.
@@ -510,6 +541,10 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     @Override
     public void cleanup() {
+        if (GuestAccess.get().isFullyIsolated()) {
+            // The application caches are discarded with the guest context.
+            return;
+        }
 
         // clean up the language cache
         invokeStaticMethod("com.oracle.truffle.polyglot.PolyglotFastThreadLocals", "resetNativeImageState", Collections.emptyList());
@@ -568,7 +603,7 @@ public final class TruffleBaseFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess a) {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
-        if (!ImageSingletons.contains(TruffleFeature.class) && isSubstrateRuntime(Truffle.getRuntime())) {
+        if (!GuestAccess.get().isFullyIsolated() && !ImageSingletons.contains(TruffleFeature.class) && isSubstrateRuntime(Truffle.getRuntime())) {
             VMError.shouldNotReachHere("TruffleFeature is required for SubstrateTruffleRuntime.");
         }
         /*
@@ -727,7 +762,9 @@ public final class TruffleBaseFeature implements InternalFeature {
             graalGraphObjectReplacer.setAnalysisAccess(config);
         }
 
-        TruffleHostEnvironment.overrideLookup(new SubstrateTruffleHostEnvironmentLookup());
+        if (!ImageInfo.inImageRuntimeCode() && !GuestAccess.get().isFullyIsolated()) {
+            TruffleHostEnvironment.overrideLookup(new SubstrateTruffleHostEnvironmentLookup());
+        }
 
         StaticObjectSupport.beforeAnalysis(access);
         markAsUnsafeAccessed = access::registerAsUnsafeAccessed;
@@ -742,57 +779,29 @@ public final class TruffleBaseFeature implements InternalFeature {
         config.registerSubtypeReachabilityHandler(TruffleBaseFeature::registerTruffleLibrariesAsInHeap,
                         LibraryExport.class);
 
-        Class<?> frameClass = config.findClassByName("com.oracle.truffle.api.impl.FrameWithoutBoxing");
-        config.registerFieldValueTransformer(config.findField(frameClass, "ASSERTIONS_ENABLED"), new AssertionStatusFieldTransformer(frameClass));
+        ResolvedJavaType frameClass = GuestAccess.get().lookupType("com.oracle.truffle.api.impl.FrameWithoutBoxing");
+        config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(frameClass, "ASSERTIONS_ENABLED"),
+                        (_, _) -> JavaConstant.forBoolean(AssertionsSupport.singleton().desiredAssertionStatus(frameClass)));
         registerInternalResourceFieldValueTransformers(config);
     }
 
     private void registerInternalResourceFieldValueTransformers(BeforeAnalysisAccessImpl config) {
-        Class<?> internalResourceCacheClass = config.findClassByName("com.oracle.truffle.polyglot.InternalResourceCache");
-        Class<?> internalResourceRootsClass = config.findClassByName("com.oracle.truffle.polyglot.InternalResourceRoots");
-        Class<?> resetableCacheRootClass = config.findClassByName("com.oracle.truffle.polyglot.InternalResourceCache$ResettableCachedRoot");
-        Field cacheRootField = ReflectionUtil.lookupField(true, internalResourceCacheClass, "cacheRoot");
-        if (cacheRootField != null) {
-            // graalvm-23.1.0
-            assert internalResourceRootsClass == null;
-            config.registerFieldValueTransformer(cacheRootField, ResetFieldValueTransformer.INSTANCE);
-            config.registerFieldValueTransformer(ReflectionUtil.lookupField(false, resetableCacheRootClass, "resourceCacheRoot"), ResetFieldValueTransformer.INSTANCE);
+        GuestAccess guest = GuestAccess.get();
+        var cache = guest.lookupType("com.oracle.truffle.polyglot.InternalResourceCache");
+        var cacheRoot = JVMCIReflectionUtil.getUniqueDeclaredField(true, cache, "cacheRoot");
+        if (cacheRoot != null) {
+            // GraalVM 23.1 stores the root in a separate resettable cache.
+            var resettable = guest.lookupType("com.oracle.truffle.polyglot.InternalResourceCache$ResettableCachedRoot");
+            config.registerFieldValueTransformer(cacheRoot, (_, _) -> JavaConstant.NULL_POINTER);
+            config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(resettable, "resourceCacheRoot"), (_, _) -> JavaConstant.NULL_POINTER);
         } else {
-            // graalvm-24.0
-            assert resetableCacheRootClass == null;
-            config.registerFieldValueTransformer(ReflectionUtil.lookupField(false, internalResourceCacheClass, "owningRoot"), ResetFieldValueTransformer.INSTANCE);
-            config.registerFieldValueTransformer(ReflectionUtil.lookupField(false, internalResourceCacheClass, "path"), ResetFieldValueTransformer.INSTANCE);
-            config.registerFieldValueTransformer(ReflectionUtil.lookupField(false, internalResourceRootsClass, "roots"), ResetFieldValueTransformer.INSTANCE);
+            var roots = guest.lookupType("com.oracle.truffle.polyglot.InternalResourceRoots");
+            config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(cache, "owningRoot"), (_, _) -> JavaConstant.NULL_POINTER);
+            config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(cache, "path"), (_, _) -> JavaConstant.NULL_POINTER);
+            config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(roots, "roots"), (_, _) -> JavaConstant.NULL_POINTER);
         }
         if (!copyLanguageResources && !includeLanguageResources) {
-            config.registerFieldValueTransformer(ReflectionUtil.lookupField(false, internalResourceCacheClass, "useInternalResources"), (_, _) -> false);
-        }
-    }
-
-    private static final class ResetFieldValueTransformer implements FieldValueTransformer {
-
-        private static final FieldValueTransformer INSTANCE = new ResetFieldValueTransformer();
-
-        private ResetFieldValueTransformer() {
-        }
-
-        @Override
-        public Object transform(Object receiver, Object originalValue) {
-            return null;
-        }
-    }
-
-    private static class AssertionStatusFieldTransformer implements FieldValueTransformer {
-        private final Class<?> clazz;
-
-        AssertionStatusFieldTransformer(Class<?> clazz) {
-            this.clazz = clazz;
-        }
-
-        @Override
-        public Object transform(Object receiver, Object originalValue) {
-            boolean assertionsEnabled = AssertionsSupport.singleton().desiredAssertionStatus(clazz);
-            return assertionsEnabled;
+            config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(cache, "useInternalResources"), (_, _) -> JavaConstant.forBoolean(false));
         }
     }
 
@@ -824,14 +833,18 @@ public final class TruffleBaseFeature implements InternalFeature {
     public void duringAnalysis(DuringAnalysisAccess a) {
         DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
 
-        StaticObjectSupport.duringAnalysis(a);
+        StaticObjectSupport.StaticObjectArrayBasedSupport.duringAnalysis(access, registeredFactories);
 
-        for (Class<?> clazz : access.reachableSubtypes(com.oracle.truffle.api.nodes.Node.class)) {
-            registerUnsafeAccess(access, clazz.asSubclass(com.oracle.truffle.api.nodes.Node.class));
+        if (GuestAccess.get().isFullyIsolated()) {
+            registerGuestNodes(access);
+        } else {
+            for (Class<?> clazz : access.reachableSubtypes(com.oracle.truffle.api.nodes.Node.class)) {
+                registerUnsafeAccess(access, clazz.asSubclass(com.oracle.truffle.api.nodes.Node.class));
 
-            AnalysisType type = access.getMetaAccess().lookupJavaType(clazz);
-            if (graalGraphObjectReplacer != null && type.isInstantiated()) {
-                graalGraphObjectReplacer.createType(type);
+                AnalysisType type = access.getMetaAccess().lookupJavaType(clazz);
+                if (graalGraphObjectReplacer != null && type.isInstantiated()) {
+                    graalGraphObjectReplacer.createType(type);
+                }
             }
         }
 
@@ -868,6 +881,29 @@ public final class TruffleBaseFeature implements InternalFeature {
     public void beforeHeapLayout(BeforeHeapLayoutAccess access) {
         if (graalGraphObjectReplacer != null) {
             graalGraphObjectReplacer.registerImmutableObjects(access);
+        }
+    }
+
+    private void registerGuestNodes(DuringAnalysisAccessImpl access) {
+        GuestAccess guest = GuestAccess.get();
+        var reflection = guest.getProviders().getConstantReflection();
+        var nodeClass = guest.lookupType(NodeClass.class);
+        var get = guest.lookupMethod(nodeClass, "get", Class.class);
+        var accessedFields = guest.lookupMethod(nodeClass, "getAccessedFields");
+        for (var subtype : access.reachableSubtypes(guest.lookupType(Node.class))) {
+            var type = OriginalClassProvider.getOriginalType(subtype);
+            if (guestNodes.add(type)) {
+                // Populate NodeClass's ClassValue in the application VM. ClassValueFeature
+                // retains the computed entries for reachable types.
+                JavaConstant descriptor = guest.invokeStatic(get, reflection.asJavaClass(type));
+                for (var field : guest.asResolvedJavaFields(guest.invoke(accessedFields, descriptor))) {
+                    access.registerAsAccessed(field);
+                    if (GuestAnnotationAccess.isAnnotationPresent(field, Child.class)) {
+                        access.registerAsUnsafeAccessed(field);
+                    }
+                }
+                access.requireAnalysisIteration();
+            }
         }
     }
 
@@ -1068,7 +1104,7 @@ public final class TruffleBaseFeature implements InternalFeature {
     private final EconomicSet<Class<?>> dynamicObjectClasses = EconomicSet.create();
 
     private void initializeDynamicObjectLayouts(AnalysisType type) {
-        if (type.isInstantiated()) {
+        if (type.isInstantiated() && GuestAccess.get().lookupType(DynamicObject.class).isAssignableFrom(OriginalClassProvider.getOriginalType(type))) {
             Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
             if (DynamicObject.class.isAssignableFrom(javaClass) && dynamicObjectClasses.add(javaClass)) {
                 initializeDynamicObjectLayoutImpl(javaClass);
@@ -1134,10 +1170,6 @@ public final class TruffleBaseFeature implements InternalFeature {
             }
         }
 
-        static void duringAnalysis(DuringAnalysisAccess access) {
-            StaticObjectArrayBasedSupport.duringAnalysis(access);
-        }
-
         private static Class<?> getArgumentClass(GraphBuilderContext b, ResolvedJavaMethod targetMethod, int parameterIndex, ValueNode arg) {
             SubstrateGraphBuilderPlugins.checkParameterUsage(arg.isConstant(), b, targetMethod, parameterIndex, "parameter is not a compile time constant");
             return OriginalClassProvider.getJavaClass(b.getConstantReflection().asJavaType(arg.asJavaConstant()));
@@ -1170,9 +1202,6 @@ public final class TruffleBaseFeature implements InternalFeature {
 
             private static final Map<Class<?>, Object> GENERATOR_CLASS_LOADERS_MAP = new ConcurrentHashMap<>();
             private static final int ALIGNMENT_CORRECTION;
-            private static BeforeAnalysisAccess beforeAnalysisAccess;
-
-            private static final IdentityHashMap<Object, Object> registeredShapeGenerators = new IdentityHashMap<>();
 
             static volatile ConcurrentHashMap<Object, Object> replacements;
             private static final Class<?> FACTORY_CLASS_LOADER;
@@ -1263,8 +1292,6 @@ public final class TruffleBaseFeature implements InternalFeature {
             }
 
             static void beforeAnalysis(BeforeAnalysisAccess access) {
-                beforeAnalysisAccess = access;
-
                 BeforeAnalysisAccessImpl accessImpl = (BeforeAnalysisAccessImpl) access;
                 ResolvedJavaType shapeGenerator = GuestAccess.get().lookupAppClassLoaderType("com.oracle.truffle.api.staticobject.ArrayBasedShapeGenerator");
                 accessImpl.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(shapeGenerator, "byteArrayOffset"),
@@ -1293,7 +1320,7 @@ public final class TruffleBaseFeature implements InternalFeature {
                 }
             }
 
-            static void duringAnalysis(DuringAnalysisAccess access) {
+            static void duringAnalysis(DuringAnalysisAccessImpl access, EconomicSet<ResolvedJavaType> registeredFactories) {
                 boolean requiresIteration = false;
                 /*
                  * We need to register as unsafe-accessed the primitive, object, and shape fields of
@@ -1304,19 +1331,28 @@ public final class TruffleBaseFeature implements InternalFeature {
                  * generator cache in ArrayBasedShapeGenerator, which contains references to all
                  * generated storage classes.
                  */
-                ConcurrentHashMap<?, ?> generatorCache = ReflectionUtil.readStaticField(ARRAY_BASED_SHAPE_GENERATOR, "generatorCache");
-                for (Map.Entry<?, ?> entry : generatorCache.entrySet()) {
-                    Object shapeGenerator = entry.getValue();
-                    if (!registeredShapeGenerators.containsKey(shapeGenerator)) {
-                        registeredShapeGenerators.put(shapeGenerator, shapeGenerator);
+                // Espresso also generates storage classes for its own objects. Only traverse the
+                // target VM's cache and keep the generated types in their original loader.
+                GuestAccess guest = GuestAccess.get();
+                var generator = guest.lookupType("com.oracle.truffle.api.staticobject.ArrayBasedShapeGenerator");
+                if (!generator.isInitialized()) {
+                    return;
+                }
+                JavaConstant cache = JVMCIReflectionUtil.readStaticField(generator, "generatorCache");
+                if (cache.isNull()) {
+                    return;
+                }
+                JavaConstant values = guest.invoke(guest.lookupMethod(guest.lookupType(Map.class), "values"), cache);
+                JavaConstant snapshot = guest.invoke(guest.lookupMethod(guest.lookupType(Collection.class), "toArray"), values);
+                var reflection = guest.getProviders().getConstantReflection();
+                for (JavaConstant shape : guest.asGuestArrayElements(snapshot, guest.lookupType(Object.class)).toList()) {
+                    var factory = reflection.asJavaType(JVMCIReflectionUtil.readInstanceField(shape, generator, "generatedFactoryClass"));
+                    if (registeredFactories.add(factory)) {
                         requiresIteration = true;
-                        Class<?> storageClass = ReflectionUtil.readField(ARRAY_BASED_SHAPE_GENERATOR, "generatedStorageClass", shapeGenerator);
-                        Class<?> factoryClass = ReflectionUtil.readField(ARRAY_BASED_SHAPE_GENERATOR, "generatedFactoryClass", shapeGenerator);
-                        for (Constructor<?> c : factoryClass.getDeclaredConstructors()) {
-                            RuntimeReflection.register(c);
-                        }
-                        for (String fieldName : new String[]{"primitive", "object", "shape"}) {
-                            beforeAnalysisAccess.registerAsUnsafeAccessed(ReflectionUtil.lookupField(storageClass, fieldName));
+                        JVMCIRuntimeReflection.register(factory.getDeclaredConstructors());
+                        var storage = reflection.asJavaType(JVMCIReflectionUtil.readInstanceField(shape, generator, "generatedStorageClass"));
+                        for (String fieldName : List.of("primitive", "object", "shape")) {
+                            access.registerAsUnsafeAccessed(JVMCIReflectionUtil.getUniqueDeclaredField(storage, fieldName));
                         }
                     }
                 }

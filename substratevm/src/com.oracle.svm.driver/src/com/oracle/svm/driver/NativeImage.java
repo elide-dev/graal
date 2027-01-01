@@ -1775,7 +1775,18 @@ public class NativeImage {
 
         if (!applicationModules.isEmpty()) {
 
-            if (!useEspressoGuest) {
+            if (useEspressoGuest) {
+                // The truffle-svm macro supplies this module for hosted features. Its dependencies
+                // include the builder and points-to analysis, neither of which belongs in Espresso.
+                String truffleSVM = "org.graalvm.truffle.runtime.svm";
+                if (applicationModules.remove(truffleSVM) != null) {
+                    // The exports in truffle-runtime-svm's native-image.properties normally target
+                    // the image module layer. Here the feature runs in the builder's boot layer.
+                    arguments.add("--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta=" + truffleSVM);
+                    arguments.add("--add-exports=jdk.internal.vm.ci/jdk.vm.ci.code=" + truffleSVM);
+                    arguments.add("--add-exports=java.base/jdk.internal.misc=" + truffleSVM);
+                }
+            } else {
                 /* Remove modules that we already have built-in */
                 applicationModules.keySet().removeAll(getBuiltInModules());
 

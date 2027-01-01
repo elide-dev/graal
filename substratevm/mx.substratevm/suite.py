@@ -3591,6 +3591,8 @@ suite = {
             "class" : "GuestRuntimeBytecodes",
             "description" : "Native Image runtime bytecodes for the isolated VMAccess",
             "layout" : {
+                # TruffleAPIFeature checks the builder version in the guest without loading hosted Truffle classes.
+                "META-INF/graalvm/org.graalvm.truffle.runtime.svm/version" : "dependency:sdk:VERSION/version",
                 # The guest runs C header callbacks, including the built-in isolate header.
                 "graal_isolate.preamble" : "extracted-dependency:SVM/graal_isolate.preamble",
                 "META-INF/MANIFEST.MF" : "string:Manifest-Version: 1.0\nAutomatic-Module-Name: org.graalvm.nativeimage.builder\n\n",
