@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -43,7 +43,6 @@ package com.oracle.truffle.api;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Objects;
 
 import org.graalvm.polyglot.PolyglotException;
@@ -243,19 +242,22 @@ public final class TruffleStackTrace extends Exception {
             stackFrameLimit = -1;
         }
         int topBytecodeIndex = isTruffleException ? LanguageAccessor.EXCEPTIONS.getBytecodeIndex(throwable) : -1;
-        // add the lazily captured stack frames above the manually queried ones
-        List<TracebackElement> elements = new ArrayList<>();
-        TracebackElement currentElement = lazy.current;
-        while (currentElement != null) {
-            elements.add(currentElement);
-            currentElement = currentElement.last;
+        // Snapshot the chain without mutating it. A direct capture or one lazy element needs
+        // no temporary list. Longer chains are replayed from the oldest element to the newest.
+        TracebackElement head = lazy.current;
+        List<TracebackElement> older = null;
+        if (head != null && head.last != null) {
+            older = new ArrayList<>();
+            for (TracebackElement element = head.last; element != null; element = element.last) {
+                older.add(element);
+            }
         }
 
         List<TruffleStackTraceElement> frames = new ArrayList<>();
         MaterializedFrame osrFrame = null;
-        // Iterate through the lazily captured stack frames from top to bottom.
-        for (ListIterator<TracebackElement> iterator = elements.listIterator(elements.size()); iterator.hasPrevious();) {
-            TracebackElement element = iterator.previous();
+        int count = older == null ? (head == null ? 0 : 1) : older.size() + 1;
+        for (int i = count - 1; i >= 0; i--) {
+            TracebackElement element = i == 0 ? head : older.get(i - 1);
             if (element.root != null) {
                 RootNode rootNode = element.root.getRootNode();
                 if (LanguageAccessor.RUNTIME.isOSRRootNode(rootNode)) {
@@ -497,11 +499,11 @@ public final class TruffleStackTrace extends Exception {
                 } else {
                     callNode = frameInstance.getCallNode();
                     frame = captureFrame(frameInstance, root);
-                    bytecodeIndex = LanguageAccessor.RUNTIME.getBytecodeIndex(frameInstance, frame);
+                    bytecodeIndex = getBytecodeIndex(root, callNode, frame, LanguageAccessor.RUNTIME.getRecordedBytecodeIndex(frameInstance));
                 }
 
                 frames.add(new TruffleStackTraceElement(callNode, target, frame, bytecodeIndex));
-                if (target != null && LanguageAccessor.ACCESSOR.nodeSupport().countsTowardsStackTraceLimit(target.getRootNode())) {
+                if (stackFrameLimit >= 0 && LanguageAccessor.ACCESSOR.nodeSupport().countsTowardsStackTraceLimit(root)) {
                     stackFrameIndex++;
                 }
                 return null;
