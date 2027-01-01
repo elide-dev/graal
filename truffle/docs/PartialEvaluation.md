@@ -634,6 +634,13 @@ Guidelines:
 - Keep the core guest-language execution path in interpreter code that PE can see and simplify.
 - Put code that is not suitable for PE behind `@TruffleBoundary` as runtime code.
 
+#### Excluding Methods in Native Image
+
+When you cannot annotate a third-party method, pass `-H:TruffleRuntimeCompilationExcludes=<patterns>` to the `native-image` builder.
+Truffle treats calls to matching methods as boundaries and calls their ahead-of-time compiled code during guest execution.
+Use comma-separated Graal `MethodFilter` patterns or repeat the option.
+For example, `-H:TruffleRuntimeCompilationExcludes=com.example.parser.*.*,com.example.Log.write` selects every method in the parser package and its subpackages, plus all overloads of `Log.write`.
+
 ### Working with `VirtualFrame`s
 
 Interpreters need a mechanism to store variables and other guest program state.

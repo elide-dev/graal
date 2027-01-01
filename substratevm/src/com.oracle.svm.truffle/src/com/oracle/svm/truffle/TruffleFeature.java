@@ -610,10 +610,11 @@ public class TruffleFeature implements InternalFeature {
     }
 
     /**
-     * Methods of the native image runtime that are treated like methods annotated with
-     * {@link TruffleBoundary}: they are called from runtime-compiled code but never inlined into
-     * it.
+     * Methods treated like methods annotated with {@link TruffleBoundary}. Runtime-compiled code
+     * calls these methods without inlining them.
      * <ul>
+     * <li>Methods selected by {@link TruffleBaseFeature.Options#TruffleRuntimeCompilationExcludes}.
+     * Graph preparation and partial evaluation metadata must agree on these boundaries.</li>
      * <li>{@code MethodHandle.invokeBasic} and the {@code linkTo} methods box their arguments and
      * run the lambda form interpreter, so their code is unsuitable for partial evaluation, and the
      * call site of a method handle that partial evaluation cannot resolve is better compiled as a
@@ -634,7 +635,7 @@ public class TruffleFeature implements InternalFeature {
      * </ul>
      */
     public static boolean isRuntimeBoundary(ResolvedJavaMethod method) {
-        if (RuntimeMethodHandleLinker.isInvokeBasic(method)) {
+        if (RuntimeMethodHandleLinker.isInvokeBasic(method) || ImageSingletons.lookup(TruffleBaseFeature.class).isRuntimeCompilationExcluded(method)) {
             return true;
         }
         if (method instanceof AnalysisMethod analysisMethod && analysisMethod.getWrapped() instanceof CCallStubMethod stub && !stub.allowRuntimeCompilation()) {

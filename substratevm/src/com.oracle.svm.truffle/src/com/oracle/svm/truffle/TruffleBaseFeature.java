@@ -121,6 +121,7 @@ import com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement;
 import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -158,6 +159,7 @@ import com.oracle.truffle.api.profiles.Profile;
 import com.oracle.truffle.api.staticobject.StaticProperty;
 import com.oracle.truffle.api.staticobject.StaticShape;
 
+import jdk.graal.compiler.debug.MethodFilter;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
@@ -232,6 +234,10 @@ public final class TruffleBaseFeature implements InternalFeature {
 
         @Option(help = "Check that context pre-initialization does not introduce absolute TruffleFiles into the image heap.")//
         public static final HostedOptionKey<Boolean> TruffleCheckPreinitializedFiles = new HostedOptionKey<>(true);
+
+        @Option(help = "Treat methods matching the comma-separated MethodFilter patterns as Truffle runtime compilation boundaries.")//
+        public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> TruffleRuntimeCompilationExcludes = new HostedOptionKey<>(
+                        AccumulatingLocatableMultiOptionValue.Strings.build());
     }
 
     public static final class IsEnabled implements BooleanSupplier {
@@ -274,6 +280,7 @@ public final class TruffleBaseFeature implements InternalFeature {
     private AnalysisMetaAccess metaAccess;
     private GraalGraphObjectReplacer graalGraphObjectReplacer;
     private RuntimeCompilationFeature guestCompilation;
+    private MethodFilter runtimeCompilationExcludes;
     private final EconomicSet<ResolvedJavaType> guestNodes = EconomicSet.create();
     private final EconomicSet<ResolvedJavaType> registeredFactories = EconomicSet.create();
     private final EconomicSet<Class<?>> registeredClasses = EconomicSet.create();
@@ -436,7 +443,19 @@ public final class TruffleBaseFeature implements InternalFeature {
     @Override
     public void onRegistration(OnRegistrationAccess access) {
         UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer(), "Truffle is only supported in a standalone image or the final application layer.");
+        String patterns = String.join(",", Options.TruffleRuntimeCompilationExcludes.getValue().values());
+        if (!patterns.isBlank()) {
+            try {
+                runtimeCompilationExcludes = MethodFilter.parse(patterns);
+            } catch (IllegalArgumentException e) {
+                throw UserError.abort(e, "Invalid value '%s' for option '%s': %s", patterns, Options.TruffleRuntimeCompilationExcludes.getName(), e.getMessage());
+            }
+        }
         ImageSingletons.add(TruffleBaseFeature.class, this);
+    }
+
+    boolean isRuntimeCompilationExcluded(ResolvedJavaMethod method) {
+        return runtimeCompilationExcludes != null && runtimeCompilationExcludes.matches(method.getDeclaringClass().toJavaName(), method.getName(), method.getSignature());
     }
 
     @Override
