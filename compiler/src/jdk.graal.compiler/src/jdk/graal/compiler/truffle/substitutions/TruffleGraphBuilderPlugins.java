@@ -1214,19 +1214,7 @@ public class TruffleGraphBuilderPlugins {
 
     private static void registerDynamicObjectPlugins(InvocationPlugins plugins, KnownTruffleTypes types,
                     boolean canDelayIntrinsification, ConstantReflectionProvider constantReflection) {
-        if (!types.UnsafeAccess.isInitialized()) {
-            types.UnsafeAccess.initialize();
-        }
-
-        ResolvedJavaField[] staticFields = types.UnsafeAccess.getStaticFields();
-        JavaConstant anyConstant = null;
-        for (ResolvedJavaField field : staticFields) {
-            if (field.getName().equals("ANY_LOCATION")) {
-                anyConstant = constantReflection.readFieldValue(field, null);
-                break;
-            }
-        }
-
+        JavaConstant anyConstant = types.getUnsafeAccessAnyLocation(constantReflection);
         JavaKind[] usedJavaKinds = {JavaKind.Boolean, JavaKind.Byte, JavaKind.Int, JavaKind.Short, JavaKind.Long, JavaKind.Float, JavaKind.Double, JavaKind.Object};
 
         Registration r = new Registration(plugins, new TypeSymbol(types.UnsafeAccess));
