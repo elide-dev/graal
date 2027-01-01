@@ -27,6 +27,7 @@ package com.oracle.svm.core.methodhandles;
 import java.lang.invoke.MethodType;
 
 import com.oracle.svm.core.annotate.Alias;
+import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.RecomputeFieldValue.Kind;
 import com.oracle.svm.core.annotate.Substitute;
@@ -35,8 +36,13 @@ import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.hub.RuntimeClassLoading.NoRuntimeClassLoading;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
 
+import jdk.internal.util.ReferencedKeySet;
+
 @TargetClass(java.lang.invoke.MethodType.class)
 final class Target_java_lang_invoke_MethodType {
+
+    @Alias @InjectAccessors(MethodTypeInternTable.class) //
+    private static ReferencedKeySet<MethodType> internTable;
 
     /**
      * This field is lazily initialized. We need a stable value, otherwise the initialization can

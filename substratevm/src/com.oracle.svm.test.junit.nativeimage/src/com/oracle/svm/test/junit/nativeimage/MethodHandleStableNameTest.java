@@ -465,6 +465,13 @@ public class MethodHandleStableNameTest {
     }
 
     @Test
+    public void testInternedImageMethodTypes() {
+        for (MethodType type : new MethodType[]{UNARY, BINARY, ARRAY_UNARY, ARRAY_PREDICATE, BOUND_RECEIVER.type()}) {
+            assertSame(type, MethodType.methodType(type.returnType(), type.parameterArray()));
+        }
+    }
+
+    @Test
     public void testBoundArbitraryReceiver() throws Throwable {
         assertEquals(42, (int) BOUND_RECEIVER.invokeExact());
     }

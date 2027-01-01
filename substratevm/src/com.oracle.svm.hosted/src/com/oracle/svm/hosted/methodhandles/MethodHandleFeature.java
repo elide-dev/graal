@@ -36,6 +36,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -56,6 +57,9 @@ import com.oracle.svm.core.fieldvaluetransformer.NewEmptyArrayFieldValueTransfor
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.invoke.MethodHandleIntrinsic;
+import com.oracle.svm.core.methodhandles.MethodTypeInternTable;
+import com.oracle.svm.guest.staging.util.AbstractImageHeapList;
+import com.oracle.svm.guest.staging.util.ImageHeapList;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
@@ -109,17 +113,15 @@ public class MethodHandleFeature implements InternalFeature {
     private Field typedCollectors;
 
     /**
-     * A new {@link MethodType} interning table which contains only objects that are already part of
-     * the image. We cannot replace it with an empty table like we do for other caches because the
+     * Deduplicate {@link MethodType} instances reached from code and persisted layers before adding
+     * them to the sorted image list. We cannot start with an empty runtime table because the
      * method handle code uses reference comparisons on {@link MethodType} objects and assumes that
      * unidentical objects are not equal. This breaks if an object is created at runtime because an
      * equivalent image heap object is not part of the table and subsequently fails a comparison.
-     * In layered builds, this table is created only in the application layer, where MethodType's
-     * static fields are installed. It includes persisted MethodTypes from prior layers as well as
-     * objects reached during the current analysis.
+     * Only the application layer collects the types for the runtime table.
      */
-    private Object runtimeMethodTypeInternTable;
-    private Method referencedKeySetAdd;
+    private final EconomicSet<MethodType> registeredMethodTypes = EconomicSet.create();
+    private AbstractImageHeapList<MethodType> initialTypes;
 
     private final Object heapSpeciesDataLock = new Object();
     private EconomicSet<Object> heapSpeciesData = EconomicSet.create();
@@ -139,12 +141,7 @@ public class MethodHandleFeature implements InternalFeature {
 
         var accessImpl = (DuringSetupAccessImpl) access;
         if (ImageLayerBuildingSupport.lastImageBuild()) {
-            Class<?> referencedKeySetClass = ReflectionUtil.lookupClass("jdk.internal.util.ReferencedKeySet");
-            // The following call must match the static initializer of MethodType#internTable.
-            Method create = ReflectionUtil.lookupMethod(referencedKeySetClass, "create", boolean.class, Supplier.class);
-            runtimeMethodTypeInternTable = ReflectionUtil.invokeMethod(create, null,
-                            /* isSoft */ false, (Supplier<Object>) () -> new ConcurrentHashMap<>(512));
-            referencedKeySetAdd = ReflectionUtil.lookupMethod(referencedKeySetClass, "add", Object.class);
+            initialTypes = ImageHeapList.create(MethodType.class, Comparator.comparing(MethodType::toMethodDescriptorString));
             accessImpl.registerObjectReachabilityHandler(this::registerHeapMethodType, MethodType.class);
         }
 
@@ -213,9 +210,7 @@ public class MethodHandleFeature implements InternalFeature {
                         JVMCIReflectionUtil.getUniqueDeclaredField(access.findTypeByName("java.lang.invoke.DirectMethodHandle").unwrapTowardsOriginalType(), "ACCESSOR_FORMS"),
                         NewEmptyArrayFieldValueTransformer.INSTANCE);
         if (ImageLayerBuildingSupport.lastImageBuild()) {
-            access.registerFieldValueTransformer(
-                            ReflectionUtil.lookupField(ReflectionUtil.lookupClass("java.lang.invoke.MethodType"), "internTable"),
-                            (receiver, originalValue) -> runtimeMethodTypeInternTable);
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(MethodTypeInternTable.class, "initialTypes"), (receiver, originalValue) -> initialTypes);
             if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
                 /*
                  * Shared layer code can use MethodTypes that are never visited by this layer's
@@ -453,10 +448,10 @@ public class MethodHandleFeature implements InternalFeature {
 
     public void registerHeapMethodType(MethodType methodType) {
         assert ImageLayerBuildingSupport.lastImageBuild();
-        try {
-            referencedKeySetAdd.invoke(runtimeMethodTypeInternTable, methodType);
-        } catch (ReflectiveOperationException e) {
-            throw VMError.shouldNotReachHere(e);
+        synchronized (registeredMethodTypes) {
+            if (registeredMethodTypes.add(methodType)) {
+                initialTypes.add(methodType);
+            }
         }
     }
 
@@ -521,9 +516,6 @@ public class MethodHandleFeature implements InternalFeature {
         ScanReason reason = new ObjectScanner.OtherReason("Manual rescan triggered during analysis from " + MethodHandleFeature.class);
         access.rescanRoot(typedAccessors, reason);
         access.rescanRoot(typedCollectors, reason);
-        if (ImageLayerBuildingSupport.lastImageBuild()) {
-            access.rescanObject(runtimeMethodTypeInternTable, reason);
-        }
         if (numTypes != access.getUniverse().getTypes().size()) {
             access.requireAnalysisIteration();
         }

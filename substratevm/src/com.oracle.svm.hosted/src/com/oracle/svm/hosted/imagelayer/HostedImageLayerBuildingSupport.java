@@ -56,6 +56,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
+import com.oracle.svm.core.methodhandles.MethodTypeInternTable;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.ConcurrentUtils;
 import com.oracle.svm.core.util.UserError;
@@ -384,6 +385,7 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
              */
             LayeredImageOptions.ApplicationLayerInitializedClasses.update(values, Module.class.getName());
             LayeredImageOptions.ApplicationLayerInitializedClasses.update(values, MethodType.class.getName());
+            LayeredImageOptions.ApplicationLayerInitializedClasses.update(values, MethodTypeInternTable.class.getName());
 
             classLoaderSupport.initializePathDigests(digestIgnorePath);
         }
