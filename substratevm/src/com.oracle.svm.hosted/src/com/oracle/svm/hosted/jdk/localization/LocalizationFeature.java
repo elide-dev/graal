@@ -125,6 +125,8 @@ import sun.util.locale.provider.DecimalFormatSymbolsProviderImpl;
 import sun.util.locale.provider.JavaTimeDateTimePatternImpl;
 import sun.util.locale.provider.LocaleNameProviderImpl;
 import sun.util.locale.provider.LocaleProviderAdapter;
+import sun.util.locale.provider.NumberFormatProviderImpl;
+import sun.util.locale.provider.TimeZoneNameProviderImpl;
 
 /**
  * LocalizationFeature is the core class of SVM localization support. It contains all the options
@@ -412,7 +414,7 @@ public class LocalizationFeature implements InternalFeature {
                 registerLocaleProviderAdapters();
                 registerNegativeLocaleServiceProviderQueries(((FeatureImpl.DuringAnalysisAccessImpl) callbackAccess).getApplicationClassLoader());
             }, LocaleProviderAdapter.class);
-        } else {
+        } else if (!guest.isFullyIsolated()) {
             registerLanguageTagSets(a);
         }
     }

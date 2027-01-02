@@ -601,7 +601,7 @@ public final class CodeInfoDecoder {
      * @see CodeInfoEncoder.Encoders#encodeMethodTable
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static int getMethodSignaturesStart(NonmovableArray<Byte> methodTable) {
+    private static int getTaggedMethodSignaturesStart(NonmovableArray<Byte> methodTable) {
         assert CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers();
         Pointer p = NonmovableArrays.addressOf(methodTable, NonmovableArrays.lengthOf(methodTable) - 2 * Integer.BYTES);
         return p.readInt(0);
@@ -628,7 +628,7 @@ public final class CodeInfoDecoder {
         assert signaturesStart >= 0;
         boolean shortClass = NonmovableArrays.lengthOf(CodeInfoAccess.getClasses(info)) <= 0xffff;
         boolean shortName = NonmovableArrays.lengthOf(CodeInfoAccess.getMemberNames(info)) <= 0xffff;
-        boolean shortSignature = CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers() && hasShortSignatureOffsets(methodEncodings);
+        boolean shortSignature = CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers() && getMethodSymbolPoolStart(CodeInfoAccess.getMethodTable(info)) - signaturesStart <= 0xffff;
         return (shortClass ? 1 : 0) | (shortName ? 2 : 0) | (shortSignature ? 4 : 0);
     }
 
@@ -670,7 +670,6 @@ public final class CodeInfoDecoder {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static Pointer getMethodSignatureRecord(CodeInfo info, int methodId) {
         assert CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers();
-        int layout = getMethodEntryLayout(info);
         NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
         int methodIndex = getMethodIndex(info, methodId);
         int start = getTaggedMethodSignaturesStart(methodEncodings);
@@ -706,14 +705,14 @@ public final class CodeInfoDecoder {
         CodeInfo info = findMethodTableCodeInfo(methodId);
         int methodIndex = getMethodIndex(info, methodId);
         NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
-        int start = CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() ? getTaggedMethodSignaturesStart(methodEncodings) : 0;
+        int start = CodeInfoFormat.shouldEncodeMethodSignatureAndModifiers() ? getTaggedMethodSignaturesStart(methodEncodings) : 0;
         if (start < 0) {
             long entry = NonmovableByteArrayReader.getS8(methodEncodings, methodIndex * Long.BYTES);
             Class<?> sourceClass = NonmovableArrays.getObject(CodeInfoAccess.getClasses(info), PackedMethodTable.classIndex(entry));
             String sourceMethodName = NonmovableArrays.getObject(CodeInfoAccess.getMemberNames(info), PackedMethodTable.nameIndex(entry));
             int flagsOffset = CodeInfoAccess.getMethodCount(info) * Long.BYTES + PackedMethodTable.flagsIndex(entry) * Short.BYTES;
             int flags = NonmovableByteArrayReader.getU2(methodEncodings, flagsOffset);
-            result.setSourceFields(sourceClass, sourceMethodName, CodeInfoEncoder.Encoders.INVALID_METHOD_SIGNATURE, flags);
+            result.setSourceFields(sourceClass, sourceMethodName, FrameSourceInfo.INVALID_METHOD_SIGNATURE, flags);
             return;
         }
 

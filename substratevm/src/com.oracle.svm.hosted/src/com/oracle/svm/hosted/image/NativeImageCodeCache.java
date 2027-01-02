@@ -557,18 +557,30 @@ public abstract class NativeImageCodeCache {
         }
     }
 
+    private static <K, V> void forEachMember(Iterable<Map<K, V>> groups, Comparator<K> order, BiConsumer<K, V> action) {
+        List<Entry<K, V>> members = new ArrayList<>();
+        for (Map<K, V> group : groups) {
+            members.addAll(group.entrySet());
+        }
+        members.sort(Entry.comparingByKey(order));
+        for (Entry<K, V> entry : members) {
+            action.accept(entry.getKey(), entry.getValue());
+        }
+    }
+
     private record RuntimeMetadata(CodeInfoEncoder codeInfoEncoder, RuntimeMetadataEncoder runtimeMetadataEncoder, HostedConstantAccess hostedConstantAccess, DeadlockWatchdog watchdog) {
     }
 
     private RuntimeMetadata prepareRuntimeMetadata(SnippetReflectionProvider snippetReflection) {
         // Build run-time metadata.
         HostedFrameInfoCustomization frameInfoCustomization = new HostedFrameInfoCustomization();
-        Map<Class<?>, HostedType> classTypes = new HashMap<>();
+        Map<ResolvedJavaType, HostedType> classTypes = new HashMap<>();
         CodeInfoEncoder.Encoders encoders = new CodeInfoEncoder.Encoders(true, clazz -> {
             if (clazz != null) {
                 AnalysisType analysisType = imageHeap.aUniverse.optionalLookup(clazz);
                 VMError.guarantee(analysisType != null && imageHeap.hUniverse.optionalLookup(analysisType) != null,
                                 "Type added to the runtime metadata without being seen by the analysis: %s", clazz);
+                classTypes.put(clazz, imageHeap.hUniverse.lookup(analysisType));
                 VMError.guarantee(analysisType.isReachable(), "Type added to the runtime metadata was seen by the analysis, but not marked as reachable: %s", clazz);
             }
         }, false, Comparator.comparingInt(clazz -> classTypes.get(clazz).getTypeID()));

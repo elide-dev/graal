@@ -207,6 +207,12 @@ public class SubstrateReplacements extends ReplacementsImpl {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
+    public static void registerSnippetMapTypes(BeforeAnalysisAccess access) {
+        // Immutable registration traverses the offset map even if no runtime lookup is reachable.
+        access.registerAsInHeap(SNIPPET_METHOD.getClass());
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void registerImmutableObjects(BeforeHeapLayoutAccess access) {
         access.registerAsImmutable(snippetEncoding);
         access.registerAsImmutable(snippetObjects);
@@ -269,7 +275,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
         snippetEncoding = encoding;
         snippetObjects = objects;
         snippetNodeClasses = classes;
-        snippetStartOffsets = EconomicMap.create(methods.length);
+        snippetStartOffsets = EconomicMap.create(SNIPPET_METHOD, methods.length);
         for (int i = 0; i < methods.length; i++) {
             snippetStartOffsets.put(methods[i], offsets[i]);
         }

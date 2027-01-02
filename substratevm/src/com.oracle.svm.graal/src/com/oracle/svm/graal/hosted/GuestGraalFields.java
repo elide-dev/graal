@@ -29,7 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.stream.StreamSupport;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
@@ -86,10 +86,10 @@ final class GuestGraalFields {
         access.getHostVM().registerTypeReachabilityListener((a, type) -> registerType((DuringAnalysisAccessImpl) a, type, support));
     }
 
-    static void initializeCompiler(Set<Class<? extends NodeMatchRules>> rules) {
+    static void initializeCompiler(Iterable<Class<? extends NodeMatchRules>> rules) {
         GuestAccess guest = GuestAccess.get();
         var reflection = guest.getProviders().getConstantReflection();
-        JavaConstant[] keys = rules.stream().map(key -> reflection.asJavaClass(guest.lookupType(key))).toArray(JavaConstant[]::new);
+        JavaConstant[] keys = StreamSupport.stream(rules.spliterator(), false).map(key -> reflection.asJavaClass(guest.lookupType(key))).toArray(JavaConstant[]::new);
         var initialize = guest.lookupMethod(guest.lookupType(GraalCompilerSupport.class), "initializeGuestCompiler", Class[].class);
         guest.invoke(initialize, GuestImageSingletonSupport.lookup(GraalCompilerSupport.class), guest.asArrayConstant(guest.elements.java_lang_Class, keys));
     }

@@ -26,10 +26,11 @@ package com.oracle.svm.core.code;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import java.util.function.ToIntFunction;
+
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.code.CodeInfoEncoder.Encoders;
 import com.oracle.svm.core.code.CodeInfoEncoder.Encoders.Member;
 import com.oracle.svm.shared.Uninterruptible;
 
@@ -59,8 +60,8 @@ final class PackedMethodTable {
      * Build the dictionary in method ID order so the same inputs always produce the same bytes.
      */
     @Platforms(Platform.HOSTED_ONLY.class)
-    static boolean tryEncode(UnsafeArrayTypeWriter writer, Member[] methods, FrequencyEncoder<Class<?>> classes, FrequencyEncoder<String> names, int[] signatureOffsets) {
-        int classCount = classes.getLength();
+    static boolean tryEncode(UnsafeArrayTypeWriter writer, Member[] methods, int classCount, ToIntFunction<Member> classIndex,
+                    FrequencyEncoder<String> names, int[] signatureOffsets) {
         int nameCount = names.getLength();
         int signatureBytes = signatureOffsets[methods.length];
         if (classCount > INDEX_LIMIT || nameCount > INDEX_LIMIT || signatureBytes > SIGNATURE_LIMIT) {
@@ -75,7 +76,7 @@ final class PackedMethodTable {
         short[] indexes = new short[1 << Short.SIZE];
         int count = 0;
         for (int id = 0; id < methods.length; id++) {
-            int value = (id == 0 ? Encoders.INVALID_METHOD_MODIFIERS : methods[id].flags()) & 0xffff;
+            int value = (id == 0 ? FrameSourceInfo.INVALID_METHOD_MODIFIERS : methods[id].flags()) & 0xffff;
             if (indexes[value] == 0) {
                 if (count == flags.length) {
                     return false;
@@ -91,9 +92,9 @@ final class PackedMethodTable {
         assert writer.getBytesWritten() == 0;
         for (int id = 0; id < methods.length; id++) {
             Member method = methods[id];
-            int clazz = classes.getIndex(id == 0 ? Encoders.INVALID_CLASS : method.clazz());
-            int name = names.getIndex(id == 0 ? Encoders.INVALID_METHOD_NAME : method.name());
-            int value = (id == 0 ? Encoders.INVALID_METHOD_MODIFIERS : method.flags()) & 0xffff;
+            int clazz = classIndex.applyAsInt(method);
+            int name = names.getIndex(id == 0 ? FrameSourceInfo.INVALID_METHOD_NAME : method.name());
+            int value = (id == 0 ? FrameSourceInfo.INVALID_METHOD_MODIFIERS : method.flags()) & 0xffff;
             writer.putS8(pack(clazz, name, signatureOffsets[id], indexes[value] - 1));
         }
         for (int i = 0; i < count; i++) {

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,6 +26,7 @@ package com.oracle.svm.core.jdk;
 
 import java.lang.module.ModuleDescriptor;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
@@ -42,6 +44,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.ServiceCatalogTransformers;
 import com.oracle.svm.shared.util.ServiceCatalogTransformers.ProviderPolicy;
 import com.oracle.svm.shared.util.VMError;
@@ -74,15 +77,10 @@ public class ServiceCatalogSupport implements ProviderPolicy {
         omittedServiceProviders.put(serviceProvider, services);
     }
 
-    public void enableServiceCatalogMapTransformer(JVMCIFeatureAccess.BeforeAnalysisAccess access) {
+    public void registerModuleDescriptorTransformers(JVMCIFeatureAccess.BeforeAnalysisAccess access) {
         GuestAccess guest = GuestAccess.get();
         ResolvedJavaType transformers = guest.lookupType(ServiceCatalogTransformers.class);
         JavaConstant policy = guest.createHostProxy(this, guest.lookupType(ProviderPolicy.class));
-        var filterCatalog = guest.lookupMethod(transformers, "filterCatalog", ConcurrentHashMap.class, ProviderPolicy.class);
-        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ServicesCatalog.class), "map"), (_, original) -> {
-            VMError.guarantee(sealed);
-            return guest.invokeStatic(filterCatalog, original, policy);
-        });
         var filterProviders = guest.lookupMethod(transformers, "filterProviders", ModuleDescriptor.Provides.class, List.class, ProviderPolicy.class);
         access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ModuleDescriptor.Provides.class), "providers"), (receiver, original) -> {
             VMError.guarantee(sealed, "Service provider detector must be registered before the analysis starts");
@@ -97,6 +95,33 @@ public class ServiceCatalogSupport implements ProviderPolicy {
         for (String fieldName : List.of("requires", "exports", "opens", "provides", "packages")) {
             access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(descriptor, fieldName), (_, original) -> guest.invokeStatic(copyOf, original));
         }
+    }
+
+    public void enableServiceCatalogMapTransformer(JVMCIFeatureAccess.BeforeAnalysisAccess access) {
+        GuestAccess guest = GuestAccess.get();
+        ResolvedJavaType transformers = guest.lookupType(ServiceCatalogTransformers.class);
+        JavaConstant policy = guest.createHostProxy(this, guest.lookupType(ProviderPolicy.class));
+        var filterCatalog = guest.lookupMethod(transformers, "filterCatalog", ConcurrentHashMap.class, ProviderPolicy.class);
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(ServicesCatalog.class), "map"), (_, original) -> {
+            VMError.guarantee(sealed);
+            return guest.invokeStatic(filterCatalog, original, policy);
+        });
+    }
+
+    @FunctionalInterface
+    public interface ProviderSnapshot {
+        List<ServicesCatalog.ServiceProvider> snapshot(List<ServicesCatalog.ServiceProvider> providers, Set<String> omitted);
+    }
+
+    @SuppressWarnings("unchecked")
+    public void enableServiceCatalogMapTransformer(Feature.BeforeAnalysisAccess access, ProviderSnapshot providerSnapshot) {
+        access.registerFieldValueTransformer(ReflectionUtil.lookupField(ServicesCatalog.class, "map"), (_, original) -> {
+            VMError.guarantee(sealed);
+            var services = (Map<String, List<ServicesCatalog.ServiceProvider>>) original;
+            var filtered = new HashMap<String, List<ServicesCatalog.ServiceProvider>>();
+            services.forEach((service, providers) -> filtered.put(service, providerSnapshot.snapshot(providers, omittedServiceProviders.get(service))));
+            return new ServiceCatalogMap<>(filtered);
+        });
     }
 
     @Override

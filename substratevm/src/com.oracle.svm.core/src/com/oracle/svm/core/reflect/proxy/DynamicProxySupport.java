@@ -49,7 +49,7 @@ import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
-import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.meta.GuestTypeReachabilityCondition;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -91,16 +91,11 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
 
         @Override
         public int hashCode() {
-            if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
-                /*
-                 * The hash code cannot be computed using the interfaces' hash code in Layered Image
-                 * because the hash code of classes cannot be injected in the application layer.
-                 * This causes the internal structure of the proxyCache to be unusable in the
-                 * application layer.
-                 */
-                return Arrays.hashCode(Arrays.stream(interfaces).map(Class::getName).toArray());
-            } else {
-                return Arrays.hashCode(interfaces);
+            // Match Arrays.hashCode on the names without allocating an intermediate array.
+            // Class identity hashes vary across builds and cannot be injected across layers.
+            int hash = 1;
+            for (Class<?> intf : interfaces) {
+                hash = 31 * hash + intf.getName().hashCode();
             }
             return hash;
         }

@@ -183,7 +183,7 @@ final class BuildTimePartialEvaluator extends PartialEvaluator {
 
     @Override
     public PartialEvaluationMethodInfo getMethodInfo(ResolvedJavaMethod method) {
-        return methodInfos.computeIfAbsent(method, m -> SubstrateTruffleUniverseFactory.createPartialEvaluationMethodInfo(config.runtime(), m, types));
+        return methodInfos.computeIfAbsent(method, m -> SubstrateTruffleUniverseFactory.createPartialEvaluationMethodInfo(config.runtime().isJavaInstrumentationActive(), m, types));
     }
 
     @Override

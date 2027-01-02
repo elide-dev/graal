@@ -272,15 +272,9 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
      * copy because the arrays from Class are shared with other reflection clients. The
      * existing bridge partition in sortElements still applies after ordering.
      */
-    private static int compareExecutables(Executable left, Executable right) {
+    private static int compareExecutables(ResolvedJavaMethod left, ResolvedJavaMethod right) {
         int result = left.getName().compareTo(right.getName());
-        if (result == 0) {
-            result = Arrays.compare(left.getParameterTypes(), right.getParameterTypes(), Comparator.comparing(Class::getName));
-        }
-        if (result == 0 && left instanceof Method a && right instanceof Method b) {
-            result = a.getReturnType().getName().compareTo(b.getReturnType().getName());
-        }
-        return result;
+        return result != 0 ? result : left.getSignature().toMethodDescriptor().compareTo(right.getSignature().toMethodDescriptor());
     }
 
     private MethodMetadata[] getMethods(HostedType declaringType) {
@@ -289,6 +283,10 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
             return new MethodMetadata[0];
         }
         ResolvedJavaMethod[] members = accessors.getDeclaredMethods(declaringType);
+        if (metadata.size() > 1) {
+            members = members.clone();
+            Arrays.sort(members, RuntimeMetadataEncoderImpl::compareExecutables);
+        }
         return sortElements(members, metadata).toArray(new MethodMetadata[0]);
     }
 
@@ -307,6 +305,10 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
             return new ConstructorMetadata[0];
         }
         ResolvedJavaMethod[] members = accessors.getDeclaredConstructors(declaringType);
+        if (metadata.size() > 1) {
+            members = members.clone();
+            Arrays.sort(members, RuntimeMetadataEncoderImpl::compareExecutables);
+        }
         return sortElements(members, metadata).toArray(new ConstructorMetadata[0]);
     }
 
@@ -589,7 +591,9 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private HostedType[] registerClassValues(ResolvedJavaType[] types) {
-        Set<HostedType> includedTypes = new HashSet<>(); // noEconomicSet(temp)
+        // Different source types may resolve to the same hosted type. Keep the first occurrence.
+        Set<HostedType> includedTypes = new LinkedHashSet<>(); // noEconomicSet(temp)
+        AnalysisUniverse analysisUniverse = ((AnalysisMetaAccess) metaAccess.getWrapped()).getUniverse();
         for (ResolvedJavaType type : types) {
             AnalysisType analysisType = analysisUniverse.optionalLookup(type);
             HostedType hostedType = analysisType == null ? null : metaAccess.getUniverse().optionalLookup(analysisType);

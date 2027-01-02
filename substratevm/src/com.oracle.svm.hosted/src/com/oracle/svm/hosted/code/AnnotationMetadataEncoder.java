@@ -91,7 +91,7 @@ public final class AnnotationMetadataEncoder {
         }
         ResolvedJavaType annotationType = value.getAnnotationType();
         encoders.addClass(annotationType);
-        value.getElements().forEach((memberName, memberValue) -> {
+        orderedElements(value.getElements()).forEach((memberName, memberValue) -> {
             encoders.memberNames.addObject(memberName);
             registerAnnotationMember(memberValue, encoders);
         });

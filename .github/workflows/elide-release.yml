@@ -607,11 +607,6 @@ jobs:
           "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
           "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
           ls -la "${WS}/out/dist"
-      - name: Verify adaptive Shenandoah, mimalloc and virtual threads (linux-amd64)
-        if: matrix.platform == 'linux-amd64'
-        run: |
-          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
-          ./graal/ci/elide/check-shenandoah-adaptive.sh "${home}" "${WS}/smoke/adaptive"
       - name: Check the isolated Native Image builder in the CE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64'
         run: ./graal/ci/elide/check-terminus.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"

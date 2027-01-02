@@ -185,6 +185,8 @@ import com.oracle.svm.truffle.api.SubstrateTruffleRuntime;
 import com.oracle.svm.truffle.api.SubstrateTruffleVirtualThreadSupport;
 import com.oracle.svm.truffle.api.SubstrateTruffleUniverseFactory;
 import com.oracle.svm.truffle.api.TypedEntrySupport;
+import com.oracle.svm.truffle.buildtime.BuildTimeCompilationOptions;
+import com.oracle.svm.truffle.buildtime.TruffleBuildTimeCompilationFeature;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -435,6 +437,22 @@ public class TruffleFeature implements InternalFeature {
             hostedPlugins.getInvocationPlugins().collectRuntimeCheckedPlugins(invocationPlugins, SubstrateTarget.getArchitecture());
             invocationPlugins.closeRegistration();
             return new GraphBuilderConfiguration.Plugins(invocationPlugins);
+        }
+    }
+
+    /**
+     * Without {@link TruffleBuildTimeCompilationFeature}, {@code AOTCompile} compiles nothing, for
+     * example with a {@code truffle-runtime} jar that does not register it. Warns, or with
+     * {@link BuildTimeCompilationOptions#TruffleAOTFailOnError}, fails the build.
+     */
+    private static void checkAOTTierRegistered() {
+        if (Boolean.getBoolean("polyglot.image-build-time.AOTCompile") && !ImageSingletons.contains(TruffleBuildTimeCompilationFeature.class)) {
+            String message = "polyglot.image-build-time.AOTCompile is set, but the Truffle AOT tier is not enabled, so no call target is compiled at build time. " +
+                            "Add --features=" + TruffleBuildTimeCompilationFeature.class.getName() + ".";
+            if (BuildTimeCompilationOptions.TruffleAOTFailOnError.getValue()) {
+                throw UserError.abort("%s", message);
+            }
+            LogUtils.warning("%s", message);
         }
     }
 

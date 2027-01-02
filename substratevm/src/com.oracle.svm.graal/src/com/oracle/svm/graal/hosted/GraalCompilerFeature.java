@@ -162,10 +162,9 @@ public class GraalCompilerFeature implements InternalFeature {
 
         GraalCompilerSupport.allocatePhaseStatisticsCache();
 
-        GraalCompilerSupport.forImageBuild().setMatchRuleRegistry(new HashMap<>());
-        GraalConfiguration.runtimeInstance().populateMatchRuleRegistry(GraalCompilerSupport.forImageBuild().getMatchRuleRegistry());
+        GraalCompilerSupport.forImageBuild().initializeMatchRuleRegistry(GraalConfiguration.runtimeInstance());
         if (GuestAccess.get().isFullyIsolated()) {
-            GuestGraalFields.initializeCompiler(GraalCompilerSupport.forImageBuild().getMatchRuleRegistry().keySet());
+            GuestGraalFields.initializeCompiler(GraalCompilerSupport.forImageBuild().matchRuleRegistry.getKeys());
         }
     }
 }

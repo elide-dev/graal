@@ -163,10 +163,6 @@ public class RuntimeCompiledMethodSupport {
                     Set<AnalysisMethod> registeredRuntimeCompilations) {
     }
 
-    // Share node IDs across all encoders for one image. The native generator's own
-    // runtime map is sealed in its read-only heap and cannot accept application nodes.
-    private final NodeClassMap runtimeNodeClasses = new NodeClassMap();
-
     @Platforms(Platform.HOSTED_ONLY.class)
     public static RuntimeCompiledMethodSupport singleton() {
         return ImageSingletons.lookup(RuntimeCompiledMethodSupport.class);
@@ -439,10 +435,14 @@ public class RuntimeCompiledMethodSupport {
         if (guestGraphs == null) {
             RuntimeCompilationSupport.setFinalGraphEncoding(compilationState.graphEncoder.getEncoding(), Arrays.copyOf(recordStarts, recordCount), compilationState.graphEncoder.getObjects(),
                             compilationState.graphEncoder.getNodeClasses());
-            HeapBreakdownProvider.singleton().setGraphEncodingByteLength(RuntimeCompilationSupport.getGraphEncodingSizeInImage());
+            if (SubstrateOptions.BuildOutputBreakdowns.getValue()) {
+                HeapBreakdownProvider.singleton().setGraphEncodingByteLength(RuntimeCompilationSupport.getGraphEncodingSizeInImage());
+            }
         } else if (recordCount > 0) {
             guestGraphs.installEncoding(compilationState.graphEncoder, false);
-            HeapBreakdownProvider.singleton().setGraphEncodingByteLength(compilationState.graphEncoder.getEncoding().length);
+            if (SubstrateOptions.BuildOutputBreakdowns.getValue()) {
+                HeapBreakdownProvider.singleton().setGraphEncodingByteLength(compilationState.graphEncoder.getEncoding().length);
+            }
         }
 
         compilationState.objectReplacer.setMethodsImplementations(hUniverse);
@@ -518,7 +518,9 @@ public class RuntimeCompiledMethodSupport {
         protected final ImageHeapScanner heapScanner;
 
         public RuntimeCompilationGraphEncoder(Architecture architecture, ImageHeapScanner heapScanner) {
-            super(architecture, null, RuntimeCompiledMethodSupport.singleton().runtimeNodeClasses, SubstrateOptions.IncludeNodeSourcePositions.getValue());
+            // Snippets, analysis and final encoding have separate dictionaries. Analysis discovers
+            // classes in parallel and can include nodes absent from the optimized graphs.
+            super(architecture, null, new NodeClassMap(), SubstrateOptions.IncludeNodeSourcePositions.getValue());
             this.heapScanner = heapScanner;
         }
 

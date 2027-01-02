@@ -115,8 +115,12 @@ public final class SubstrateTruffleUniverseFactory extends SubstrateUniverseFact
     }
 
     static PartialEvaluationMethodInfo createPartialEvaluationMethodInfo(boolean javaInstrumentationActive, ResolvedJavaMethod method) {
+        return createPartialEvaluationMethodInfo(javaInstrumentationActive, method, ImageSingletons.lookup(KnownTruffleTypes.class));
+    }
+
+    public static PartialEvaluationMethodInfo createPartialEvaluationMethodInfo(boolean javaInstrumentationActive, ResolvedJavaMethod method, KnownTruffleTypes types) {
         Map<ResolvedJavaType, AnnotationValue> annotations = GuestAnnotationAccess.getDeclaredAnnotationValues(method);
-        var info = PartialEvaluator.computePartialEvaluationMethodInfo(javaInstrumentationActive, method, annotations, ImageSingletons.lookup(KnownTruffleTypes.class),
+        var info = PartialEvaluator.computePartialEvaluationMethodInfo(javaInstrumentationActive, method, annotations, types,
                         OriginalClassProvider::getOriginalType);
         if (TruffleFeature.isRuntimeBoundary(method)) {
             /* Called like a method annotated with TruffleBoundary; see TruffleFeature. */

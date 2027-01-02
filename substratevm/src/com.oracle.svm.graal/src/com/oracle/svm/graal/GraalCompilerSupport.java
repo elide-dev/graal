@@ -82,6 +82,11 @@ public class GraalCompilerSupport {
     public void initializeMatchRuleRegistry(GraalConfiguration configuration) {
         var registry = new HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>>();
         configuration.populateMatchRuleRegistry(registry);
+        installMatchRules(registry);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void installMatchRules(HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>> registry) {
         matchRuleRegistry = EconomicMap.create(ClassKeyEquivalence.INSTANCE, registry.size());
         var ruleClasses = new ArrayList<>(registry.keySet());
         ruleClasses.sort(ClassKeyEquivalence.order());
@@ -106,19 +111,20 @@ public class GraalCompilerSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private void initializePhaseStatistics() {
-        basePhaseStatistics = ImageHeapMap.create("basePhaseStatistics");
-        lirPhaseStatistics = ImageHeapMap.create("lirPhaseStatistics");
+        basePhaseStatistics = ImageHeapMap.create(ClassKeyEquivalence.INSTANCE, "basePhaseStatistics", ClassKeyEquivalence.order());
+        lirPhaseStatistics = ImageHeapMap.create(ClassKeyEquivalence.INSTANCE, "lirPhaseStatistics", ClassKeyEquivalence.order());
     }
 
     /** Recreate the selected target rules with the guest compiler's node identities. */
     @Platforms(Platform.HOSTED_ONLY.class)
     public void initializeGuestCompiler(Class<?>[] rules) {
         initializePhaseStatistics();
-        matchRuleRegistry = new HashMap<>();
+        var registry = new HashMap<Class<? extends NodeMatchRules>, EconomicMap<Class<? extends Node>, List<MatchStatement>>>();
         for (Class<?> rule : rules) {
             var key = rule.asSubclass(NodeMatchRules.class);
-            matchRuleRegistry.put(key, MatchRuleRegistry.createRules(key));
+            registry.put(key, MatchRuleRegistry.createRules(key));
         }
+        installMatchRules(registry);
     }
 
     /** Called in the guest for compiler types selected by the analysis reachability listener. */

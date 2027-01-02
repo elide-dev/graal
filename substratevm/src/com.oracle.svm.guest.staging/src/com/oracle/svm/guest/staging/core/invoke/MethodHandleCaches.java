@@ -26,12 +26,14 @@ package com.oracle.svm.guest.staging.core.invoke;
 
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Member;
+import java.util.Comparator;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Supplier;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+
+import com.oracle.svm.guest.staging.util.AbstractImageHeapList;
+import com.oracle.svm.guest.staging.util.ImageHeapList;
 
 /** Operations on method-handle caches that must use the image VM's objects and class identities. */
 @Platforms(Platform.HOSTED_ONLY.class)
@@ -39,9 +41,9 @@ public final class MethodHandleCaches {
     private MethodHandleCaches() {
     }
 
-    /** Match the supplier used to initialize MethodType.internTable in the JDK. */
-    public static Supplier<Map<?, ?>> internTableSupplier() {
-        return () -> new ConcurrentHashMap<>(512);
+    /** Keep descriptor ordering and the canonical MethodType objects in the image VM. */
+    public static AbstractImageHeapList<MethodType> initialMethodTypes() {
+        return ImageHeapList.create(MethodType.class, Comparator.comparing(MethodType::toMethodDescriptorString));
     }
 
     public static Member lookupMember(Member member, MethodType methodType, boolean constructor) {

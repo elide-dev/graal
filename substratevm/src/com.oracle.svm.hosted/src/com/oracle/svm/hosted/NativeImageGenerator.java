@@ -1020,7 +1020,12 @@ public class NativeImageGenerator {
             aUniverse.setConcurrentAnalysisAccess(concurrentConfig);
             try (Indent _ = debug.logAndIndent("process analysis initializers")) {
                 BeforeAnalysisAccessImpl config = new BeforeAnalysisAccessImpl(featureHandler, loader, bb, nativeLibraries, debug);
-                ServiceCatalogSupport.singleton().enableServiceCatalogMapTransformer(config, ModuleLayerFeature::snapshotProviders);
+                if (GuestAccess.get().isFullyIsolated()) {
+                    ServiceCatalogSupport.singleton().enableServiceCatalogMapTransformer(config);
+                } else {
+                    ServiceCatalogSupport.singleton().enableServiceCatalogMapTransformer(config, ModuleLayerFeature::snapshotProviders);
+                }
+                ServiceCatalogSupport.singleton().registerModuleDescriptorTransformers(config);
                 featureHandler.forEachFeature(feature -> feature.beforeAnalysis(config));
                 if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
                     /* Fold resolution can observe state initialized by any beforeAnalysis callback. */

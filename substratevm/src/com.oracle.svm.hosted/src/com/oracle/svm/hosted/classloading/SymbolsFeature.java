@@ -57,6 +57,8 @@ public class SymbolsFeature implements InternalFeature {
         var symbols = access.getImageClassLoader().guestTypes.findType("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl").getOrFail();
         access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(symbols, "strongMap"), new NewInstanceFieldValueTransformer());
         access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(symbols, "weakMap"), new NewInstanceFieldValueTransformer());
+        // The empty runtime maps must not retain the build-time wait queue.
+        access.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(symbols, "readWriteLock"), new NewInstanceFieldValueTransformer());
     }
 
     @Override

@@ -37,6 +37,7 @@ import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestType;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.internal.module.ServicesCatalog;
 import jdk.vm.ci.meta.JavaConstant;
 
 /** Registers the runtime class-loader value maps in the VM that owns the module layers. */
@@ -52,7 +53,14 @@ final class GuestClassLoaderValueSupport implements InternalFeature {
         var constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.lookupType(ClassLoader.class));
         /* ClassLoaders.bootLoader() is package-private. Resolve it in the same VM as the maps. */
         JavaConstant bootLoader = BootLoaderSupport.getGuestBootLoader();
-        GuestImageSingletonSupport.add(type, guest.invoke(constructor, null, bootLoader));
+        JavaConstant support = guest.invoke(constructor, null, bootLoader);
+        // Assign reproducible buckets in the owning VM before either image key is used.
+        var reflection = guest.getProviders().getConstantReflection();
+        JavaConstant services = reflection.readFieldValue(JVMCIReflectionUtil.getUniqueDeclaredField(type, "servicesCatalogCLV"), support);
+        JavaConstant layers = reflection.readFieldValue(JVMCIReflectionUtil.getUniqueDeclaredField(type, "moduleLayerCLV"), support);
+        reflection.makeIdentityHashCode(services, ServicesCatalog.class.getName().hashCode() & Integer.MAX_VALUE);
+        reflection.makeIdentityHashCode(layers, ModuleLayer.class.getName().hashCode() & Integer.MAX_VALUE);
+        GuestImageSingletonSupport.add(type, support);
     }
 
     static @GuestType(ConcurrentHashMap.class) JavaConstant createPrototype(@GuestType(ModuleLayer.class) JavaConstant runtimeLayer) {

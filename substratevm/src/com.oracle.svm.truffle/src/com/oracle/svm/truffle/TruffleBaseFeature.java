@@ -97,6 +97,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
+import com.oracle.svm.core.fieldvaluetransformer.NewInstanceFieldValueTransformer;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.heap.Pod;
@@ -295,6 +296,9 @@ public final class TruffleBaseFeature implements InternalFeature {
     private ResolvedJavaField layoutMapField;
     private ResolvedJavaField libraryFactoryCacheField;
     private ResolvedJavaField staticShapeExceptionCacheField;
+    private ResolvedJavaField imageLayoutsField;
+    private ResolvedJavaField imageDispatchesField;
+    private static final String RESOLVED_DISPATCH = "com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch";
 
     private record LanguageHome(Path source, Path relativePath) {
     }
@@ -760,10 +764,12 @@ public final class TruffleBaseFeature implements InternalFeature {
         uncachedDispatchField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(LibraryFactory.class), "uncachedDispatch");
         layoutInfoMapField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.object.LayoutImpl"), "LAYOUT_INFO_MAP");
         layoutMapField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.object.LayoutImpl"), "LAYOUT_MAP");
-        libraryFactoryCacheField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch"), "CACHE");
+        libraryFactoryCacheField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(RESOLVED_DISPATCH), "CACHE");
         var exceptionCache = guest.lookupType(Target_com_oracle_truffle_api_staticobject_StaticShape_Builder.ExceptionCache.class);
         JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime(exceptionCache, "Static shape validation runs during image analysis");
         staticShapeExceptionCacheField = JVMCIReflectionUtil.getUniqueDeclaredField(exceptionCache, "cache");
+        imageLayoutsField = JVMCIReflectionUtil.getUniqueDeclaredField(true, layoutMapField.getDeclaringClass(), "imageLayouts");
+        imageDispatchesField = JVMCIReflectionUtil.getUniqueDeclaredField(true, libraryFactoryCacheField.getDeclaringClass(), "imageDispatches");
         if (Options.TruffleCheckPreinitializedFiles.getValue()) {
             var classInitializationSupport = access.getHostVM().getClassInitializationSupport();
             access.registerObjectReachabilityHandler(file -> checkTruffleFile(classInitializationSupport, file), TruffleFile.class);
@@ -833,14 +839,14 @@ public final class TruffleBaseFeature implements InternalFeature {
         GuestTypes guestTypes = config.getImageClassLoader().guestTypes;
 
         if (imageLayoutsField != null) {
-            config.registerFieldValueTransformer(layoutInfoMapField, (_, _) -> new ConcurrentHashMap<>());
-            config.registerFieldValueTransformer(layoutMapField, (_, _) -> new ConcurrentHashMap<>());
+            config.registerFieldValueTransformer(layoutInfoMapField, new NewInstanceFieldValueTransformer());
+            config.registerFieldValueTransformer(layoutMapField, new NewInstanceFieldValueTransformer());
         }
         if (imageDispatchesField != null) {
             // Preserve the builder's maps for eager resolution and cleanup. The runtime gets
             // empty writable maps alongside the immutable direct dispatches.
-            config.registerFieldValueTransformer(libraryFactoryCacheField, (_, _) -> new ConcurrentHashMap<>());
-            config.registerFieldValueTransformer(config.findField(RESOLVED_DISPATCH, "REGISTRY"), (_, _) -> new ConcurrentHashMap<>());
+            config.registerFieldValueTransformer(libraryFactoryCacheField, new NewInstanceFieldValueTransformer());
+            config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(libraryFactoryCacheField.getDeclaringClass(), "REGISTRY"), new NewInstanceFieldValueTransformer());
         }
 
         /* A layered interpreter has no compiler. Do not attach compiler metadata to base-layer hubs. */
@@ -949,9 +955,20 @@ public final class TruffleBaseFeature implements InternalFeature {
                 a.requireAnalysisIteration();
             }
         }
-        access.rescanRoot(layoutInfoMapField, scanReason);
-        access.rescanRoot(layoutMapField, scanReason);
-        access.rescanRoot(libraryFactoryCacheField, scanReason);
+        if (imageLayoutsField != null) {
+            prepareImageCache(imageLayoutsField, "prepareImageLayouts");
+            access.rescanRoot(imageLayoutsField, scanReason);
+        } else {
+            access.rescanRoot(layoutInfoMapField, scanReason);
+            access.rescanRoot(layoutMapField, scanReason);
+        }
+        if (imageDispatchesField != null) {
+            prepareImageCache(imageDispatchesField, "prepareImageDispatches");
+            access.rescanRoot(imageDispatchesField, scanReason);
+        } else {
+            // Older Truffle APIs retain the entire cache.
+            access.rescanRoot(libraryFactoryCacheField, scanReason);
+        }
         // A new invalid factory can be encountered after the validation cache has been scanned.
         access.rescanRoot(staticShapeExceptionCacheField, scanReason);
     }
@@ -1187,6 +1204,11 @@ public final class TruffleBaseFeature implements InternalFeature {
         if (!type.isAbstract() || type.isArray()) {
             pendingExportLibraryReceiverClasses.add(OriginalClassProvider.getOriginalType(type));
         }
+    }
+
+    private static void prepareImageCache(ResolvedJavaField field, String method) {
+        GuestAccess guest = GuestAccess.get();
+        guest.invokeStatic(guest.lookupMethod(field.getDeclaringClass(), method));
     }
 
     private static JavaConstant guestClass(ResolvedJavaType type) {

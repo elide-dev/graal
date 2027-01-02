@@ -86,7 +86,7 @@ public final class JNIReflectionDictionary {
         return MultiLayeredImageSingleton.getAllLayers(JNIReflectionDictionary.class);
     }
 
-    private final EconomicMap<CharSequence, JNIAccessibleClass> classesByName = ImageHeapMap.createNonLayeredMap(JNIAccessibleClass.WRAPPED_CSTRING_EQUIVALENCE);
+    private final EconomicMap<CharSequence, JNIAccessibleClass> classesByName = ImageHeapMap.createNonLayeredMap(JNIAccessibleClass.WRAPPED_CSTRING_EQUIVALENCE, CharSequence::compare);
 
     /**
      * JNI registrations are collected during analysis, before final {@link DynamicHub} type IDs are

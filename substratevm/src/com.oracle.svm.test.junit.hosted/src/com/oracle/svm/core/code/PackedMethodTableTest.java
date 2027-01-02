@@ -30,7 +30,6 @@ import java.nio.ByteOrder;
 import org.junit.Assert;
 import org.junit.Test;
 
-import com.oracle.svm.core.code.CodeInfoEncoder.Encoders;
 import com.oracle.svm.core.code.CodeInfoEncoder.Encoders.Member;
 
 import jdk.graal.compiler.core.common.util.FrequencyEncoder;
@@ -45,10 +44,10 @@ public class PackedMethodTableTest {
         classes.addObject(String.class);
         classes.encodeAll(new Class<?>[3], (a, b) -> a == b ? 0 : a == String.class ? -1 : 1);
 
-        Member first = new Member(null, String.class, "z", "()V", 0);
-        Member second = new Member(null, Object.class, "a", "()V", 0);
-        Member overloaded = new Member(null, Object.class, "a", "(I)V", 0);
-        Member last = new Member(null, Object.class, "a", "(I)V", 1);
+        Member first = new Member(null, "z", "()V", 0);
+        Member second = new Member(null, "a", "()V", 0);
+        Member overloaded = new Member(null, "a", "(I)V", 0);
+        Member last = new Member(null, "a", "(I)V", 1);
         Member[] expected = {null, first, second, overloaded, last};
         for (boolean reverse : new boolean[]{false, true}) {
             FrequencyEncoder<Member> methods = FrequencyEncoder.createEqualityEncoder();
@@ -56,7 +55,7 @@ public class PackedMethodTableTest {
                 methods.addObject(expected[reverse ? expected.length - i - 1 : i]);
             }
             methods.addObject(reverse ? first : last);
-            Assert.assertArrayEquals(expected, methods.encodeAll(new Member[expected.length], Encoders.methodOrder(classes)));
+            Assert.assertArrayEquals(expected, methods.encodeAll(new Member[expected.length], Encoders.methodOrder(m -> classes.getIndex(m == first ? String.class : Object.class))));
             for (int i = 0; i < expected.length; i++) {
                 Assert.assertEquals(i, methods.getIndex(expected[i]));
             }
@@ -93,7 +92,7 @@ public class PackedMethodTableTest {
             Assert.assertEquals(i == 0 ? 0 : 1, PackedMethodTable.nameIndex(entry));
             Assert.assertEquals(offsets[i], PackedMethodTable.signatureOffset(entry));
             int flags = Short.toUnsignedInt(table.getShort(methods.length * Long.BYTES + PackedMethodTable.flagsIndex(entry) * Short.BYTES));
-            Assert.assertEquals(i == 0 ? Encoders.INVALID_METHOD_MODIFIERS : methods[i].flags(), flags);
+            Assert.assertEquals(i == 0 ? FrameSourceInfo.INVALID_METHOD_MODIFIERS : methods[i].flags(), flags);
         }
     }
 
@@ -114,7 +113,7 @@ public class PackedMethodTableTest {
     }
 
     private static Member method(int flags) {
-        return new Member(null, Object.class, "method", "()V", flags);
+        return new Member(null, "method", "()V", flags);
     }
 
     private static Member[] methods(int flagCount) {
@@ -126,14 +125,10 @@ public class PackedMethodTableTest {
     }
 
     private static boolean encode(UnsafeArrayTypeWriter writer, Member[] methods, int[] offsets) {
-        FrequencyEncoder<Class<?>> classes = FrequencyEncoder.createEqualityEncoder();
-        classes.addObject(Encoders.INVALID_CLASS);
-        classes.addObject(Object.class);
-        classes.encodeAll(new Class<?>[2]);
         FrequencyEncoder<String> names = FrequencyEncoder.createEqualityEncoder();
-        names.addObject(Encoders.INVALID_METHOD_NAME);
+        names.addObject(FrameSourceInfo.INVALID_METHOD_NAME);
         names.addObject("method");
         names.encodeAll(new String[2]);
-        return PackedMethodTable.tryEncode(writer, methods, classes, names, offsets);
+        return PackedMethodTable.tryEncode(writer, methods, 2, member -> member == null ? 0 : 1, names, offsets);
     }
 }

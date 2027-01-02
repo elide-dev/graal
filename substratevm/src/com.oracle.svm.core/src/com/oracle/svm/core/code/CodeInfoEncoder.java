@@ -32,6 +32,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.function.ToIntFunction;
 import java.util.stream.Stream;
 
 import org.graalvm.collections.EconomicSet;
@@ -324,7 +325,14 @@ public class CodeInfoEncoder {
         private final FrequencyEncoder<Member> methods;
         private Member[] encodedMethods;
 
+        private final Comparator<ResolvedJavaType> classOrder;
+
         public Encoders(boolean imageCode, Consumer<ResolvedJavaType> classVerifier, boolean forceEncodeAllMethodMetadata) {
+            this(imageCode, classVerifier, forceEncodeAllMethodMetadata, null);
+        }
+
+        public Encoders(boolean imageCode, Consumer<ResolvedJavaType> classVerifier, boolean forceEncodeAllMethodMetadata, Comparator<ResolvedJavaType> classOrder) {
+            this.classOrder = classOrder;
             this.imageCode = imageCode;
             this.objectConstants = FrequencyEncoder.createEqualityEncoder();
 
@@ -392,7 +400,7 @@ public class CodeInfoEncoder {
          */
         @Platforms(Platform.HOSTED_ONLY.class)
         public Class<?>[] encodeClasses() {
-            encodedClasses = encodeArray(classes, ResolvedJavaType[]::new);
+            encodedClasses = classes.encodeAll(new ResolvedJavaType[classes.getLength()], classOrder);
             if (GuestAccess.get().isFullyIsolated()) {
                 return null;
             }
@@ -411,8 +419,8 @@ public class CodeInfoEncoder {
             return new Encodings(
                             encodeArray(objectConstants, JavaConstant[]::new),
                             classTable,
-                            encodeArray(memberNames, String[]::new),
-                            encodeArray(otherStrings, String[]::new));
+                            encodeStrings(memberNames),
+                            encodeStrings(otherStrings));
         }
 
         private int methodTableEntryCount() {
@@ -458,8 +466,8 @@ public class CodeInfoEncoder {
             return encoder.encodeAll(array);
         }
 
-        static Comparator<Member> methodOrder(FrequencyEncoder<Class<?>> classes) {
-            return Comparator.comparingInt((Member m) -> classes.getIndex(m.clazz()))
+        static Comparator<Member> methodOrder(ToIntFunction<Member> classIndex) {
+            return Comparator.comparingInt(classIndex)
                             .thenComparing(Member::name)
                             .thenComparing(Member::signature, Comparator.nullsFirst(String::compareTo))
                             .thenComparingInt(Member::flags)
@@ -493,7 +501,7 @@ public class CodeInfoEncoder {
              * distinguish compiler variants that share the same source-level method name.
              * FrequencyEncoder reserves the null entry at index zero.
              */
-            encodedMethods = methods.encodeAll(new Member[methods.getLength()], methodOrder(classes));
+            encodedMethods = methods.encodeAll(new Member[methods.getLength()], methodOrder(m -> classIndex(m.method().getDeclaringClass())));
 
             /*
              * With signatures, the entries are followed by an optional dictionary of flags, the
@@ -519,11 +527,16 @@ public class CodeInfoEncoder {
             final boolean shortSignatureOffsets = signatureOffsets != null && signatureRecordsLength <= 0xffff;
             UnsafeArrayTypeWriter writer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
             assert encodedMethods[0] == null : "id 0 must mean invalid";
-            encodeMethod(writer, null, FrameSourceInfo.INVALID_METHOD_NAME, 0, FrameSourceInfo.INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
-            for (int id = 1; id < encodedMethods.length; id++) {
-                encodeMethod(writer, encodedMethods[id].method().getDeclaringClass(), encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags,
-                                shortClassIndexes,
-                                shortNameIndexes, shortSignatureOffsets);
+            boolean packed = SubstrateUtil.HOSTED && signatureOffsets != null && Options.PackJFRMethodTable.getValue() &&
+                            PackedMethodTable.tryEncode(writer, encodedMethods, classes.getLength(),
+                                            member -> classIndex(member == null ? null : member.method().getDeclaringClass()), memberNames, signatureOffsets);
+            if (!packed) {
+                encodeMethod(writer, null, FrameSourceInfo.INVALID_METHOD_NAME, 0, FrameSourceInfo.INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
+                for (int id = 1; id < encodedMethods.length; id++) {
+                    encodeMethod(writer, encodedMethods[id].method().getDeclaringClass(), encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags,
+                                    shortClassIndexes,
+                                    shortNameIndexes, shortSignatureOffsets);
+                }
             }
             if (!shouldEncodeMethodSignatureAndModifiers()) {
                 encodeMethodFlags(writer);

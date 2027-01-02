@@ -417,7 +417,22 @@ public class ModuleLayerFeature implements InternalFeature {
         }
         /* Only scan the value if module support is enabled and bootLayer field is reachable. */
         if (isolated == null) {
-            accessImpl.registerReachabilityHandler((a) -> accessImpl.rescanObject(runtimeBootLayer, scanReason), ReflectionUtil.lookupField(RuntimeBootLayer.class, "bootLayer"));
+            accessImpl.registerReachabilityHandler(a -> {
+                accessImpl.rescanObject(runtimeBootLayer, scanReason);
+                /*
+                 * A single prototype lets graph strengthening mistake its configuration, name index
+                 * or readability graph for a unique constant. The actual boot configuration is built
+                 * after analysis. Scan a second layer with an independent configuration so that the
+                 * analysis sees distinct identities all the way from ModuleLayer.cf to the resolved
+                 * modules. Neither prototype is installed in the runtime image.
+                 */
+                var minimal = Configuration.empty().resolve(ModuleFinder.ofSystem(), ModuleFinder.of(), Set.of("java.base"));
+                try {
+                    accessImpl.rescanObject(moduleLayerFeatureUtils.createNewModuleLayerInstance(minimal), scanReason);
+                } catch (ReflectiveOperationException ex) {
+                    throw VMError.shouldNotReachHere(ex);
+                }
+            }, ReflectionUtil.lookupField(RuntimeBootLayer.class, "bootLayer"));
         }
         return runtimeBootLayer;
     }
@@ -783,6 +798,12 @@ public class ModuleLayerFeature implements InternalFeature {
             }
             ServicesCatalog servicesCatalog = synthesizeRuntimeModuleLayerServicesCatalog(nameToModule);
             patchRuntimeModuleLayer(accessImpl, runtimeModuleLayer, nameToModule, parentLayers, servicesCatalog);
+            if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+                // Keep the layer's lookup map intact. Only replace the JDK's cached Set.copyOf
+                // result, which otherwise stores modules in identity-hash order.
+                Set<Module> modules = runtimeModuleLayer.modules();
+                moduleLayerFeatureUtils.moduleLayerModulesField.set(runtimeModuleLayer, new ModuleTargetSet(modules, moduleLayerFeatureUtils.moduleOrder));
+            }
             rescanRuntimeField(accessImpl, runtimeModuleLayer, moduleLayerFeatureUtils.moduleLayerModulesField);
             return runtimeModuleLayer;
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException ex) {
