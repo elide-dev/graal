@@ -11,13 +11,15 @@ WINDOW = 65536
 MAGIC = "elide-prefault 2"
 
 
-def matched_objects(report):
+def read_layout(report):
+    limit = 0
     result = {}
     with report.open() as stream:
         header = next(stream).rstrip().split("\t")
         columns = [header.index(k) for k in ("priority", "offset", "size", "partition", "domain")]
         for line in stream:
             row = line.rstrip("\n").split("\t")
+            limit = max(limit, int(row[columns[1]]) + int(row[columns[2]]))
             rank = int(row[columns[0]])
             if rank == -1:
                 continue
@@ -25,7 +27,7 @@ def matched_objects(report):
             if rank < 0 or rank in result or int(offset) < 0 or int(size) <= 0:
                 raise ValueError("Expected unique priorities and valid ranges in the final report")
             result[rank] = (int(offset), int(size), partition, domain)
-    return result
+    return result, limit
 
 
 def select_windows(objects, stream, workloads, budget):
@@ -65,6 +67,35 @@ def select_windows(objects, stream, workloads, budget):
     return sorted(win * WINDOW for win in shared[:budget])
 
 
+def calibrate(planned, traces, budget, limit):
+    """Fill spare slots with read windows shared by traces from this exact linked image."""
+    times = defaultdict(list)
+    for path in traces:
+        first = {}
+        duration = 1
+        with path.open() as stream:
+            for number, line in enumerate(stream, 1):
+                if not line.strip() or line.startswith("#"):
+                    continue
+                start, length, reads, writes, tick, last = map(int, line.split())
+                end = start + length
+                if min(start, reads, writes, tick) < 0 or length <= 0 or not reads + writes or last < tick or end > limit:
+                    raise ValueError(f"Invalid or out-of-heap calibration access in {path} at line {number}")
+                duration = max(duration, last)
+                if reads:
+                    for win in range(start // WINDOW, (end - 1) // WINDOW + 1):
+                        first[win] = min(tick, first.get(win, tick))
+        if not first:
+            raise ValueError(f"No heap reads in {path}")
+        for win, tick in first.items():
+            times[win * WINDOW].append(Fraction(tick, duration))
+
+    suggested = set(planned)
+    extra = [off for off, phases in times.items() if len(phases) == len(traces) and off not in suggested]
+    extra.sort(key=lambda off: (max(times[off]), sum(times[off]), off))
+    return sorted(planned + extra[:budget - len(planned)])
+
+
 def render(size, windows, existing=None):
     header = f"{MAGIC} {size}"
     text = set()
@@ -94,17 +125,21 @@ if __name__ == "__main__":
     parser.add_argument("--text-profile", type=Path, help="Retain text offsets recorded on this executable")
     parser.add_argument("--workload", type=int, action="append", help="Intersect these training IDs (default all)")
     parser.add_argument("--budget", type=int, default=128, help="Maximum number of 64 KiB heap windows")
+    parser.add_argument("--calibrate", type=Path, action="append", default=[],
+                        help="Fill unused budget with reads shared by these traces from the final binary")
     args = parser.parse_args()
-    objects = matched_objects(args.report)
+    objects, limit = read_layout(args.report)
     with args.hints.open() as hints:
         offsets = select_windows(objects, hints, set(args.workload or []), args.budget)
+    if args.calibrate:
+        offsets = calibrate(offsets, args.calibrate, args.budget, limit)
     size = args.executable.stat().st_size
     if args.text_profile:
         with args.text_profile.open() as existing:
             result = render(size, offsets, existing)
     else:
         result = render(size, offsets)
-    if args.output.resolve() in {path.resolve() for path in (args.executable, args.report, args.hints)}:
+    if args.output.resolve() in {path.resolve() for path in (args.executable, args.report, args.hints, *args.calibrate)}:
         parser.error("Use a separate output file for the sidecar")
     args.output.write_text(result)
     print(f"Selected {len(offsets)} heap windows from {len(objects)} matched priorities")

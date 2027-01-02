@@ -34,6 +34,19 @@ public final class LinkedUpcalls {
         return value * 2;
     }
 
+    // Equal String hashes and identical descriptors must still resolve distinct direct targets.
+    public static long scaleAa(long value) {
+        return value * 3;
+    }
+
+    public static long scaleBB(long value) {
+        return value * 4;
+    }
+
+    private static MethodHandle scale(String name) throws ReflectiveOperationException {
+        return MethodHandles.lookup().findStatic(LinkedUpcalls.class, name, TYPE);
+    }
+
     private static MethodHandle receiver() throws ReflectiveOperationException {
         return MethodHandles.lookup().findVirtual(Receiver.class, "apply", TYPE);
     }
@@ -50,6 +63,8 @@ public final class LinkedUpcalls {
             foreign.registerForDowncall(condition, DESC);
             try {
                 foreign.registerForDirectUpcall(condition, direct(), DESC);
+                foreign.registerForDirectUpcall(condition, scale("scaleAa"), DESC);
+                foreign.registerForDirectUpcall(condition, scale("scaleBB"), DESC);
                 foreign.registerForDirectUpcall(condition, receiver(), DESC);
             } catch (ReflectiveOperationException e) {
                 throw new AssertionError(e);
@@ -77,6 +92,12 @@ public final class LinkedUpcalls {
         MethodHandle call = linker.downcallHandle(DESC);
         MethodHandle instance = receiver();
         MethodHandle target = direct();
+        try (Arena collision = Arena.ofConfined()) {
+            MemorySegment a = linker.upcallStub(scale("scaleAa"), DESC, collision);
+            MemorySegment b = linker.upcallStub(scale("scaleBB"), DESC, collision);
+            check(call, a, 51);
+            check(call, b, 68);
+        }
         List<String> before = executableMaps();
         try (Arena persistent = Arena.ofShared()) {
             MemorySegment first = linker.upcallStub(target, DESC, persistent);

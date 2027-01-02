@@ -1330,6 +1330,11 @@ public final class NativeImageHeap implements ImageHeap {
             return clazz;
         }
 
+        /** The type represented by a hub constant belongs to the hosted universe. */
+        public ResolvedJavaType getRepresentedType() {
+            return isDynamicHub() ? hConstantReflection.asJavaType(constant) : null;
+        }
+
         public ImageHeapConstant getConstant() {
             return constant;
         }

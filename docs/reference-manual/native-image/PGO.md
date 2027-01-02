@@ -198,6 +198,18 @@ Use `--budget` to change the limit. Repeat `--workload` with zero-based IDs to i
 For example, `--workload 0` selects the JavaScript workload in this example.
 The tool emits a single Elide version 2 profile. The launcher loads the sidecar next to the executable and replays offsets in address order when its resource checks permit.
 
+To fill unused budget after linking, collect heap-relative training traces on the final executable.
+Pass one `--calibrate` argument per trace using the same six-column format as the placement traces.
+
+```shell
+python3 ci/elide/heap-prefault.py ordered.tsv hints.tsv dist/elide --workload 0 --calibrate final-startup.tsv --calibrate final-objects.tsv --output dist/elide.prefault
+```
+
+Calibration keeps the planned windows and adds only windows read in every calibration trace.
+It orders the additional candidates by first access relative to each trace duration and breaks ties by address.
+Use traces from the exact executable being profiled. Range checks cannot detect another executable with a similar layout.
+Keep separate workloads for evaluating coverage and launch time.
+
 Generated heap hints request reads only.
 To retain existing text offsets, pass `--text-profile` with a profile recorded on this exact executable.
 This replaces previous heap reads and writes. Keep the original profile for comparison.

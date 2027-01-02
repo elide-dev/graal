@@ -27,6 +27,7 @@ package com.oracle.svm.guest.staging.reflect.serialize;
 
 import java.io.Serializable;
 import java.lang.reflect.Modifier;
+import java.util.Comparator;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.MapCursor;
@@ -200,8 +201,8 @@ public class SerializationRegistry {
 
     public void replaceHubKeyWithTypeID() {
         VMError.guarantee(!classes.isSealed() && !constructorAccessors.isSealed(), "The maps should only be replaced once");
-        classes.seal();
-        constructorAccessors.seal();
+        classes.seal(Integer::compare);
+        constructorAccessors.seal(Comparator.comparingInt(SerializationLookupKey::declaringClassId).thenComparingInt(SerializationLookupKey::targetConstructorClassId));
     }
 
     private static SerializationLookupKey replaceSerializationLookupKey(HostedSerializationLookupKey key) {

@@ -33,7 +33,6 @@ import java.util.Map;
 import java.util.function.ToIntFunction;
 
 import com.oracle.svm.core.image.ImageHeapObject;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.util.GuestAccess;
@@ -173,18 +172,21 @@ final class ImageHeapObjectPlan {
     // Isolated heap objects must never be unwrapped as arbitrary builder objects. Copy only
     // the stable values used by the layout profile, leaving other objects identified by shape.
     private static Object profileValue(ImageHeapObject object) {
-        if (!(object instanceof NativeImageHeap.ObjectInfo) || !GuestAccess.get().isFullyIsolated()) {
+        if (!(object instanceof NativeImageHeap.ObjectInfo info)) {
             return object.getObject();
         }
-        JavaConstant constant = isolatedConstant(object);
+        if (info.isDynamicHub()) {
+            return info.getRepresentedType();
+        }
+        if (!GuestAccess.get().isFullyIsolated()) {
+            return object.getObject();
+        }
+        JavaConstant constant = info.getConstant().getHostedObject();
         if (constant == null || constant.isNull()) {
             return null;
         }
         GuestAccess guest = GuestAccess.get();
         var reflection = guest.getProviders().getConstantReflection();
-        if (object.isDynamicHub()) {
-            return reflection.asJavaType(constant);
-        }
         return switch (typeName(object)) {
             case "java.lang.String" -> guest.asHostString(constant);
             case "java.lang.Integer", "java.lang.Long" -> reflection.unboxPrimitive(constant).asBoxedPrimitive();
@@ -254,9 +256,6 @@ final class ImageHeapObjectPlan {
             if (current.isDynamicHub() && value instanceof ResolvedJavaType hubType) {
                 return mix(h, normalized(hubType.toClassName()));
             }
-            if (current.isDynamicHub() && value instanceof DynamicHub hub) {
-                return mix(h, normalized(hub.getName()));
-            }
             if (value instanceof String text) {
                 return mix(h, text);
             }
@@ -324,8 +323,6 @@ final class ImageHeapObjectPlan {
                 layout = mix(layout, s);
             } else if (object.isDynamicHub() && value instanceof ResolvedJavaType hubType && !hubType.isHidden()) {
                 layout = mix(layout, hubType.toClassName());
-            } else if (object.isDynamicHub() && value instanceof DynamicHub hub && !hub.isHidden()) {
-                layout = mix(layout, hub.getName());
             } else {
                 String key = mapKey(object);
                 if (key != null) {

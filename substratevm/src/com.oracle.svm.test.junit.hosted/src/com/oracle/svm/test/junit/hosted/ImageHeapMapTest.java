@@ -42,9 +42,27 @@ import org.junit.Test;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
 import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
+import com.oracle.svm.guest.staging.util.DeferredKeyMap;
 import com.oracle.svm.guest.staging.util.ImageHeapMap.HostedImageHeapMap;
 
 public class ImageHeapMapTest {
+    @Test
+    public void sealByConvertedKey() {
+        var map = new DeferredKeyMap<String, Integer, String>(Integer::valueOf);
+        map.putHosted("10", "first");
+        map.putHosted("2", "second");
+        map.putHosted("010", "last");
+        map.seal(Integer::compare);
+        var entries = map.getRuntimeEntries();
+        var keys = new ArrayList<Integer>();
+        while (entries.advance()) {
+            keys.add(entries.getKey());
+        }
+        assertEquals(List.of(2, 10), keys);
+        assertEquals("last", map.getRuntime(10));
+        assertEquals("second", map.getRuntime(2));
+    }
+
     @Test
     public void orderedSnapshotsIncludeEarlierKeysFromLaterRounds() {
         var snapshot = EconomicMap.<Object, Object> create();

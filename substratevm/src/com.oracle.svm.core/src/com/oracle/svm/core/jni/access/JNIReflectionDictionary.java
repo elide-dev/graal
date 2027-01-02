@@ -215,7 +215,7 @@ public final class JNIReflectionDictionary {
 
     @Platforms(HOSTED_ONLY.class)
     public void seal() {
-        classes.seal();
+        classes.seal(Integer::compare);
     }
 
     private boolean isSealed() {

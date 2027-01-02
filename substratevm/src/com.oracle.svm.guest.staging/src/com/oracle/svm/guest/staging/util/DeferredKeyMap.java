@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.guest.staging.util;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.function.Function;
 
 import org.graalvm.collections.EconomicMap;
@@ -104,11 +106,33 @@ public final class DeferredKeyMap<H, R, V> {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public void seal() {
+        seal(null);
+    }
+
+    /**
+     * Order the image entries by converted key once stable runtime IDs are available. The stable
+     * sort retains the original last-write-wins behavior for duplicate converted keys.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void seal(Comparator<? super R> order) {
         VMError.guarantee(hostedMap != null && runtimeMap == null, "The map should only be sealed once");
         runtimeMap = EconomicMap.create();
         MapCursor<H, V> cursor = hostedMap.getEntries();
-        while (cursor.advance()) {
-            runtimeMap.put(runtimeKeyConverter.apply(cursor.getKey()), cursor.getValue());
+        if (order == null) {
+            while (cursor.advance()) {
+                runtimeMap.put(runtimeKeyConverter.apply(cursor.getKey()), cursor.getValue());
+            }
+        } else {
+            record Entry<K, T>(K key, T value) {
+            }
+            var entries = new ArrayList<Entry<R, V>>(hostedMap.size());
+            while (cursor.advance()) {
+                entries.add(new Entry<>(runtimeKeyConverter.apply(cursor.getKey()), cursor.getValue()));
+            }
+            entries.sort((a, b) -> order.compare(a.key(), b.key()));
+            for (var entry : entries) {
+                runtimeMap.put(entry.key(), entry.value());
+            }
         }
         hostedMap = null;
         runtimeKeyConverter = null;

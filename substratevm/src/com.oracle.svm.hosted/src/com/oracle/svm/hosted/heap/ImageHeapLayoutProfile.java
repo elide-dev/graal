@@ -110,7 +110,7 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         Map<String, ImageHeapObject> candidates = new HashMap<>();
         Set<String> duplicates = new HashSet<>();
         for (var obj : heap.getObjects()) {
-            var type = obj.isDynamicHub() ? heap.hConstantReflection.asJavaType(obj.getConstant()) : null;
+            var type = obj.getRepresentedType();
             if (type != null && !type.isHidden()) {
                 String name = type.toClassName();
                 if (sizes.containsKey(name) && candidates.put(name, obj) != null) {
@@ -255,7 +255,7 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
             for (var obj : heap.getObjects()) {
                 long offset = obj.getOffset();
                 long relative = offset - layout.getStartOffset();
-                var type = obj.isDynamicHub() ? heap.hConstantReflection.asJavaType(obj.getConstant()) : null;
+                var type = obj.getRepresentedType();
                 String name = type == null ? "" : type.toClassName();
                 var entry = profile.entries.get(obj);
                 String identity = entry == null ? "\t-1\t" : Long.toHexString(entry.layout()) + "\t" + entry.id() + "\t" + Long.toHexString(entry.domain());
