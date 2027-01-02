@@ -45,7 +45,6 @@ import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.image.ImageHeapPartition;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.pgo.profiles.PGOProfilesLookup;
@@ -96,9 +95,10 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         }
         Map<String, ImageHeapObject> candidates = new HashMap<>();
         Set<String> duplicates = new HashSet<>();
-        for (ImageHeapObject obj : heap.getObjects()) {
-            if (obj.getObjectClass() == Class.class && obj.getObject() instanceof DynamicHub hub && !hub.isHidden()) {
-                String name = hub.getName();
+        for (var obj : heap.getObjects()) {
+            var type = obj.isDynamicHub() ? heap.hConstantReflection.asJavaType(obj.getConstant()) : null;
+            if (type != null && !type.isHidden()) {
+                String name = type.toClassName();
                 if (sizes.containsKey(name) && candidates.put(name, obj) != null) {
                     duplicates.add(name);
                 }
@@ -138,13 +138,13 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         if (Options.ImageHeapLayoutReport.getValue() != null) {
             for (int i = 0; i < objects.size(); i++) {
                 ImageHeapObject obj = objects.get(i);
-                if (obj.getObjectClass() == Class.class) {
+                if (obj.isDynamicHub()) {
                     originalRanks.put(obj, i);
                 }
             }
         }
         if (!selected.isEmpty()) {
-            exchanges += pack(objects, primary, o -> o.getObjectClass() == Class.class, ImageHeapObject::getSize, selected::contains);
+            exchanges += pack(objects, primary, ImageHeapObject::isDynamicHub, ImageHeapObject::getSize, selected::contains);
         }
     }
 
@@ -211,12 +211,13 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         int pageSize = SubstrateOptions.getPageSize();
         try (var writer = Files.newBufferedWriter(Path.of(path))) {
             writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\n");
-            for (ImageHeapObject obj : heap.getObjects()) {
+            for (var obj : heap.getObjects()) {
                 long offset = obj.getOffset();
                 long relative = offset - layout.getStartOffset();
-                String name = obj.getObjectClass() == Class.class && obj.getObject() instanceof DynamicHub hub ? hub.getName() : "";
+                var type = obj.isDynamicHub() ? heap.hConstantReflection.asJavaType(obj.getConstant()) : null;
+                String name = type == null ? "" : type.toClassName();
                 writer.write(relative + "\t" + obj.getSize() + "\t" + relative / pageSize + "\t" + obj.getPartition().getName() + "\t" + obj.getPartition().isWritable() + "\t" +
-                                layout.isReadOnlyRelocatable(offset) + "\t" + layout.isWritablePatched(offset) + "\t" + obj.getObjectClass().getName() + "\t" + name + "\t" +
+                                layout.isReadOnlyRelocatable(offset) + "\t" + layout.isWritablePatched(offset) + "\t" + obj.getObjectType().toClassName() + "\t" + name + "\t" +
                                 profile.originalRanks.getOrDefault(obj, -1) + "\t" + profile.selected.contains(obj) + "\n");
             }
         } catch (IOException e) {
