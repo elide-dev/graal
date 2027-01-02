@@ -49,7 +49,9 @@ import java.lang.invoke.VarHandle;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -88,6 +90,13 @@ final class LayoutImpl {
         this.allowedImplicitCasts = allowedImplicitCasts;
         this.objectFields = layoutInfo.objectFields;
         this.primitiveFields = layoutInfo.primitiveFields;
+    }
+
+    private LayoutImpl(LayoutImpl template, int allowedImplicitCasts) {
+        this.clazz = template.clazz;
+        this.allowedImplicitCasts = allowedImplicitCasts;
+        this.objectFields = template.objectFields;
+        this.primitiveFields = template.primitiveFields;
     }
 
     public Class<? extends DynamicObject> getType() {
@@ -133,6 +142,7 @@ final class LayoutImpl {
     @Platforms(Platform.HOSTED_ONLY.class)
     static void resetNativeImageState() {
         assert ImageInfo.inImageBuildtimeCode() : "Only supported during image generation";
+        imageLayouts = null;
         LAYOUT_MAP.clear();
         LAYOUT_INFO_MAP.clear();
     }
@@ -157,6 +167,59 @@ final class LayoutImpl {
      * @implNote this field is looked up reflectively by TruffleBaseFeature.
      */
     static final Map<LayoutImpl.Key, LayoutImpl> LAYOUT_MAP = new ConcurrentHashMap<>();
+
+    // Populated reflectively by TruffleBaseFeature. Older builders retain the two maps.
+    private static volatile LayoutImpl[] imageLayouts;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static void prepareImageLayouts() {
+        Comparator<Class<?>> byClass = Comparator.comparing((Class<?> type) -> type.getName()).
+                        thenComparing(type -> type.getModule().getName(), Comparator.nullsFirst(Comparator.naturalOrder())).
+                        thenComparing(type -> type.getClassLoader() == null ? "" : type.getClassLoader().getClass().getName()).
+                        thenComparing(type -> type.getClassLoader() == null ? null : type.getClassLoader().getName(), Comparator.nullsFirst(Comparator.naturalOrder()));
+        LayoutImpl[] layouts = LAYOUT_MAP.values().toArray(LayoutImpl[]::new);
+        Arrays.sort(layouts, Comparator.comparing((LayoutImpl layout) -> layout.clazz, byClass).thenComparingInt(layout -> layout.allowedImplicitCasts));
+        if (!Arrays.equals(imageLayouts, layouts)) {
+            imageLayouts = layouts;
+        }
+    }
+
+    private static LayoutImpl findImageLayout(LayoutImpl[] layouts, Class<?> clazz, int flags) {
+        String name = clazz.getName();
+        int low = 0;
+        int high = layouts.length;
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (layouts[mid].clazz.getName().compareTo(name) < 0) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        // Different class loaders can define the same name. Only cast variants may share fields.
+        LayoutImpl template = null;
+        for (int i = low; i < layouts.length && layouts[i].clazz.getName().equals(name); i++) {
+            LayoutImpl layout = layouts[i];
+            if (layout.clazz == clazz) {
+                if (layout.allowedImplicitCasts == flags) {
+                    return layout;
+                }
+                template = layout;
+            }
+        }
+        if (template == null) {
+            throw new IllegalStateException("Layout not initialized ahead-of-time: " + clazz);
+        }
+        // A new cast combination needs the same fields as the preinitialized layout.
+        Key key = new Key(template.clazz, flags);
+        LayoutImpl existing = LAYOUT_MAP.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        LayoutImpl variant = new LayoutImpl(template, flags);
+        existing = LAYOUT_MAP.putIfAbsent(key, variant);
+        return existing == null ? variant : existing;
+    }
 
     record Key(
                     Class<? extends DynamicObject> type,
@@ -187,6 +250,12 @@ final class LayoutImpl {
 
     private static LayoutImpl getOrCreateLayout(Class<? extends DynamicObject> clazz, MethodHandles.Lookup layoutLookup, int implicitCastFlags) {
         Objects.requireNonNull(clazz, "DynamicObject layout class");
+        if (ImageInfo.inImageRuntimeCode()) {
+            LayoutImpl[] layouts = imageLayouts;
+            if (layouts != null) {
+                return findImageLayout(layouts, clazz, implicitCastFlags);
+            }
+        }
         Key key = new Key(clazz, implicitCastFlags);
         LayoutImpl layout = LAYOUT_MAP.get(key);
         if (layout != null) {

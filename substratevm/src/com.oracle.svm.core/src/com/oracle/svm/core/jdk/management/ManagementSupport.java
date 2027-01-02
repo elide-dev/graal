@@ -29,11 +29,8 @@ import java.lang.management.OperatingSystemMXBean;
 import java.lang.management.PlatformManagedObject;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -183,8 +180,8 @@ public final class ManagementSupport implements ThreadListener {
     }
 
     public Set<Class<? extends PlatformManagedObject>> getPlatformManagementInterfaces() {
-        Set<Class<? extends PlatformManagedObject>> result = new HashSet<>(mxBeans.classToObject.keySet()); // noEconomicSet(substitution)
-        result.addAll(GCRelatedMXBeans.mxBeans().classToObject.keySet());
+        Set<Class<? extends PlatformManagedObject>> result = new HashSet<>(mxBeans.interfaces); // noEconomicSet(substitution)
+        result.addAll(GCRelatedMXBeans.mxBeans().interfaces);
         return Collections.unmodifiableSet(result);
     }
 
@@ -340,8 +337,8 @@ public final class ManagementSupport implements ThreadListener {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public boolean verifyNoOverlappingMxBeans() {
-        Set<Class<? extends PlatformManagedObject>> overlapping = new HashSet<>(mxBeans.classToObject.keySet());  // noEconomicSet(retainAll)
-        overlapping.retainAll(GCRelatedMXBeans.mxBeans().classToObject.keySet());
+        Set<Class<? extends PlatformManagedObject>> overlapping = new HashSet<>(mxBeans.interfaces);  // noEconomicSet(retainAll)
+        overlapping.retainAll(GCRelatedMXBeans.mxBeans().interfaces);
         return overlapping.isEmpty();
     }
 
@@ -373,21 +370,52 @@ public final class ManagementSupport implements ThreadListener {
          * zero-or-more interfaces. Note that the list can be empty, denoting that the key is a
          * valid platform interface that can be queried but no implementations are registered.
          */
-        private final Map<Class<? extends PlatformManagedObject>, Object> classToObject = new HashMap<>();
+        private final List<Class<? extends PlatformManagedObject>> interfaces = new ArrayList<>();
+        private final List<Object> values = new ArrayList<>();
 
         /** All {@link PlatformManagedObject} as a flat set (no structure, no duplicates). */
-        private final Set<PlatformManagedObject> objects = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final List<PlatformManagedObject> objects = new ArrayList<>();
 
         @Platforms(Platform.HOSTED_ONLY.class)
         public MXBeans() {
         }
 
         public Object get(Class<? extends PlatformManagedObject> clazz) {
-            return classToObject.get(clazz);
+            int index = interfaces.indexOf(clazz);
+            return index < 0 ? null : values.get(index);
+        }
+
+        // The small registry is populated only during image building. Keep interface names sorted
+        // without relying on their order for identity or changing the order within bean lists.
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private void put(Class<? extends PlatformManagedObject> clazz, Object value) {
+            int index = interfaces.indexOf(clazz);
+            if (index >= 0) {
+                values.set(index, value);
+                return;
+            }
+            index = 0;
+            while (index < interfaces.size() && interfaces.get(index).getName().compareTo(clazz.getName()) <= 0) {
+                index++;
+            }
+            interfaces.add(index, clazz);
+            values.add(index, value);
         }
 
         public boolean contains(PlatformManagedObject object) {
-            return objects.contains(object);
+            for (int i = 0; i < objects.size(); i++) {
+                if (objects.get(i) == object) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private void addObject(PlatformManagedObject object) {
+            if (!contains(object)) {
+                objects.add(object);
+            }
         }
 
         /**
@@ -408,12 +436,12 @@ public final class ManagementSupport implements ThreadListener {
                 }
             }
 
-            Object existing = classToObject.get(clazz);
+            Object existing = get(clazz);
             if (existing != null) {
                 throw UserError.abort("PlatformManagedObject already registered: %s", clazz.getName());
             }
-            classToObject.put(clazz, object);
-            objects.add(object);
+            put(clazz, object);
+            addObject(object);
         }
 
         /**
@@ -436,7 +464,7 @@ public final class ManagementSupport implements ThreadListener {
                 }
             }
 
-            Object existing = classToObject.get(clazz);
+            Object existing = get(clazz);
             if (existing instanceof PlatformManagedObject) {
                 throw UserError.abort("PlatformManagedObject already registered as a singleton: %s", clazz.getName());
             }
@@ -448,8 +476,8 @@ public final class ManagementSupport implements ThreadListener {
             newList.addAll(beans);
             newList.trimToSize();
 
-            classToObject.put(clazz, Collections.unmodifiableList(newList));
-            this.objects.addAll(beans);
+            put(clazz, Collections.unmodifiableList(newList));
+            beans.forEach(this::addObject);
         }
     }
 }
