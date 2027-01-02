@@ -58,6 +58,7 @@ import org.graalvm.nativeimage.impl.RuntimeResourceSupport;
 import com.oracle.svm.core.ClassLoaderSupport;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.metadata.MetadataTracer;
+import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
@@ -236,7 +237,8 @@ public class LocalizationSupport {
 
         for (Locale locale : candidateLocales) {
             String bundleWithLocale = jdkBundle ? strategy.toBundleName(baseName, locale) : control.toBundleName(baseName, locale);
-            RuntimeReflection.registerClassLookup(bundleWithLocale);
+            // Use one key even when concurrent root-locale lookups construct equal bundle names.
+            RuntimeReflection.registerClassLookup(HostedStringDeduplication.singleton().deduplicate(bundleWithLocale, true));
             Class<?> bundleClass = ReflectionUtil.lookupClass(true, bundleWithLocale);
             if (bundleClass != null) {
                 registerNullaryConstructor(bundleClass);
@@ -246,7 +248,7 @@ public class LocalizationSupport {
             if (jdkBundle) {
                 String otherBundleName = Bundles.toOtherBundleName(baseName, bundleWithLocale, locale);
                 if (!otherBundleName.equals(bundleWithLocale)) {
-                    RuntimeReflection.registerClassLookup(otherBundleName);
+                    RuntimeReflection.registerClassLookup(HostedStringDeduplication.singleton().deduplicate(otherBundleName, true));
                 }
             }
         }
@@ -320,7 +322,8 @@ public class LocalizationSupport {
     public void registerBundleLookup(AccessCondition condition, String baseName, boolean preserved) {
         RuntimeDynamicAccessMetadata current = registeredBundles.get(baseName);
         boolean newPreserved = preserved || current != null && current.isPreserved();
-        registeredBundles.put(baseName, RuntimeDynamicAccessMetadata.addCondition(current, condition, true).withPreserved(newPreserved));
+        String key = HostedStringDeduplication.singleton().deduplicate(baseName, true);
+        registeredBundles.put(key, RuntimeDynamicAccessMetadata.addCondition(current, condition, true).withPreserved(newPreserved));
     }
 
     public static boolean isRegisteredBundleLookup(String baseName, Locale locale, Object controlOrStrategy) {
