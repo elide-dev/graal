@@ -509,6 +509,20 @@ public class CompileQueue {
 
             assert suitesNotCreated();
             createSuites();
+            if (Boolean.getBoolean("svm.diagnostics.traceHostedSuites")) {
+                // Compare the actual regular suite to the application option, independent of
+                // the runner's folded optimization level and the progress banner.
+                boolean economy = SubstrateOptions.useEconomyCompilerConfig(HostedOptionValues.singleton().get());
+                VMError.guarantee(economy == (regularSuites.getHighTier().findPhase(EconomyMarkFixReadsPhase.class) != null),
+                                "Regular compiler suite does not match the requested optimization level");
+                tracePhases("high", regularSuites.getHighTier().getPhases());
+                tracePhases("mid", regularSuites.getMidTier().getPhases());
+                tracePhases("low", regularSuites.getLowTier().getPhases());
+                tracePhases("pre-allocation", regularLIRSuites.getPreAllocationOptimizationStage().getPhases());
+                tracePhases("allocation", regularLIRSuites.getAllocationStage().getPhases());
+                tracePhases("post-allocation", regularLIRSuites.getPostAllocationOptimizationStage().getPhases());
+                tracePhases("final", regularLIRSuites.getFinalCodeAnalysisStage().getPhases());
+            }
             try (ProgressReporter.ReporterClosable _ = reporter.printCompiling()) {
                 notifyBeforeCompile();
                 bitcode = CFunctionLinkages.singleton().bitcode;
@@ -547,6 +561,10 @@ public class CompileQueue {
         RestrictHeapAccessAnnotationChecker.check(debug, universe, universe.getMethods());
     }
 
+    private static void tracePhases(String stage, List<?> phases) {
+        LogUtils.info("Hosted compiler %s %s", stage, phases.stream().map(phase -> phase.getClass().getSimpleName()).toList());
+    }
+
     private boolean suitesNotCreated() {
         return regularSuites == null && deoptTargetLIRSuites == null && fallbackSuites == null && fallbackDeoptTargetSuites == null && regularLIRSuites == null && deoptTargetSuites == null &&
                         fallbackLIRSuites == null && fallbackDeoptTargetLIRSuites == null;
@@ -570,7 +588,7 @@ public class CompileQueue {
 
     protected Suites createRegularSuites() {
         Suites suites = NativeImageGenerator.createSuites(featureHandler, runtimeConfig, true);
-        return applyRegularSuiteTuning(suites, HostedOptionValues.singleton().get(), SubstrateOptions.isMaximumOptimizationLevel());
+        return applyRegularSuiteTuning(suites, HostedOptionValues.singleton().get());
     }
 
     protected Suites createDeoptTargetSuites() {
@@ -583,8 +601,8 @@ public class CompileQueue {
     }
 
     /// Applies reduced optimization-level tuning to the regular phase suites.
-    static Suites applyRegularSuiteTuning(Suites suites, OptionValues hostedOptions, boolean maximumOptimizationLevel) {
-        if (maximumOptimizationLevel) {
+    static Suites applyRegularSuiteTuning(Suites suites, OptionValues hostedOptions) {
+        if (SubstrateOptions.isMaximumOptimizationLevel(hostedOptions.getMap())) {
             return suites;
         }
 

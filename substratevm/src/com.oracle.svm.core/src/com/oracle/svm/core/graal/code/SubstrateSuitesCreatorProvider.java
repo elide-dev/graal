@@ -26,9 +26,11 @@
 package com.oracle.svm.core.graal.code;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.shared.option.HostedOptionValues;
 
 import jdk.graal.compiler.core.phases.CommunityCompilerConfiguration;
 import jdk.graal.compiler.core.phases.EconomyCompilerConfiguration;
+import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.tiers.CompilerConfiguration;
 import jdk.graal.compiler.phases.tiers.SuitesCreator;
 
@@ -40,7 +42,12 @@ public class SubstrateSuitesCreatorProvider {
     private final SuitesCreator fallbackSuitesCreator;
 
     protected static CompilerConfiguration getHostedCompilerConfiguration() {
-        if (SubstrateOptions.useEconomyCompilerConfig()) {
+        // This provider is installed for the image being built, even in an optimized native runner.
+        return getHostedCompilerConfiguration(HostedOptionValues.singleton().get());
+    }
+
+    protected static CompilerConfiguration getHostedCompilerConfiguration(OptionValues options) {
+        if (SubstrateOptions.useEconomyCompilerConfig(options)) {
             return new EconomyCompilerConfiguration();
         } else {
             return new CommunityCompilerConfiguration();

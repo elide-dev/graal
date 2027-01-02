@@ -33,6 +33,7 @@ import org.junit.Test;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.HostedOptimisticAliasingAnalysis;
+import com.oracle.svm.core.graal.code.SubstrateSuitesCreatorProvider;
 import com.oracle.svm.core.graal.phases.DeadStoreRemovalPhase;
 import com.oracle.svm.core.graal.phases.RemoveUnwindPhase;
 import com.oracle.svm.hosted.SubstrateOutlineBytecodeHandlerPhase;
@@ -48,6 +49,8 @@ import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.core.phases.HighTier;
 import jdk.graal.compiler.duplication.phases.PullThroughPhiPhase;
 import jdk.graal.compiler.guards.optimistic.memory.OptimisticAliasingAnalysisPhase;
+import jdk.graal.compiler.lir.phases.AllocationStage;
+import jdk.graal.compiler.lir.phases.EconomyAllocationStage;
 import jdk.graal.compiler.loop.phases.AggressivePartialUnrollPhase;
 import jdk.graal.compiler.loop.phases.CountedStripMiningPhase;
 import jdk.graal.compiler.loop.phases.CountedStripMiningReassociationPhase;
@@ -171,7 +174,7 @@ public class CompileQueueConfigurationTest {
     public void regularSuitesHonorOptimizationLevelAndExplicitOverrides() {
         OptionValues defaults = new OptionValues(OptionValues.newOptionMap());
         Suites original = createRegularTestSuites(defaults);
-        Suites tuned = CompileQueue.applyRegularSuiteTuning(original, defaults, false);
+        Suites tuned = CompileQueue.applyRegularSuiteTuning(original, defaults);
 
         Assert.assertNotSame(original, tuned);
         Assert.assertNull(tuned.getHighTier().findPhase(AggressivePartialUnrollPhase.class));
@@ -191,7 +194,7 @@ public class CompileQueueConfigurationTest {
         optionsMap.put(GraalOptions.PartialUnroll, true);
         optionsMap.put(LoopRotationPhase.Options.LoopRotation, true);
         OptionValues explicit = new OptionValues(optionsMap);
-        Suites explicitSuites = CompileQueue.applyRegularSuiteTuning(createRegularTestSuites(explicit), explicit, false);
+        Suites explicitSuites = CompileQueue.applyRegularSuiteTuning(createRegularTestSuites(explicit), explicit);
         Assert.assertNotNull(explicitSuites.getHighTier().findPhase(AggressivePartialUnrollPhase.class));
         Assert.assertNotNull(explicitSuites.getMidTier().findPhase(AggressivePartialUnrollPhase.class));
         Assert.assertNotNull(explicitSuites.getMidTier().findPhase(SimpleLoopPartialUnrollPhase.class));
@@ -200,7 +203,7 @@ public class CompileQueueConfigurationTest {
         EconomicMap<OptionKey<?>, Object> aggressiveOptionsMap = OptionValues.newOptionMap();
         aggressiveOptionsMap.put(AggressivePartialUnrollPhase.Options.AggressivePartialUnroll, false);
         OptionValues aggressiveDisabled = new OptionValues(aggressiveOptionsMap);
-        Suites aggressiveDisabledSuites = CompileQueue.applyRegularSuiteTuning(createRegularTestSuites(aggressiveDisabled), aggressiveDisabled, false);
+        Suites aggressiveDisabledSuites = CompileQueue.applyRegularSuiteTuning(createRegularTestSuites(aggressiveDisabled), aggressiveDisabled);
         Assert.assertNull(aggressiveDisabledSuites.getHighTier().findPhase(AggressivePartialUnrollPhase.class));
         Assert.assertNull(aggressiveDisabledSuites.getMidTier().findPhase(AggressivePartialUnrollPhase.class));
         Assert.assertNull(aggressiveDisabledSuites.getMidTier().findPhase(SimpleLoopPartialUnrollPhase.class));
@@ -208,11 +211,30 @@ public class CompileQueueConfigurationTest {
         EconomicMap<OptionKey<?>, Object> aggressiveEnabledOptionsMap = OptionValues.newOptionMap();
         aggressiveEnabledOptionsMap.put(AggressivePartialUnrollPhase.Options.AggressivePartialUnroll, true);
         OptionValues aggressiveEnabled = new OptionValues(aggressiveEnabledOptionsMap);
-        Suites aggressiveEnabledSuites = CompileQueue.applyRegularSuiteTuning(createRegularTestSuites(aggressiveEnabled), aggressiveEnabled, false);
+        Suites aggressiveEnabledSuites = CompileQueue.applyRegularSuiteTuning(createRegularTestSuites(aggressiveEnabled), aggressiveEnabled);
         Assert.assertNotNull(aggressiveEnabledSuites.getMidTier().findPhase(SimpleLoopPartialUnrollPhase.class));
 
         Suites maximumSuites = createRegularTestSuites(defaults);
-        Assert.assertSame(maximumSuites, CompileQueue.applyRegularSuiteTuning(maximumSuites, defaults, true));
+        Assert.assertSame(maximumSuites, CompileQueue.applyRegularSuiteTuning(maximumSuites, defaults.derive(SubstrateOptions.Optimize, "3")));
+    }
+
+    @Test
+    public void regularTiersFollowTheApplicationOptimizationLevel() {
+        for (String level : List.of("3", "b", "2")) {
+            var options = new OptionValues(OptionValues.asMap(SubstrateOptions.Optimize, level));
+            TestSuitesCreator.checkTiers(options, level.equals("b"));
+        }
+    }
+
+    private static final class TestSuitesCreator extends SubstrateSuitesCreatorProvider {
+        static void checkTiers(OptionValues options, boolean economy) {
+            var config = getHostedCompilerConfiguration(options);
+            Assert.assertEquals(economy ? EconomyHighTier.class : HighTier.class, config.createHighTier(options).getClass());
+            Assert.assertEquals(economy ? EconomyMidTier.class : MidTier.class, config.createMidTier(options).getClass());
+            Assert.assertEquals(economy ? EconomyLowTier.class : LowTier.class, config.createLowTier(options, null).getClass());
+            Assert.assertEquals(economy ? EconomyAllocationStage.class : AllocationStage.class, config.createAllocationStage(options).getClass());
+            Assert.assertEquals(EconomyHighTier.class, getFallbackCompilerConfiguration().createHighTier(options).getClass());
+        }
     }
 
     @Test
