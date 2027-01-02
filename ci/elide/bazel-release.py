@@ -53,7 +53,7 @@ def maven(package, bin_dir, version):
     # Use the rules_mx metadata exporter. Bazel builds the jars, POMs and repository.
     bazel("build", "--config=labsjdk", "--config=download", "//:mx")
     [cli] = (bin_dir / "external").glob("*/mx_cli")
-    args = [cli, "-p", ROOT / "vm", "--env", "ni-ce", "--dynamicimports",
+    args = [cli, "-p", bin_dir.parent.parent / "graal/vm", "--env", "ni-ce", "--dynamicimports",
             "/graal-js,/graalpython,/wasm", "bazel-maven", "--all-suites", "--javadoc",
             "--version", version, "--output", package / "manifest.json",
             "--build-file", package / "BUILD.bazel"]
@@ -62,6 +62,14 @@ def maven(package, bin_dir, version):
     env = os.environ.copy()
     env.pop("BUILDBUDDY_API_KEY", None)
     subprocess.run(args, cwd=ROOT / "vm", env=env, check=True)
+    # The upstream exporter emits a generic Maven rule. Enable the release's
+    # bytecode producer using the interpreter built from this same checkout.
+    build = package / "BUILD.bazel"
+    text = build.read_text()
+    rule = "mx_maven_repository("
+    if text.count(rule) != 1:
+        raise ValueError("Expected one exported Maven repository")
+    build.write_text(text.replace(rule, rule + '\n    graalpy = "@graal//graalpython:python",'))
 
 
 def main():
@@ -104,6 +112,9 @@ def main():
                 if not jar.is_file() or not jar.stat().st_size:
                     raise ValueError(f"Missing release artifact {jar}")
             subprocess.run([sys.executable, ROOT / "ci/elide/check-maven-closure.py", repo], check=True)
+            resources = repo / "org/graalvm/python/python-resources" / args.version
+            with zipfile.ZipFile(resources / f"python-resources-{args.version}.jar") as jar:
+                natives.check_python_bytecode(jar.namelist())
             if args.maven_only:
                 return
             bazel("test", "--tool_java_runtime_version=labsjdk_25", *flags, "//graal/graaljs:test", "//graal/graalpy:test",

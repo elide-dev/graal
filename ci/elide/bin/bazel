@@ -16,8 +16,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[3]
-RULES_MX = "061d5e73b566dbed500748283e0effaf3db2ed2f"
-SHA256 = "097236628be9ff1eeea668de328f2786ec1729e6018feac155cfecf0c7cf58e1"
+RULES_MX = "7fe5b5ada2bd8ca70405db4ebb9dd4c6abe02695"
+SHA256 = "38f094727c16c0bcdab538d511a9c5888b620412c426453785e1189ddc4d286e"
 
 
 def workspace(cache, source):
@@ -169,9 +169,12 @@ def main(args):
         release_tools = cache / "release-tools"
         release_tools.mkdir(exist_ok=True)
         (release_tools / "REPO.bazel").touch(exist_ok=True)
+        # A second substratevm suite next to graal makes mx metadata discovery ambiguous.
+        probes = "substratevm/src/native-image-tests/shenandoah"
         for name, path in (("BUILD.bazel", ROOT / "ci/elide/release-tools.BUILD"),
-                           ("ci", source / "ci"), ("substratevm", source / "substratevm")):
+                           ("ci", source / "ci"), (probes, source / probes)):
             link = release_tools / name
+            link.parent.mkdir(parents=True, exist_ok=True)
             if not link.is_symlink():
                 link.symlink_to(path, target_is_directory=path.is_dir())
         rc = work / "user.bazelrc"
