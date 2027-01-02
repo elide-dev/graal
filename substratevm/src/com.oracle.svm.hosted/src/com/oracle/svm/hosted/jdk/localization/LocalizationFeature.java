@@ -495,7 +495,8 @@ public class LocalizationFeature implements InternalFeature {
     public static void addCharset(Charset charset) {
         Map<String, Charset> charsets = ImageSingletons.lookup(LocalizationFeature.class).support.charsets;
         charsets.put(charset.name().toLowerCase(Locale.ROOT), charset);
-        for (String name : charset.aliases()) {
+        /* Preserve a deterministic collision order in the image heap charset map. */
+        for (String name : charset.aliases().stream().sorted().toList()) {
             charsets.put(name.toLowerCase(Locale.ROOT), charset);
         }
 

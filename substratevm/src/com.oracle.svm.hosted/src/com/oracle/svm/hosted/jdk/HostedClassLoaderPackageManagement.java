@@ -288,7 +288,18 @@ public class HostedClassLoaderPackageManagement {
         VMError.guarantee(BuildPhaseProvider.isAnalysisFinished(), "Packages are stable only after analysis.");
         VMError.guarantee(ImageLayerBuildingSupport.firstImageBuild() || isApplicationLoader(classLoader), "Unexpected class loader in extension layer: %s", classLoader);
 
-        return registeredPackages.get(classLoader);
+        var packages = registeredPackages.get(classLoader);
+        if (packages == null || ImageLayerBuildingSupport.buildingImageLayer()) {
+            return packages;
+        }
+        /*
+         * Concurrent discovery changes collision chains even when the set of packages is stable.
+         * Publish a standalone snapshot in name order once analysis has finished. Keep the map
+         * scanned during analysis intact and retain the original Package objects.
+         */
+        var snapshot = new ConcurrentHashMap<String, Package>();
+        packages.keySet().stream().sorted().forEach(name -> snapshot.put(name, packages.get(name)));
+        return snapshot;
     }
 
     /**
