@@ -835,12 +835,16 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         for (OptimizedCallTarget target : selected) {
             target.compile(true);
         }
-        boolean valid = true;
         for (OptimizedCallTarget target : selected) {
             target.waitForCompilation();
-            valid &= target.isValid();
         }
-        return valid;
+        // An earlier target can lose an assumption while another compilation is pending.
+        for (OptimizedCallTarget target : selected) {
+            if (!target.isValid()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @SuppressWarnings("deprecation")

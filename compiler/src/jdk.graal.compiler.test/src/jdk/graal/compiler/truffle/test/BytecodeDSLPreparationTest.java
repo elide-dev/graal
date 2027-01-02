@@ -58,8 +58,11 @@ import com.oracle.truffle.api.frame.FrameSlotKind;
 import com.oracle.truffle.api.nodes.DirectCallNode;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.compiler.TruffleCompilerListener;
+import com.oracle.truffle.runtime.AbstractCompilationTask;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedTruffleRuntime;
+import com.oracle.truffle.runtime.OptimizedTruffleRuntimeListener;
 
 import jdk.graal.compiler.nodes.LoopBeginNode;
 import jdk.graal.compiler.nodes.ReturnNode;
@@ -70,6 +73,7 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
     private static final AtomicInteger INTERPRETED = new AtomicInteger();
     private static final AtomicInteger COMPILED_ENTRIES = new AtomicInteger();
     private static final AtomicInteger COMPILED_CONDITIONS = new AtomicInteger();
+    private static final AtomicInteger COMPILED_ADDITIONS = new AtomicInteger();
 
     @Before
     public void enterTestContext() {
@@ -86,6 +90,7 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             INTERPRETED.set(0);
             COMPILED_ENTRIES.set(0);
             COMPILED_CONDITIONS.set(0);
+            COMPILED_ADDITIONS.set(0);
             Link link = new Link();
             RootCallTarget caller = entryRoot(link).getCallTarget();
             RootCallTarget callee = sum(0).getCallTarget();
@@ -95,15 +100,22 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             Assert.assertEquals(0, INTERPRETED.get());
             Assert.assertEquals(0, COMPILED_ENTRIES.get());
             Assert.assertEquals(0, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(0, COMPILED_ADDITIONS.get());
             Assert.assertEquals(first == 0 ? 42 : 10, caller.call(first));
             Assert.assertEquals(1, COMPILED_ENTRIES.get());
             Assert.assertEquals(first == 0 ? 0 : 6, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(2 * first, COMPILED_ADDITIONS.get());
             Assert.assertEquals(first == 0 ? 10 : 42, caller.call(5 - first));
             Assert.assertEquals(2, COMPILED_ENTRIES.get());
             Assert.assertEquals(6, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(0, caller.call(1));
+            Assert.assertEquals(3, COMPILED_ENTRIES.get());
+            Assert.assertEquals(8, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(12, COMPILED_ADDITIONS.get());
             Assert.assertEquals(0, INTERPRETED.get());
             link.install(sum(1).getCallTarget());
             Assert.assertEquals(11, caller.call(5));
+            Assert.assertEquals(42, caller.call(0));
         }
     }
 
@@ -185,24 +197,75 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
     }
 
     @Test
+    public void testReplacementAfterPublicCompilationBeforeFirstCall() {
+        Link link = new Link();
+        RootCallTarget caller = entryRoot(link).getCallTarget();
+        RootCallTarget original = sum(0).getCallTarget();
+        link.install(original);
+        assertTrue(Truffle.getRuntime().compileAOT(caller, original));
+        link.install(sum(1).getCallTarget());
+        Assert.assertEquals(11, caller.call(5));
+        Assert.assertEquals(42, caller.call(0));
+    }
+
+    @Test
+    public void testInvalidationWhileCompilingLinkedGroup() {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.BackgroundCompilation", "true"));
+        getContext().initialize(BytecodeDSLTestLanguage.ID);
+        OptimizedTruffleRuntime runtime = (OptimizedTruffleRuntime) Truffle.getRuntime();
+        Link link = new Link();
+        OptimizedCallTarget caller = entry(link);
+        RootCallTarget original = sum(0).getCallTarget();
+        link.install(original);
+        assertTrue(runtime.compileAOT(caller, original));
+
+        // Finish compiling a replacement while the already compiled caller is in the group.
+        RootCallTarget replacement = sum(1).getCallTarget();
+        OptimizedTruffleRuntimeListener listener = new OptimizedTruffleRuntimeListener() {
+            @Override
+            public void onCompilationSuccess(OptimizedCallTarget target, AbstractCompilationTask task,
+                            TruffleCompilerListener.GraphInfo graph, TruffleCompilerListener.CompilationResultInfo result) {
+                if (target == replacement) {
+                    link.install(replacement);
+                }
+            }
+        };
+        runtime.addListener(listener);
+        try {
+            assertFalse(runtime.compileAOT(caller, replacement));
+        } finally {
+            runtime.removeListener(listener);
+        }
+        assertFalse(caller.isValid());
+        Assert.assertEquals(11, caller.call(5));
+    }
+
+    @Test
     public void testInterpreterAndThrow() {
         for (boolean prepare : new boolean[]{false, true}) {
             Link link = new Link();
-            OptimizedCallTarget callee = (OptimizedCallTarget) sum(0).getCallTarget();
+            RootCallTarget callee = sum(0).getCallTarget();
             link.install(callee);
-            OptimizedCallTarget caller = entry(link);
+            RootCallTarget caller = entryRoot(link).getCallTarget();
+            INTERPRETED.set(0);
+            COMPILED_ENTRIES.set(0);
+            COMPILED_CONDITIONS.set(0);
+            COMPILED_ADDITIONS.set(0);
             if (prepare) {
-                assertTrue(callee.prepareForAOT());
-                assertTrue(caller.prepareForAOT());
-                callee.compile(true);
-                caller.compile(true);
+                assertTrue(Truffle.getRuntime().compileAOT(caller, callee));
             }
+            Assert.assertEquals(0, INTERPRETED.get());
+            Assert.assertEquals(0, COMPILED_ENTRIES.get());
             Assert.assertThrows(IllegalArgumentException.class, () -> caller.call(-1));
+            Assert.assertEquals(prepare ? 1 : 0, COMPILED_ENTRIES.get());
+            Assert.assertEquals(prepare ? 0 : 1, INTERPRETED.get());
+            Assert.assertEquals(0, COMPILED_CONDITIONS.get());
+            Assert.assertEquals(0, COMPILED_ADDITIONS.get());
             Assert.assertEquals(10, caller.call(5));
             Assert.assertEquals(42, caller.call(0));
             Assert.assertEquals(0, caller.call(1));
             if (!prepare) {
-                Assert.assertThrows(IllegalStateException.class, caller::prepareForAOT);
+                Assert.assertThrows(IllegalStateException.class, () -> Truffle.getRuntime().compileAOT(caller));
             }
         }
     }
@@ -611,6 +674,11 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
 
         @Specialization
         static int add(int a, int b) {
+            if (CompilerDirectives.inInterpreter()) {
+                INTERPRETED.incrementAndGet();
+            } else {
+                COMPILED_ADDITIONS.incrementAndGet();
+            }
             return a + b;
         }
 
