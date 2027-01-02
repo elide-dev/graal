@@ -1,5 +1,5 @@
 name: Set up native Bazel
-description: Install Bazelisk and verify the Linux AMD64 glibc build of Banda for Graal.
+description: Install Bazelisk and verify Banda for Graal.
 runs:
   using: composite
   steps:
@@ -7,23 +7,42 @@ runs:
       shell: bash
       env:
         BAZELISK_VERSION: v1.30.0
-        BAZELISK_SHA256: a248ae2b2b62b5baebb748f6fba7203bff1a27e5d01b55399a8406744cb539e8
       run: |
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)
+            asset=linux-amd64
+            remote=rbe
+            BAZELISK_SHA256=a248ae2b2b62b5baebb748f6fba7203bff1a27e5d01b55399a8406744cb539e8
+            banda=c5729df71af9bc7dea3610bae11ca628b9ea4801428b65da1732b90d8881e637 ;;
+          Linux-aarch64)
+            asset=linux-arm64
+            remote=cache
+            BAZELISK_SHA256=b2bcc040c213b44586b121bda6d983c35df121b917c3a7a66fb16f2fa0df1a4f
+            banda=5ba057757c32d5239ffeae409c1b6e69ee86af8afda9b58cae8b546eababbfcb ;;
+          Darwin-arm64)
+            asset=darwin-arm64
+            remote=cache
+            BAZELISK_SHA256=555d2ff912ccd336d0060bdb5251ef2f62629c6f8fbadb59005a45d5625793ec
+            banda=01dc561471ca963398f986029ea2e7aedbd26f08b24be48538703fb2628fe94c ;;
+          *) echo "Unsupported Banda platform" >&2; exit 1 ;;
+        esac
         root=$(mktemp -d "${RUNNER_TEMP}/graal-bazel.XXXXXXXX")
         mkdir -p "${root}/bin"
         curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
           -o "${root}/bin/bazelisk" \
-          "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64"
-        echo "${BAZELISK_SHA256}  ${root}/bin/bazelisk" | sha256sum --check --strict
+          "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-${asset}"
+        python3 -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' \
+          "${root}/bin/bazelisk" "${BAZELISK_SHA256}"
         chmod +x "${root}/bin/bazelisk"
         ln -s bazelisk "${root}/bin/bazel"
         echo "${root}/bin" >> "${GITHUB_PATH}"
         # Bazelisk checks the digest on download. Use a fresh cache on shared runners.
         {
+          echo "BAZELISK_HOME_DARWIN=${root}/bazelisk"
           echo "BAZELISK_HOME_LINUX=${root}/bazelisk"
-          echo "BAZELISK_VERIFY_SHA256=c5729df71af9bc7dea3610bae11ca628b9ea4801428b65da1732b90d8881e637"
+          echo "BAZELISK_VERIFY_SHA256=${banda}"
           echo "BAZEL_OUTPUT_USER_ROOT=${root}/output"
-          echo "GRAAL_BAZEL_REMOTE=rbe"
+          echo "GRAAL_BAZEL_REMOTE=${remote}"
         } >> "${GITHUB_ENV}"
 
     - name: Verify Banda

@@ -47,8 +47,6 @@ jobs:
     runs-on: linux-amd64-cipool
     container: docker.io/library/ubuntu:22.04
     timeout-minutes: 240
-    # Known failures that predate this gate are tracked, but must not hide new ones in other jobs.
-    continue-on-error: ${{ matrix.known-failure != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,10 +68,10 @@ jobs:
           # commits regressed unnoticed before this job (elide-dev/graal#258).
           - name: substratevm invariants
             suite: substratevm
-            gate: build,check_svm_invariants
+            bazel: "@graal//substratevm:com.oracle.svm.test.junit.hosted.com.oracle.svm.test.junit.hosted.CheckSVMInvariants"
           - name: regex unittests
             suite: regex
-            unittest: com.oracle.truffle.regex
+            bazel: "@graal//regex:all"
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
@@ -94,9 +92,21 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal
+      - uses: ./graal/.github/actions/setup-bazel
+        if: matrix.bazel != ''
+      - name: Run Bazel gate
+        if: matrix.bazel != ''
+        working-directory: graal
+        env:
+          TARGET: ${{ matrix.bazel }}
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+          GRAAL_BAZEL_REMOTE: auto
+        run: bazelisk test --build_tests_only "$TARGET"
       - name: Determine mx version
+        if: matrix.bazel == ''
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
       - name: Checkout mx
+        if: matrix.bazel == ''
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           repository: graalvm/mx
@@ -105,6 +115,7 @@ jobs:
       # In the graal checkout, so that mx resolves the JDK id from its common.json (the JVMCI version
       # the compiler requires), not from mx's own defaults.
       - name: Fetch LabsJDK
+        if: matrix.bazel == ''
         working-directory: graal
         run: |
           echo "JAVA_HOME=${GITHUB_WORKSPACE}/labsjdk" >> "${GITHUB_ENV}"
@@ -116,26 +127,15 @@ jobs:
       - name: Install pip packages
         if: matrix.pip-packages != ''
         run: python3 -m pip install --quiet ${{ matrix.pip-packages }}
-      - name: Known failure
-        if: matrix.known-failure != ''
-        run: echo "::warning::This job may fail because of ${{ matrix.known-failure }}; it does not fail the gate."
       - name: Gate
         if: matrix.gate != ''
         working-directory: graal/${{ matrix.suite }}
         run: |
-          dy=()
-          if [ -n "${{ matrix.dynamic-imports }}" ]; then dy=(--dy "${{ matrix.dynamic-imports }}"); fi
-          ../../mx/mx --java-home="${JAVA_HOME}" "${dy[@]}" gate --tags "${{ matrix.gate }}"
+          ../../mx/mx --java-home="${JAVA_HOME}" gate --tags "${{ matrix.gate }}"
       - name: Link a static Native Image library
         if: matrix.name == 'substratevm native unittests'
         working-directory: graal/substratevm
         run: python3 ../ci/elide/check-static-library.py "$(../../mx/mx --java-home="${JAVA_HOME}" graalvm-home)"
-      - name: Unit tests
-        if: matrix.unittest != ''
-        working-directory: graal/${{ matrix.suite }}
-        run: |
-          ../../mx/mx --java-home="${JAVA_HOME}" build
-          ../../mx/mx --java-home="${JAVA_HOME}" unittest ${{ matrix.unittest }}
   build-graalvm-windows:
     if: ${{ !inputs.linked_upcalls && !inputs.rote }}
     name: Windows intermediate Native Image layers

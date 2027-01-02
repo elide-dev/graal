@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build the current GraalVM checkout with native Bazel and rules_mx."""
 
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -17,8 +16,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[3]
-RULES_MX = "2196dd56aed0552a6891520b795f58fddad9d2a9"
-SHA256 = "825009139f0f92e0e6ffe76c5381b663698b445fc080bfc731566d6c7be96e32"
+RULES_MX = "a767267b0816164b703b0817f03f6405bbb3d3b7"
+SHA256 = "61cd2b99646af78a6961e89f7fcd85d51d8d10992e4defa6956cdad00babbff5"
 # sgammon/rules_graalvm#638 adds arguments scoped to a single layer.
 LAYER_RULES = "ffee68275aad165d551ef4b9b6330018345caef9"
 LAYER_RULES_SHA256 = "e24820e5a149bd2b3e322ed6152ee6a8eb443e94dd9b07052bd4ab01ae3b20d1"
@@ -60,22 +59,10 @@ def layer_options(cache, source):
         link = layers / path.name
         if not link.is_symlink():
             link.symlink_to(path, target_is_directory=path.is_dir())
-    flags = [
+    return [
         f"--package_path=%workspace%:{packages}",
         f"--override_module=rules_graalvm={rules}",
     ]
-    if graaljs := os.getenv("GRAALJS_SOURCE"):
-        # Keep the peer graph separate from the default Graal-only checkout.
-        js = Path(graaljs).resolve()
-        if not (js / "graal-js/mx.graal-js/suite.py").is_file():
-            sys.exit(f"Expected a GraalJS checkout at {js}")
-        peers = cache / "layer-peers" / hashlib.sha256(os.fsencode(js)).hexdigest()[:16]
-        peers.mkdir(parents=True, exist_ok=True)
-        for name, checkout in (("graal", source), ("graaljs", js)):
-            if not (peers / name).is_symlink():
-                (peers / name).symlink_to(checkout, target_is_directory=True)
-        flags.append(f"--repo_env=RULES_MX_CHECKOUTS={peers}")
-    return flags
 
 
 def project_key():
@@ -141,20 +128,31 @@ def remote_profile(key):
     return "remote" if mode == "rbe" else "graal-cache"
 
 
-def refresh_pins(work, source):
+def refresh_pins(work, source, peers):
     # The live repository generates BUILD files as sources change, but validates
     # dependency pins against the workspace. Refresh those when suite metadata changes.
     digest = hashlib.sha256((source / "common.json").read_bytes())
     for suite in sorted(source.glob("*/mx.*/suite.py")):
         digest.update(suite.read_bytes())
+    args = []
+    for name, path in peers.items():
+        if name == "graaljs":
+            name = "graal-js"
+            path = path / name
+        digest.update((path / f"mx.{name}/suite.py").read_bytes())
+        args.extend(["--peer", f"{name}={path}"])
     stamp = work / ".graal-inputs"
     if not stamp.exists() or stamp.read_text() != digest.hexdigest():
-        subprocess.run([work / "tools/generate-graal", source], cwd=work, stdout=sys.stderr, check=True)
+        subprocess.run([sys.executable, work / "tools/generate-graal", source, *args], cwd=work, stdout=sys.stderr, check=True)
         stamp.write_text(digest.hexdigest())
 
 
 def main(args):
     bazel = os.getenv("BAZEL_REAL")
+    if os.name == "nt":
+        # Windows has stock Bazelisk but no Banda binary or Unix wrapper support.
+        bazel = "bazelisk.exe"
+        os.environ["BAZELISK_SKIP_WRAPPER"] = "true"
     if not bazel:
         # Direct invocation (including mise) goes through the same Bazelisk pin.
         os.chdir(ROOT)
@@ -165,24 +163,52 @@ def main(args):
     key = project_key()
 
     # Nested Bazelisk invocations from the rules_mx generator must use this exact binary.
-    os.environ["USE_BAZEL_VERSION"] = bazel
+    if os.name != "nt":
+        os.environ["USE_BAZEL_VERSION"] = bazel
     profile = remote_profile(key)
     source = Path(os.getenv("GRAAL_SOURCE", ROOT)).resolve()
     cache_home = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache"))
     output = Path(os.getenv("BAZEL_OUTPUT_USER_ROOT", cache_home / "bazel/graal")).resolve()
-    cache = output / "checkouts" / hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
+    peers = {name: Path(os.environ[var]).resolve(strict=True)
+             for name, var in (("graaljs", "GRAALJS_SOURCE"), ("graalpython", "GRAALPYTHON_SOURCE"))
+             if os.getenv(var)}
+    identity = hashlib.sha256(os.fsencode(source))
+    for name, path in peers.items():
+        identity.update(b"\0" + name.encode() + b"=" + os.fsencode(path))
+    cache = output / "checkouts" / identity.hexdigest()[:16]
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     # All Bazel commands, including the generator's nested builds, read user.bazelrc.
     # Serialize changes to it and keep credentials out of the workspace and command line.
-    with (cache / "lock").open("a") as lock, tempfile.NamedTemporaryFile("w") as auth:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (cache / "lock").open("a") as lock, tempfile.TemporaryDirectory() as temp:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
         work = workspace(cache, source)
+        for name, path in peers.items():
+            link = cache / name
+            if not link.is_symlink():
+                link.symlink_to(path, target_is_directory=True)
+        release_tools = cache / "release-tools"
+        release_tools.mkdir(exist_ok=True)
+        (release_tools / "REPO.bazel").touch(exist_ok=True)
+        # A second substratevm suite next to graal makes mx metadata discovery ambiguous.
+        probes = "substratevm/src/native-image-tests/shenandoah"
+        for name, path in (("BUILD.bazel", ROOT / "ci/elide/release-tools.BUILD"),
+                           ("ci", source / "ci"), (probes, source / probes)):
+            link = release_tools / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if not link.is_symlink():
+                link.symlink_to(path, target_is_directory=path.is_dir())
         rc = work / "user.bazelrc"
         options = [
-            f"startup --output_user_root={shlex.quote(str(output))}",
-            f"import {shlex.quote(str(ROOT / '.bazelrc'))}",
-            f"common --repo_env=RULES_MX_CHECKOUTS={shlex.quote(str(cache))}",
+            f"startup --output_user_root={shlex.quote(output.as_posix())}",
+            f"import {shlex.quote((ROOT / '.bazelrc').as_posix())}",
+            f"common --override_repository=graal_release_tools={shlex.quote(release_tools.as_posix())}",
+            f"common --repo_env=RULES_MX_CHECKOUTS={shlex.quote(cache.as_posix())}",
         ]
         if any("//graal/layers" in arg for arg in args):
             # Only the outer command uses the source SDK. The generator builds its own tools.
@@ -190,26 +216,51 @@ def main(args):
             if args[0] in ("build", "test", "run", "aquery", "cquery"):
                 flags.append("--config=source-native-image")
             args = [args[0], *flags, *args[1:]]
+        if os.name == "nt":
+            options.extend(["build --enable_runfiles", "common --repo_env=BAZELISK_FORMAT_URL",
+                            "common --repo_env=BAZELISK_SKIP_WRAPPER", "common --repo_env=BAZELISK_HOME"])
         if repo_cache := os.getenv("BAZEL_REPOSITORY_CACHE"):
             options.append(f"common --repository_cache={shlex.quote(repo_cache)}")
         if profile:
-            for header in ("remote", "bes"):
-                auth.write(f"build:graal-cache --{header}_header=x-buildbuddy-api-key={key}\n")
-            auth.flush()
+            auth = Path(temp) / "auth.bazelrc"
+            with auth.open("x") as file:
+                auth.chmod(0o600)
+                for header in ("remote", "bes"):
+                    file.write(f"build:graal-cache --{header}_header=x-buildbuddy-api-key={key}\n")
             options.extend([
-                f"import {shlex.quote(auth.name)}",
+                f"import {shlex.quote(auth.as_posix())}",
                 f"build --config={profile}",
                 *build_metadata(source),
             ])
             if os.getenv("CI"):
                 options.append("build --config=ci")
+        # The release branch has its own GC source list. Restore the archive
+        # overlay before another command can reuse this workspace without the checkout.
+        labs = os.getenv("RULES_MX_SUITE_LABS_OPENJDK")
+        overlay = work / "labs_openjdk/substratevm-gcs.patch"
+        original = None
+        if labs:
+            labs = Path(labs).resolve(strict=True)
+            options.append(f"common --repo_env=RULES_MX_SUITE_LABS_OPENJDK={shlex.quote(labs.as_posix())}")
+            original = overlay.read_bytes()
         try:
             rc.write_text("\n".join(options) + "\n")
-            refresh_pins(work, source)
+            if labs:
+                # Match the outer Bazel invocation. A second remote header from
+                # the home rc can invalidate BuildBuddy authentication.
+                driver = Path(temp) / "bazel"
+                driver.write_text(f'#!/bin/sh\nexec {shlex.quote(bazel)} --nohome_rc "$@"\n')
+                driver.chmod(0o700)
+                subprocess.run([sys.executable, work / "tools/generate-suite", "labs_openjdk", labs],
+                               cwd=work, stdout=sys.stderr, check=True,
+                               env={**os.environ, "RULES_MX_GRAPH_BAZEL": str(driver)})
+            refresh_pins(work, source, peers)
             outer = ROOT / "ci/elide/target.bazelrc"
             return subprocess.call([bazel, "--nohome_rc", f"--bazelrc={outer}", *args], cwd=work)
         finally:
             rc.unlink(missing_ok=True)
+            if original is not None:
+                overlay.write_bytes(original)
 
 
 if __name__ == "__main__":

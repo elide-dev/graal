@@ -76,9 +76,6 @@ env:
   # The add-on also carries the bitcode backend (svmbc, --tool:bitcode-backend), which reuses svml's
   # svm-llvm.jar and reaches LLVM through elide-toolchain's lib/libLLVM-C.so instead of bytedeco.
   LLVM_BACKEND_COMPONENTS: svml,svmbc
-  # The languages build: the Maven artifacts and each platform's natives.
-  LANGUAGE_IMPORTS: /graal-js,/graalpython,/wasm
-  NATIVES_DISTS: TRUFFLE_API,TRUFFLE_NFI_LIBFFI,GRAALPYTHON_RESOURCES
   # The oldest glibc the Linux distribution and the images it builds must run on. The Linux legs
   # build in a container with this glibc: compiled on a newer one, SVM's C libraries and the images
   # linking them need GLIBC_2.38 (glibc's C23 __isoc23_* redirects). ci/elide/check-glibc.sh checks
@@ -235,7 +232,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q
           apt-get install -y -q --no-install-recommends build-essential zlib1g-dev git curl ca-certificates \
-            python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config gnupg lsb-release autoconf
+            python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config gnupg lsb-release autoconf libssl-dev
           # The workspace belongs to the runner's user, not root.
           git config --global --add safe.directory '*'
           getconf GNU_LIBC_VERSION
@@ -763,33 +760,34 @@ jobs:
           cmd /c "call `"$vcvars`" x64 && $ni -cp . -o check-blocked-certs CheckBlockedCerts && check-blocked-certs.exe"
           if ($LASTEXITCODE -ne 0) { throw "EE native images do not block the CVE-2026-91403 certificates ($LASTEXITCODE)" }
 
-      # The Maven platform builds everything, for maven-deploy; the others, only what the natives
-      # come from.
-      - name: Build languages (Unix)
+      - name: Check the release launcher and platform bundle handling
+        if: matrix.maven
+        run: |
+          python3 graal/ci/elide/test-bazel-launcher.py
+          python3 graal/ci/elide/test-bazel-release.py
+      - uses: ./graal/.github/actions/setup-bazel
+        if: runner.os != 'Windows'
+      - name: Build language resources and Maven repository with Bazel
         if: runner.os != 'Windows'
         env:
-          MAVEN: ${{ matrix.maven }}
-        run: |
-          cd graal/vm
-          mx_args=(--java-home "${JAVA_HOME}" --env ni-ce --dynamicimports "${LANGUAGE_IMPORTS}")
-          if [ "${MAVEN}" = true ]; then
-            # Use the bundled glibc 2.34 sysroot for GraalPy's C extensions, including libm.
-            CC="${ELIDE_TOOLCHAIN_HOME}/bin/x86_64-unknown-linux-gnu-clang" \
-            CXX="${ELIDE_TOOLCHAIN_HOME}/bin/x86_64-unknown-linux-gnu-clang++" \
-              "${MX}" "${mx_args[@]}" build --build-logs=silent --dependencies GRAALPYTHON_NATIVE_RESOURCES
-            "${MX}" "${mx_args[@]}" build --build-logs=silent
-          else
-            "${MX}" "${mx_args[@]}" build --dependencies "${NATIVES_DISTS}"
-          fi
-      - name: Build languages (Windows)
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: python3 graal/ci/elide/bazel-release.py "${VERSION}" "${PLATFORM}" "${WS}/out"
+      - name: Build Windows language resources with Bazel
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          BAZELISK_FORMAT_URL: https://releases.bazel.build/%v/release/bazel-%v-%o-%m.exe
+          BAZELISK_VERIFY_SHA256: eedf161b141e1ba74122030fc3e2887f704b27020b0a57af9374d85bc0f0240e
+          GRAAL_BAZEL_REMOTE: cache
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
         run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsall.bat"
-          $mxArgs = "--java-home `"$env:JAVA_HOME`" --env ni-ce --dynamicimports $env:LANGUAGE_IMPORTS"
-          cmd /c "call `"$vcvars`" x64 && cd graal\vm && `"$env:MX`" $mxArgs build --dependencies $env:NATIVES_DISTS"
-          if ($LASTEXITCODE -ne 0) { throw "mx build failed ($LASTEXITCODE)" }
+          $env:BAZEL_OUTPUT_USER_ROOT = "C:/b/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $env:BAZELISK_HOME = "$env:BAZEL_OUTPUT_USER_ROOT/isk"
+          $bazelisk = Join-Path $env:RUNNER_TEMP bazelisk.exe
+          Invoke-WebRequest https://github.com/bazelbuild/bazelisk/releases/download/v1.30.0/bazelisk-windows-amd64.exe -OutFile $bazelisk
+          if ((Get-FileHash $bazelisk -Algorithm SHA256).Hash -ne '5d14a31e9d8a363c48ba1900dbd56764d730835232eb0d113cce255856ffe3ef') { throw "Incorrect Bazelisk checksum" }
+          $env:PATH = "$env:RUNNER_TEMP;$env:PATH"
+          python graal/ci/elide/bazel-release.py $env:VERSION $env:PLATFORM "$env:WS/out"
 
       - name: Test JavaScript builtins and promise jobs in both interpreters
         if: matrix.maven
@@ -814,17 +812,6 @@ jobs:
           "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest \
             ElidePosixBackendTest ElidePosixSupportTest ElidePosixThreadsTest ElidePythonSessionTest PythonClockTest
 
-      - name: Collect natives (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          # This platform's native resources, which the publish job merges into the Maven jars.
-          cd graal/vm
-          mx_args=(--java-home "${JAVA_HOME}" --env ni-ce --dynamicimports "${LANGUAGE_IMPORTS}")
-          jars=()
-          for spec in truffle-api=TRUFFLE_API truffle-nfi-libffi=TRUFFLE_NFI_LIBFFI python-resources=GRAALPYTHON_RESOURCES; do
-            jars+=("${spec%%=*}=$("${MX}" "${mx_args[@]}" paths "${spec#*=}" | tail -1)")
-          done
-          python3 ../ci/elide/natives.py collect "${PLATFORM}" "${WS}/out/natives" "${jars[@]}"
       - name: Check glibc floor of the language natives (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -838,21 +825,6 @@ jobs:
       - name: Check macOS floor of the natives (macOS)
         if: runner.os == 'macOS'
         run: python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${WS}/out/natives"
-      - name: Collect natives (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Set-Location graal\vm
-          $mxArgs = @('--java-home', $env:JAVA_HOME, '--env', 'ni-ce', '--dynamicimports', $env:LANGUAGE_IMPORTS)
-          $jars = @()
-          foreach ($spec in 'truffle-api=TRUFFLE_API', 'truffle-nfi-libffi=TRUFFLE_NFI_LIBFFI', 'python-resources=GRAALPYTHON_RESOURCES') {
-            $artifact, $dist = $spec -split '=', 2
-            $path = (& $env:MX @mxArgs paths $dist | Select-Object -Last 1).Trim()
-            if ($LASTEXITCODE -ne 0) { throw "mx paths $dist failed" }
-            $jars += "$artifact=$path"
-          }
-          python ..\ci\elide\natives.py collect $env:PLATFORM "$env:WS/out/natives" @jars
-          if ($LASTEXITCODE -ne 0) { throw "collecting natives failed" }
       - name: Upload natives
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -860,36 +832,6 @@ jobs:
           path: out/natives
           if-no-files-found: error
           retention-days: 7
-      - name: Set up Maven
-        if: matrix.maven
-        env:
-          MAVEN_VERSION: 3.9.11
-          # apache-maven-3.9.11-bin.tar.gz, as published on Maven Central and downloads.apache.org.
-          MAVEN_SHA512: bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978
-        run: |
-          # mx maven-deploy runs mvn, which the runners do not have.
-          if ! command -v mvn >/dev/null 2>&1; then
-            # archive.apache.org times out or resets connections from the runners, so Maven Central
-            # comes first. The pinned checksum keeps every source honest.
-            name="apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-            for url in \
-                "https://repo1.maven.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/${name}" \
-                "https://dlcdn.apache.org/maven/maven-3/${MAVEN_VERSION}/binaries/${name}" \
-                "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/${name}"; do
-              if curl -sSfL --retry 4 --retry-all-errors --connect-timeout 30 -o "${RUNNER_TEMP}/maven.tar.gz" "${url}" \
-                  && echo "${MAVEN_SHA512}  ${RUNNER_TEMP}/maven.tar.gz" | sha512sum -c -; then
-                break
-              fi
-              echo "::warning::Maven download from ${url} failed"
-              rm -f "${RUNNER_TEMP}/maven.tar.gz"
-            done
-            [ -f "${RUNNER_TEMP}/maven.tar.gz" ] || { echo "::error::could not download Maven ${MAVEN_VERSION}"; exit 1; }
-            tar -C "${RUNNER_TEMP}" -xzf "${RUNNER_TEMP}/maven.tar.gz"
-            echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
-          fi
-      - name: Deploy Maven artifacts
-        if: matrix.maven
-        run: ./graal/ci/elide/deploy-maven.sh "${VERSION}" "${WS}/out/maven"
       - name: Stage the pinned LLVM assembler and optimizer for release assembly
         if: matrix.maven
         run: |
@@ -925,7 +867,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk hotspot-src elide-hotspot rote cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk hotspot-src elide-hotspot rote cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
@@ -936,6 +878,8 @@ jobs:
     name: Sanitizer native-library add-ons
     needs: meta
     uses: ./.github/workflows/elide-sanitizer-natives.yml
+    secrets:
+      BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
     with:
       version: ${{ needs.meta.outputs.version }}
       graalpython-ref: ${{ needs.meta.outputs.graalpython_ref }}
@@ -943,7 +887,7 @@ jobs:
 
   javadoc:
     if: needs.meta.outputs.source_run == ''
-    # mx maven-deploy writes standard Javadoc into each -javadoc.jar. Re-render the ones with real
+    # Bazel writes standard Javadoc into each -javadoc.jar. Re-render the ones with real
     # content with elide-dev/doclet (ci/elide/apidocs.py jars): the same packages, from the
     # artifact's sources jar, in the GraalVM theme, linked to https://graalvm.elide.help. An
     # artifact the doclet cannot document keeps mx's jar, with a warning.
@@ -1165,7 +1109,7 @@ jobs:
         if: env.SOURCE_RUN == ''
         shell: bash
         run: |
-          # mx maven-deploy writes only MD5 and SHA-1. This runs after the last step that
+          # Regenerate checksums after the last step that
           # changes the repositories, and covers the component repositories too.
           python3 graal-ci/write-maven-checksums.py "stage/${VERSION}" \
             "stage/graaljs/${VERSION}" "stage/graalpython/${VERSION}" "stage/replay/${VERSION}"

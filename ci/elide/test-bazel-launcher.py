@@ -28,29 +28,33 @@ class BazelLauncherTest(unittest.TestCase):
             with patch.dict(os.environ, clear=True), patch.dict(options.__globals__, pinned_rules=lambda *_: cache / "rules"):
                 flags = options(cache, source)
                 self.assertEqual(options(cache, source), flags)
+            self.assertFalse(any("RULES_MX_CHECKOUTS" in flag for flag in flags))
             self.assertIn(f"--override_module=rules_graalvm={cache / 'rules'}", flags)
             self.assertIn(f"--package_path=%workspace%:{cache / 'layer-tests'}", flags)
             layer = cache / "layer-tests/graal/layers"
             self.assertTrue((layer / "BUILD.bazel").samefile(source / "ci/elide/layers/BUILD.bazel"))
             self.assertTrue((layer / "sl-layer/Example.java").samefile(fixture / "Example.java"))
 
-    def test_layer_graaljs_peer(self):
-        options = launcher["layer_options"]
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            cache = source / "cache"
-            js = source / "js"
-            with patch.dict(os.environ, GRAALJS_SOURCE=str(js)), patch.dict(options.__globals__, pinned_rules=lambda *_: cache / "rules"):
-                with self.assertRaisesRegex(SystemExit, "Expected a GraalJS checkout"):
-                    options(cache, source)
-                metadata = js / "graal-js/mx.graal-js/suite.py"
+    def test_peer_pins_follow_the_selected_suites(self):
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.run") as run:
+            root = Path(directory)
+            (root / "common.json").write_text("{}")
+            js = root / "graaljs/graal-js"
+            python = root / "graalpython"
+            peers = {"graaljs": js.parent, "graalpython": python}
+            for suite in (js, python):
+                metadata = suite / f"mx.{suite.name}/suite.py"
                 metadata.parent.mkdir(parents=True)
-                metadata.touch()
-                flags = options(cache, source)
-            root = Path(next(flag.split("=", 2)[2] for flag in flags if flag.startswith("--repo_env=RULES_MX_CHECKOUTS=")))
-            self.assertTrue((root / "graal").samefile(source))
-            self.assertTrue((root / "graaljs").samefile(js))
-            self.assertFalse((cache / "graaljs").exists())
+                metadata.write_text("suite = {}")
+            refresh = launcher["refresh_pins"]
+            refresh(root, root, peers)
+            refresh(root, root, peers)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-4:],
+                             ["--peer", f"graal-js={js}", "--peer", f"graalpython={python}"])
+            (js / "mx.graal-js/suite.py").write_text("suite = {'name': 'graal-js'}")
+            refresh(root, root, peers)
+            self.assertEqual(run.call_count, 2)
 
     def test_automatic_profile(self):
         for system, arch, profile in (
