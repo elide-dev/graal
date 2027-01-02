@@ -13,6 +13,45 @@ launcher = runpy.run_path(str(Path(__file__).parent / "bin/bazel"))
 
 
 class BazelLauncherTest(unittest.TestCase):
+    def test_layer_packages_and_module_are_isolated(self):
+        options = launcher["layer_options"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "cache"
+            source = root / "checkout"
+            (source / "ci/elide/layers").mkdir(parents=True)
+            fixture = source / "substratevm/src/native-image-tests/sl-layer"
+            fixture.mkdir(parents=True)
+            (source / "ci/elide/layers/BUILD.bazel").touch()
+            (source / "ci/elide/layers/layers.py").touch()
+            (fixture / "Example.java").touch()
+            with patch.dict(os.environ, clear=True), patch.dict(options.__globals__, pinned_rules=lambda *_: cache / "rules"):
+                flags = options(cache, source)
+                self.assertEqual(options(cache, source), flags)
+            self.assertIn(f"--override_module=rules_graalvm={cache / 'rules'}", flags)
+            self.assertIn(f"--package_path=%workspace%:{cache / 'layer-tests'}", flags)
+            layer = cache / "layer-tests/graal/layers"
+            self.assertTrue((layer / "BUILD.bazel").samefile(source / "ci/elide/layers/BUILD.bazel"))
+            self.assertTrue((layer / "sl-layer/Example.java").samefile(fixture / "Example.java"))
+
+    def test_layer_graaljs_peer(self):
+        options = launcher["layer_options"]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            cache = source / "cache"
+            js = source / "js"
+            with patch.dict(os.environ, GRAALJS_SOURCE=str(js)), patch.dict(options.__globals__, pinned_rules=lambda *_: cache / "rules"):
+                with self.assertRaisesRegex(SystemExit, "Expected a GraalJS checkout"):
+                    options(cache, source)
+                metadata = js / "graal-js/mx.graal-js/suite.py"
+                metadata.parent.mkdir(parents=True)
+                metadata.touch()
+                flags = options(cache, source)
+            root = Path(next(flag.split("=", 2)[2] for flag in flags if flag.startswith("--repo_env=RULES_MX_CHECKOUTS=")))
+            self.assertTrue((root / "graal").samefile(source))
+            self.assertTrue((root / "graaljs").samefile(js))
+            self.assertFalse((cache / "graaljs").exists())
+
     def test_automatic_profile(self):
         for system, arch, profile in (
             ("Linux", "x86_64", "remote"),

@@ -19,25 +19,63 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[3]
 RULES_MX = "2196dd56aed0552a6891520b795f58fddad9d2a9"
 SHA256 = "825009139f0f92e0e6ffe76c5381b663698b445fc080bfc731566d6c7be96e32"
+# sgammon/rules_graalvm#638 adds arguments scoped to a single layer.
+LAYER_RULES = "ffee68275aad165d551ef4b9b6330018345caef9"
+LAYER_RULES_SHA256 = "e24820e5a149bd2b3e322ed6152ee6a8eb443e94dd9b07052bd4ab01ae3b20d1"
+
+
+def pinned_rules(cache, repo, revision, digest):
+    name = repo.split("/")[-1]
+    work = cache / f"{name}-{revision}"
+    if not work.exists():
+        url = f"https://codeload.github.com/{repo}/tar.gz/{revision}"
+        with tempfile.TemporaryDirectory(dir=cache) as stage:
+            archive = Path(stage) / "rules.tar.gz"
+            urllib.request.urlretrieve(url, archive)
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+                sys.exit(f"Unexpected {name} archive digest")
+            with tarfile.open(archive) as tar:
+                tar.extractall(stage, filter="data")
+            (Path(stage) / work.name).rename(work)
+    return work
 
 
 def workspace(cache, source):
     """Keep generated files and the live checkout link outside the source tree."""
-    work = cache / f"rules_mx-{RULES_MX}"
-    if not work.exists():
-        url = f"https://codeload.github.com/elide-dev/rules_mx/tar.gz/{RULES_MX}"
-        with tempfile.TemporaryDirectory(dir=cache) as stage:
-            archive = Path(stage) / "rules_mx.tar.gz"
-            urllib.request.urlretrieve(url, archive)
-            if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
-                sys.exit("Unexpected rules_mx archive digest")
-            with tarfile.open(archive) as tar:
-                tar.extractall(stage, filter="data")
-            (Path(stage) / work.name).rename(work)
+    work = pinned_rules(cache, "elide-dev/rules_mx", RULES_MX, SHA256)
     link = cache / "graal"
     if not link.exists():
         link.symlink_to(source, target_is_directory=True)
     return work
+
+
+def layer_options(cache, source):
+    """Expose the fork's tests without changing rules_mx or its normal dependency pins."""
+    rules = pinned_rules(cache, "sgammon/rules_graalvm", LAYER_RULES, LAYER_RULES_SHA256)
+    packages = cache / "layer-tests"
+    layers = packages / "graal/layers"
+    layers.mkdir(parents=True, exist_ok=True)
+    for path in [source / "ci/elide/layers/BUILD.bazel", source / "ci/elide/layers/layers.py",
+                 source / "substratevm/src/native-image-tests/sl-layer"]:
+        link = layers / path.name
+        if not link.is_symlink():
+            link.symlink_to(path, target_is_directory=path.is_dir())
+    flags = [
+        f"--package_path=%workspace%:{packages}",
+        f"--override_module=rules_graalvm={rules}",
+    ]
+    if graaljs := os.getenv("GRAALJS_SOURCE"):
+        # Keep the peer graph separate from the default Graal-only checkout.
+        js = Path(graaljs).resolve()
+        if not (js / "graal-js/mx.graal-js/suite.py").is_file():
+            sys.exit(f"Expected a GraalJS checkout at {js}")
+        peers = cache / "layer-peers" / hashlib.sha256(os.fsencode(js)).hexdigest()[:16]
+        peers.mkdir(parents=True, exist_ok=True)
+        for name, checkout in (("graal", source), ("graaljs", js)):
+            if not (peers / name).is_symlink():
+                (peers / name).symlink_to(checkout, target_is_directory=True)
+        flags.append(f"--repo_env=RULES_MX_CHECKOUTS={peers}")
+    return flags
 
 
 def project_key():
@@ -146,6 +184,12 @@ def main(args):
             f"import {shlex.quote(str(ROOT / '.bazelrc'))}",
             f"common --repo_env=RULES_MX_CHECKOUTS={shlex.quote(str(cache))}",
         ]
+        if any("//graal/layers" in arg for arg in args):
+            # Only the outer command uses the source SDK. The generator builds its own tools.
+            flags = layer_options(cache, source)
+            if args[0] in ("build", "test", "run", "aquery", "cquery"):
+                flags.append("--config=source-native-image")
+            args = [args[0], *flags, *args[1:]]
         if repo_cache := os.getenv("BAZEL_REPOSITORY_CACHE"):
             options.append(f"common --repository_cache={shlex.quote(repo_cache)}")
         if profile:

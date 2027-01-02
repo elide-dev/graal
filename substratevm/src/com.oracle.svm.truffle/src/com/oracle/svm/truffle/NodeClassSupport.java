@@ -31,13 +31,13 @@ import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.ApplicationLayerOnly;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.truffle.api.nodes.NodeClass;
 
-@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = ApplicationLayerOnly.class)
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 class NodeClassSupport {
-    final EconomicMap<Class<?>, NodeClass> nodeClasses = ImageHeapMap.createNonLayeredMap(ClassKeyEquivalence.INSTANCE, ClassKeyEquivalence.order());
+    final EconomicMap<Class<?>, NodeClass> nodeClasses = ImageHeapMap.create(ClassKeyEquivalence.INSTANCE, "truffleNodeClasses", ClassKeyEquivalence.order());
 
     static NodeClassSupport singleton() {
         return ImageSingletons.lookup(NodeClassSupport.class);

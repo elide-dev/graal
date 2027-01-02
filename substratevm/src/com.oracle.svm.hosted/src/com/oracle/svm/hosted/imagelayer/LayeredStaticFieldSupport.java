@@ -502,6 +502,16 @@ class LayeredStaticFieldSupportBaseLayerFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            /*
+             * A method compiled here can access a field deferred by a prior layer without
+             * deferring any new fields. The relocation table is local to this compilation.
+             */
+            var registry = CrossLayerConstantRegistry.singletonOrNull();
+            for (String name : new String[]{LayeredStaticFieldSupport.appLayerPrimitiveStaticFieldsBaseName, LayeredStaticFieldSupport.appLayerObjectStaticFieldsBaseName}) {
+                if (registry.constantExists(name)) {
+                    ImageHeapRelocatableConstantSupport.singleton().registerLoadableConstant((ImageHeapRelocatableConstant) registry.getConstant(name));
+                }
+            }
             var support = LayeredStaticFieldSupport.singleton();
             var writer = HostedImageLayerBuildingSupport.singleton().getWriter();
             for (int layer = 0; layer < DynamicImageLayerInfo.getCurrentLayerNumber(); layer++) {

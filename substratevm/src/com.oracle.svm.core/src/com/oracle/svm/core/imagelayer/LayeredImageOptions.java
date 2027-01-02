@@ -55,6 +55,9 @@ public class LayeredImageOptions {
     @Option(help = "Link the archives of previous layers into the final image. Build each layer with --static-lib.")//
     public static final HostedOptionKey<Boolean> LayerStaticLink = new HostedOptionKey<>(false);
 
+    @Option(help = "Build a language-free Truffle interpreter in an intermediate layer.")//
+    public static final HostedOptionKey<Boolean> LayerTruffleInterpreter = new HostedOptionKey<>(false);
+
     @Option(help = "Mark singleton as application layer only")//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ApplicationLayerOnlySingletons = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
 

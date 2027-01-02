@@ -47,6 +47,7 @@ import com.oracle.svm.core.bootstrap.BootstrapMethodInfo;
 import com.oracle.svm.core.c.enums.CEnumArrayLookup;
 import com.oracle.svm.core.c.enums.CEnumMapLookup;
 import com.oracle.svm.core.c.enums.CEnumNoLookup;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.code.FrameSourceInfo;
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
@@ -89,6 +90,7 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.thread.OSThreadHandle;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.jdk.localization.LocalizationFeature;
 import com.oracle.svm.sdk.staging.hosted.layeredimage.LayeredCompilationSupport;
@@ -194,6 +196,8 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(FillerArray[][].class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.methodhandles.RuntimeCallSiteTargetSupport$CallSiteDependencyState")).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.GenScavengeMemoryPoolMXBeans$EpsilonMemoryPoolMXBean")).registerAsReachable("Core type");
+        // A later Truffle layer embeds the class-key strategy in its node class map.
+        metaAccess.lookupJavaType(ClassKeyEquivalence.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(Pod.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(Pod.Builder.class).registerAsInstantiated("Core type");
         // Truffle static shapes can reference the field layout even when Pod factories are unavailable.
@@ -209,6 +213,8 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(SubstrateReferenceMap.SubstrateReferenceMapOffsetIterator.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(InstanceReferenceMapEncoder.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(SubstrateOptions.OptimizationLevel.class).registerAsInstantiated("Core type");
+        // Language resources can use outlined data even without a runtime compiler.
+        metaAccess.lookupJavaType(OutlinedData.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(Resources.RequestedPattern.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(DebugLog.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(RuntimeCodeInfoMemory.SizeCounters.class).registerAsInstantiated("Core type");
@@ -246,7 +252,6 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.code.AbstractRuntimeCodeInstaller$InstallCodeOperation")).registerAsInstantiated("Runtime code installation");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.code.CodeInfoTable$InvalidateInstalledCodeOperation")).registerAsInstantiated("Runtime code installation");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.SubstrateOptions$TruffleStableOptions")).registerAsReachable("Runtime compiler dependency");
-        metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.compress.OutlinedData")).registerAsReachable("Runtime compiler dependency");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.AlignedHeapChunk$AlignedHeader")).registerAsReachable("Runtime compiler dependency");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapChunk$Header")).registerAsReachable("Runtime compiler dependency");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapChunk$HeaderPadding")).registerAsReachable("Runtime compiler dependency");

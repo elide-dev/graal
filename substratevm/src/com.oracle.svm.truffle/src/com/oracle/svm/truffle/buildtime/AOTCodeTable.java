@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.truffle.buildtime;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.CodePointer;
 
 import com.oracle.svm.core.deopt.ImageCodeInstalledCodeLookup;
@@ -36,6 +37,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.truffle.runtime.BuildTimeCompilationSupport;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.internal.misc.Unsafe;
 
 /**
@@ -45,10 +47,22 @@ import jdk.internal.misc.Unsafe;
  * to the same code base.
  * <p>
  * Also the image singleton that marks an image as containing the AOT tier
- * ({@link AOTInstalledCode#isAOTTierInImage()}).
+ * ({@link #isAOTTierInImage()}).
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
-final class AOTCodeTable implements ImageCodeInstalledCodeLookup {
+public final class AOTCodeTable implements ImageCodeInstalledCodeLookup {
+    /**
+     * Whether this image contains the AOT tier, i.e., was built with
+     * {@code -Dpolyglot.image-build-time.AOTCompile=true}. Folded when the image is built, so that
+     * images without it do not contain the AOT tier dispatch. The generated invocation plugin
+     * loads this declaring class even for interpreter-only images, where the optional
+     * {@code AOTCode} interface implemented by {@link AOTInstalledCode} is absent.
+     */
+    @Fold
+    public static boolean isAOTTierInImage() {
+        return ImageSingletons.contains(AOTCodeTable.class);
+    }
+
     @UnknownObjectField(availability = BuildPhaseProvider.AfterCompilation.class) //
     private AOTInstalledCode[] codes;
 

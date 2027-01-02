@@ -706,6 +706,10 @@ public class HostedUniverse implements Universe {
             ClassLoader l1 = Optional.ofNullable(o1.getJavaClass()).map(Class::getClassLoader).orElse(null);
             ClassLoader l2 = Optional.ofNullable(o2.getJavaClass()).map(Class::getClassLoader).orElse(null);
             result = BuilderUtil.runtimeClassLoaderNameAndId(l1).compareTo(BuilderUtil.runtimeClassLoaderNameAndId(l2));
+            if (result == 0 && o1.getWrapped().getWrapped() instanceof BaseLayerType prior1 && o2.getWrapped().getWrapped() instanceof BaseLayerType prior2) {
+                // Distinct hidden classes from earlier layers can have the same generated name.
+                result = Integer.compare(prior1.getBaseLayerId(), prior2.getBaseLayerId());
+            }
             VMError.guarantee(result != 0, "HostedType objects not distinguishable by name and classloader: %s, %s", o1, o2);
             return result;
         }

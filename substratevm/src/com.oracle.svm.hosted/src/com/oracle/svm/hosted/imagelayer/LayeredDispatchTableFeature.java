@@ -204,7 +204,9 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                 if (methodIds != null) {
                     for (int methodId : methodIds) {
                         AnalysisMethod method = loader.getAnalysisMethodForBaseLayerId(methodId);
-                        config.registerAsRoot(method, false, "in prior layer dispatch table");
+                        if (!method.isConstructor()) {
+                            config.registerAsRoot(method, false, "in prior layer dispatch table");
+                        }
                     }
                 }
             }
@@ -719,7 +721,9 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         builder.setMethodId(persistedMethod ? hMethod.getWrapped().getId() : PriorDispatchMethod.UNPERSISTED_METHOD_ID);
         builder.setSymbolName(NativeImage.localSymbolNameForMethod(hMethod));
         builder.setVTableIndex(hMethod.hasVTableIndex() ? hMethod.getVTableIndex() : HostedMethod.MISSING_VTABLE_IDX);
-        builder.setIsVirtualCallTarget(virtualCallTargets.contains(hMethod));
+        // Rewriting a method record must preserve virtual calls emitted in earlier layers.
+        boolean priorTarget = hMethod.getWrapped().isInSharedLayer() && HostedImageLayerBuildingSupport.singleton().getLoader().getHostedMethodData(hMethod.getWrapped()).getIsVirtualCallTarget();
+        builder.setIsVirtualCallTarget(priorTarget || virtualCallTargets.contains(hMethod));
         builder.setInstalledOffset(hMethod.isCodeAddressOffsetValid() ? hMethod.getCodeAddressOffset() : HostedMethod.INVALID_CODE_ADDRESS_OFFSET);
         if (persistedMethod) {
             builder.setHostedMethodName(hMethod.getName());
