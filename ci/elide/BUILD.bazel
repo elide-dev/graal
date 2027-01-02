@@ -2,7 +2,10 @@ load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_test.bzl", "py_test")
 load(":terminus.bzl", "terminus_builder", "terminus_home")
 
-_LINUX_AMD64 = ["@platforms//os:linux", "@platforms//cpu:x86_64"]
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
 
 filegroup(
     name = "source_jdk",
@@ -36,7 +39,10 @@ terminus_home(
 
 py_binary(
     name = "bootstrap_terminus",
-    srcs = ["bootstrap_terminus.py", "terminus_builder.py"],
+    srcs = [
+        "bootstrap_terminus.py",
+        "terminus_builder.py",
+    ],
     imports = ["."],
 )
 
@@ -50,12 +56,19 @@ terminus_builder(
     target_compatible_with = _LINUX_AMD64,
 )
 
-_PROBE = ["terminus_builder.py", "terminus_javac.py", "terminus_jdk.py"]
+_PROBE = [
+    "terminus_builder.py",
+    "terminus_javac.py",
+    "terminus_jdk.py",
+]
 
 py_test(
     name = "terminus_test",
     size = "small",
-    srcs = ["pack_terminus.py", "test-terminus-builder.py"] + _PROBE,
+    srcs = [
+        "pack_terminus.py",
+        "test-terminus-builder.py",
+    ] + _PROBE,
     imports = ["."],
     main = "test-terminus-builder.py",
 )
@@ -64,14 +77,21 @@ py_test(
     name = "njavac",
     size = "enormous",
     srcs = ["njavac.py"] + _PROBE,
-    args = ["$(rootpath :terminus_jdk)", "$(rootpath :terminus_builder)"],
+    args = [
+        "$(rootpath :terminus_jdk)",
+        "$(rootpath :terminus_builder)",
+    ],
     data = [
-        ":terminus_builder",
-        ":terminus_jdk",
         "terminus-javac/Client.java",
         "terminus-javac/Generate.java",
+        ":terminus_builder",
+        ":terminus_jdk",
     ],
     imports = ["."],
-    tags = ["manual", "no-remote", "exclusive"],
+    tags = [
+        "exclusive",
+        "manual",
+        "no-remote",
+    ],
     target_compatible_with = _LINUX_AMD64,
 )

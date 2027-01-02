@@ -19,9 +19,15 @@ def main(home, image, work, results):
 
     options = javac_options(ristretto=True)
     options.insert(options.index("-H:+UnlockExperimentalVMOptions") + 1, "-H:-UseCompressedReferences")
+    # The source JDK ships the SDK beside the JDK modules, outside lib/modules.
+    modules = [
+        "jvmci/word.jar", "jvmci/collections.jar", "jvmci/nativeimage.jar",
+        "svm/builder/espresso_svm.jar", "svm/builder/graal_options.jar", "truffle/truffle-compiler.jar",
+    ]
+    module_path = os.pathsep.join(str(home / "lib" / jar) for jar in modules)
     args = generator_args(run, home / "bin/native-image", [
         "-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "--parallelism=16", "-march=haswell",
-        "-J-Xmx64g", "-J-Xms20g", "--color=never", *options,
+        "--module-path", module_path, "-J-Xmx64g", "-J-Xms20g", "--color=never", *options,
     ])
     guest = work / "jdk"
     copy_without_hotspot(home, guest)
@@ -43,8 +49,12 @@ def main(home, image, work, results):
         if child.returncode:
             raise subprocess.CalledProcessError(child.returncode, cmd)
 
+    # Override the two placeholder modules in the source JDK only in Espresso.
+    upgrade = os.pathsep.join(str(guest / "lib/jvmci" / jar) for jar in ("graal.jar", "graal-management.jar"))
+    engine_options = (f"-Dpolyglot.java.Properties.jdk.module.upgrade.path={upgrade}",
+                      "-XX:ShenandoahGCHeuristics=static", "-XX:+PrintGC")
     try:
-        generate_with_jit(measure, home, guest, args, work, engine_options=("-XX:ShenandoahGCHeuristics=static", "-XX:+PrintGC"))
+        generate_with_jit(measure, home, guest, args, work, engine_options=engine_options)
     finally:
         trace = work / "compilations.log"
         if trace.exists():

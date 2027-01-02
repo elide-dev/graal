@@ -3,6 +3,7 @@
 def _home_impl(ctx):
     home = ctx.actions.declare_directory(ctx.label.name + ".jdk")
     driver = ctx.actions.declare_file(ctx.label.name + ".launcher.py")
+
     # Reuse the source Native Image driver with a relocatable distribution root.
     ctx.actions.expand_template(
         template = ctx.file.template,
