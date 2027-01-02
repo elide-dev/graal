@@ -88,6 +88,7 @@ The accepted values are:
 - `--engine.FirstTierMinInvokeThreshold=[1, inf)` : Minimum number of calls before a call target is compiled in the first tier (default: 1)
 - `--engine.FirstTierMinProgress=[0, inf)` requires additional calls or reported loop iterations after first-tier installation before automatic promotion or recompilation.
   Early invalidation preserves the remaining interval.
+  In latency mode, the interpreter counts the interval after invalidation because compiled code has no higher tier to enter.
   The default of 0 preserves the cumulative threshold.
   Explicit compilation and loop OSR keep their existing policies.
 - `--engine.LastTierCompilationThreshold=[1, inf)` : Number of invocations or loop iterations needed to compile a guest language root in first tier under normal compilation load.Might be reduced/increased when compilation load is low/high if DynamicCompilationThresholds is enabled. (default: 10000).

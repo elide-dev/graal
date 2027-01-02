@@ -56,7 +56,9 @@ def main(home, image, work, results):
     engine_options = (f"-Dpolyglot.java.Properties.jdk.module.upgrade.path={upgrade}",
                       "-XX:ShenandoahGCHeuristics=static", "-XX:+ShenandoahInitialHeapTHP", "-XX:+PrintGC",
                       # Limit Truffle's competition with the 16 analysis and compilation workers in this process.
-                      "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3")
+                      "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3",
+                      # Allow repeatedly invalidated guest methods to collect a fresh profile.
+                      "-Dpolyglot.engine.FirstTierMinProgress=65536")
     try:
         generate_with_jit(measure, home, guest, args, work, engine_options=engine_options)
     finally:

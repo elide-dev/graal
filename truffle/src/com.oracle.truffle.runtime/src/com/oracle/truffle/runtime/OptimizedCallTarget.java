@@ -1668,13 +1668,15 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
     @Override
     public void onCompilationSuccess(int compilationTier, boolean lastTier) {
         int floor = 0;
-        if (!lastTier && engine.firstTierMinProgress > 0 && !isOSR()) {
+        // Latency mode installs tier one as its final tier. It can still be invalidated and
+        // recompiled, so apply the same progress requirement when execution returns to the interpreter.
+        if ((!lastTier || engine.firstTierOnly) && engine.firstTierMinProgress > 0 && !isOSR()) {
             // Account for work done while the first tier was queued. Preserve cumulative counts
             // for queue priority and stop at counter saturation so promotion remains possible.
             floor = (int) Math.min(Integer.MAX_VALUE, (long) callAndLoopCount + engine.firstTierMinProgress);
         }
         // Retain the same floor on early invalidation. Do not restart the interval on invalidation.
-        // Last-tier installations discard it, because their execution does not update loop counts.
+        // A promoted target discards it because promotion has already consumed the interval.
         if (engine.traceCompilationDetails) {
             installedProfile = new TracedProfile(floor, compilationTier);
         } else if (floor != 0 || installedProfile != null) {

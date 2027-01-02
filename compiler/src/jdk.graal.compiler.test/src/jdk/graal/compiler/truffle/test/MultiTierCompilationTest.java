@@ -239,6 +239,26 @@ public class MultiTierCompilationTest extends PartialEvaluationTest {
     }
 
     @Test
+    public void testLatencyModeRecompilationRequiresFreshProgress() {
+        setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.Mode", "latency").option("engine.MultiTier", "true")
+                        .option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "false")
+                        .option("engine.FirstTierCompilationThreshold", "10").option("engine.FirstTierMinProgress", "5").build());
+        OptimizedCallTarget target = (OptimizedCallTarget) new MultiTierCalleeNode().getCallTarget();
+        for (int i = 0; i < 10; i++) {
+            target.call();
+        }
+        Assert.assertTrue(target.isValid());
+        target.invalidate("latency");
+        Assert.assertFalse(target.shouldCompile());
+        for (int i = 0; i < 4; i++) {
+            target.call();
+            Assert.assertFalse(target.isValid());
+        }
+        target.call();
+        Assert.assertTrue(target.isValid());
+    }
+
+    @Test
     public void testEarlyInvalidationPreservesRemainingProgress() {
         setupContext(Context.newBuilder().allowExperimentalOptions(true).option("engine.CompileImmediately", "false").option("engine.BackgroundCompilation", "false").option("engine.MultiTier",
                         "true").option("engine.FirstTierCompilationThreshold", "10").option("engine.LastTierCompilationThreshold", "10").option("engine.FirstTierMinProgress", "5").build());
