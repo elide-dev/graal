@@ -119,7 +119,9 @@ public class Labels extends java.util.ListResourceBundle {
     (inputs / "Hello.java").write_text("""
 package probe;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.text.BreakIterator;
 import java.util.Base64;
 import java.util.ServiceLoader;
 
@@ -187,6 +189,21 @@ public class Hello {
                     throw new AssertionError(args[1]);
                 }
             }
+        }
+        if (!StandardCharsets.UTF_8.equals(Charset.forName(System.getProperty("probe.charset", "utf8"))) ||
+                        !Charset.availableCharsets().containsKey("UTF-8")) {
+            throw new AssertionError("Missing UTF-8 charset or alias");
+        }
+        BreakIterator first = BreakIterator.getWordInstance();
+        BreakIterator second = BreakIterator.getWordInstance();
+        first.setText("Hello world");
+        second.setText("One two");
+        if (first == second || first.next() != 5 || second.next() != 3 || first.current() != 5) {
+            throw new AssertionError("Word iterators share state");
+        }
+        String digits = java.util.Locale.getDefault(java.util.Locale.Category.FORMAT).getUnicodeLocaleType("nu");
+        if (!"latn".equals(digits)) {
+            throw new AssertionError("Unexpected numbering system " + digits);
         }
         var months = java.text.DateFormatSymbols.getInstance(java.util.Locale.US).getMonths();
         if (!"January".equals(months[0])) {
@@ -359,13 +376,14 @@ def check(home, work, hosted=False, trust=False, without_hotspot=False, librarie
             generate([*target, "-H:+UnlockExperimentalVMOptions", "-H:ServiceLoaderFeatureExcludeServiceProviders=plugin.Excluded",
                       "-H:-UnlockExperimentalVMOptions", "--initialize-at-build-time=probe.Hello", "-o", output, *application])
         # No input classes, JARs, resource files or build-time trust store remain on disk.
+        locale = ["-Duser.extensions=u-nu-latn", "-Duser.extensions.format=u-nu-latn"]
         if modular:
-            run(f"./{output}", "plugin/message.txt", "com/sun/net/httpserver/HttpServer.class")
+            run(f"./{output}", *locale, "plugin/message.txt", "com/sun/net/httpserver/HttpServer.class")
         elif override:
-            run(f"./{output}", "plugin/message.txt", "1")
-            run(f"./{output}", *trust_options(override), "plugin/message.txt", "2")
+            run(f"./{output}", *locale, "plugin/message.txt", "1")
+            run(f"./{output}", *locale, *trust_options(override), "plugin/message.txt", "2")
         else:
-            run(f"./{output}", "plugin/message.txt")
+            run(f"./{output}", *locale, "plugin/message.txt")
 
     if foreign:
         check_foreign(home, work, generate)

@@ -482,6 +482,7 @@ public class NativeImageGeneratorRunner {
             addExports.add("java.base/jdk.internal.module=org.graalvm.nativeimage.builder");
             // Guest locale data comes from the JDK providers and their resource bundle parents.
             addExports.add("java.base/jdk.internal.access=org.graalvm.nativeimage.builder");
+            addExports.add("java.base/sun.util.locale=org.graalvm.nativeimage.builder");
             addExports.add("java.base/sun.util.locale.provider=org.graalvm.nativeimage.builder");
             addExports.add("java.base/sun.util.resources=org.graalvm.nativeimage.builder");
             // Runtime string concatenation calls DecimalDigits and ArraysSupport.
