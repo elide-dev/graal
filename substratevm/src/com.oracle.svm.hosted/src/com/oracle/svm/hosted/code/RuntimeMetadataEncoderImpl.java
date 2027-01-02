@@ -66,7 +66,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -419,7 +419,8 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
             return null;
         }
         SubstitutionReflectivityFilter reflectivityFilter = SubstitutionReflectivityFilter.singleton();
-        Set<ResolvedJavaType> reachableTypes = new HashSet<>(); // noEconomicSet(temp)
+        // Keep the class file order of nest members and permitted subclasses through filtering.
+        Set<ResolvedJavaType> reachableTypes = new LinkedHashSet<>(); // noEconomicSet(temp)
         for (ResolvedJavaType type : types) {
             try {
                 if (!reflectivityFilter.shouldExclude(type)) {
@@ -563,7 +564,8 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     }
 
     private HostedType[] registerClassValues(ResolvedJavaType[] types) {
-        Set<HostedType> includedTypes = new HashSet<>(); // noEconomicSet(temp)
+        // Different source types may resolve to the same hosted type. Keep the first occurrence.
+        Set<HostedType> includedTypes = new LinkedHashSet<>(); // noEconomicSet(temp)
         AnalysisUniverse analysisUniverse = ((AnalysisMetaAccess) metaAccess.getWrapped()).getUniverse();
         for (ResolvedJavaType type : types) {
             AnalysisType analysisType = analysisUniverse.optionalLookup(type);

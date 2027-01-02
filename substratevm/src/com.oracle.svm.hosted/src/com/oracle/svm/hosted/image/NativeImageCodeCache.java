@@ -580,6 +580,8 @@ public abstract class NativeImageCodeCache {
         for (HostedType type : hUniverse.getTypes()) {
             if (type.getWrapped().isReachable() && heapDynamicHubs.contains(type.getHub())) {
                 ResolvedJavaType[] typeInnerClasses = innerClasses.getOrDefault(OriginalClassProvider.getOriginalType(type), Collections.emptySet()).toArray(new ResolvedJavaType[0]);
+                // ReflectionDataBuilder collects nested classes in sets. Encode them in binary name order.
+                Arrays.sort(typeInnerClasses, Comparator.comparing(ResolvedJavaType::getName));
                 runtimeMetadataEncoder.addClassMetadata(type, typeInnerClasses);
             }
         }
