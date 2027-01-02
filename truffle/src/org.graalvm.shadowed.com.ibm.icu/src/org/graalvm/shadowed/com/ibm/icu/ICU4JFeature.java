@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -51,6 +51,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
@@ -68,6 +69,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 import org.graalvm.shadowed.com.ibm.icu.impl.ICUData;
+import org.graalvm.shadowed.com.ibm.icu.util.LocaleAvailability;
 import org.graalvm.shadowed.org.tukaani.xz.FinishableWrapperOutputStream;
 import org.graalvm.shadowed.org.tukaani.xz.LZMA2Options;
 
@@ -122,22 +124,33 @@ public class ICU4JFeature implements Feature {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    private record ResourceEntry(List<String> classNames, List<String> resourcePaths) {
-        ResourceEntry(List<String> classNames, String resourcePath) {
-            this(classNames, List.of(resourcePath));
+    private record ResourceEntry(List<String> classNames, String resourcePath, String... inventoryMethods) {
+        ResourceEntry(String className, String resourcePath) {
+            this(List.of(className), resourcePath);
         }
 
-        ResourceEntry(String className, String resourcePath) {
-            this(List.of(className), List.of(resourcePath));
+        Object[] triggers(BeforeAnalysisAccess access) {
+            List<Object> triggers = new ArrayList<>();
+            for (String name : classNames) {
+                triggers.add(Objects.requireNonNull(access.findClassByName(name), name));
+            }
+            // An image can query an inventory without constructing the corresponding ICU service.
+            for (String name : inventoryMethods) {
+                try {
+                    triggers.add(LocaleAvailability.class.getMethod(name));
+                } catch (NoSuchMethodException e) {
+                    throw new AssertionError(e);
+                }
+            }
+            return triggers.toArray();
         }
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         List<ResourceEntry> resourcePatterns = List.of(
-                        new ResourceEntry(
-                                        "org.graalvm.shadowed.com.ibm.icu.util.UResourceBundle",
-                                        "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/[^/]*\\.(?:res|lst)$"),
+                        new ResourceEntry(List.of("org.graalvm.shadowed.com.ibm.icu.util.UResourceBundle"),
+                                        "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/[^/]*\\.(?:res|lst)$", "formatting", "pluralRules", "segmentation"),
                         new ResourceEntry(
                                         "org.graalvm.shadowed.com.ibm.icu.charset.CharsetMBCS",
                                         "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/.*\\.cnv$"),
@@ -187,7 +200,7 @@ public class ICU4JFeature implements Feature {
                                         "org.graalvm.shadowed.com.ibm.icu.text.BreakIteratorFactory",
                                         "org.graalvm.shadowed.com.ibm.icu.impl.breakiter.DictionaryBreakEngine",
                                         "org.graalvm.shadowed.com.ibm.icu.impl.SimpleFilteredSentenceBreakIterator$Builder"),
-                                        "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/brkitr/.*"),
+                                        "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/brkitr/.*", "segmentation"),
                         new ResourceEntry(
                                         "org.graalvm.shadowed.com.ibm.icu.text.SpoofChecker$SpoofData$DefaultData",
                                         "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/confusables\\.cfu"),
@@ -202,8 +215,7 @@ public class ICU4JFeature implements Feature {
                                         "org/graalvm/shadowed/com/ibm/icu/impl/duration/impl/data/.*"));
 
         for (var e : resourcePatterns) {
-            access.registerReachabilityHandler(acc -> addCompressedResources(e.resourcePaths()),
-                            e.classNames().stream().map(cn -> Objects.requireNonNull(access.findClassByName(cn), cn)).toArray());
+            access.registerReachabilityHandler(acc -> addCompressedResources(List.of(e.resourcePath())), e.triggers(access));
         }
     }
 
