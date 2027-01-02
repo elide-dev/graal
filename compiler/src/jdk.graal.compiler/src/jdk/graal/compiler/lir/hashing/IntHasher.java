@@ -54,9 +54,8 @@ public final class IntHasher {
         short i = 1;
         while (pos < factors.length) {
             boolean factor = true;
-            for (int j = 2; j < i; j++) {
-                // ignore if a previous number
-                // is a factor
+            // Every composite has a divisor at most its square root. A short candidate keeps j * j within int range.
+            for (int j = 2; j * j <= i; j++) {
                 if (i % j == 0) {
                     factor = false;
                     break;
