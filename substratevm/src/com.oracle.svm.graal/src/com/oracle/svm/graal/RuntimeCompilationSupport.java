@@ -514,6 +514,18 @@ public class RuntimeCompilationSupport {
                         .setIsSubstitution(isSubstitution)
                         .speculationLog((caller != null) ? caller.getSpeculationLog() : null)
                         .build();
+        decodeGraphInto(graph, method, encodedGraph);
+        return graph;
+    }
+
+    public static void decodeInlineGraph(StructuredGraph graph) {
+        SharedRuntimeMethod method = (SharedRuntimeMethod) graph.method();
+        EncodedGraph encoded = encodedGraph(method, graph.trackNodeSourcePosition());
+        GraalError.guarantee(encoded != null, "Missing runtime compilation graph for %s", method);
+        decodeGraphInto(graph, method, encoded);
+    }
+
+    private static void decodeGraphInto(StructuredGraph graph, SharedRuntimeMethod method, EncodedGraph encodedGraph) {
         PEGraphDecoder decoder = new PEGraphDecoder(SubstrateTarget.getArchitecture(), graph, get().runtimeConfig.getProviders(),
                         null, get().invocationPlugins, new InlineInvokePlugin[0], null, null,
                         null, new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), true, false) {
@@ -530,7 +542,6 @@ public class RuntimeCompilationSupport {
             }
         };
         decoder.decode(method);
-        return graph;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

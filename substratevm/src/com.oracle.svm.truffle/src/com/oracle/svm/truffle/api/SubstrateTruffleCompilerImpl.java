@@ -32,6 +32,7 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
@@ -119,7 +120,28 @@ public class SubstrateTruffleCompilerImpl extends TruffleCompilerImpl implements
 
     @Override
     public PhaseSuite<HighTierContext> createGraphBuilderSuite(TruffleTierConfiguration tier) {
-        return null;
+        if (!SubstrateOptions.useRistretto()) {
+            // Truffle-only images substitute InlineableGraph.parseBytecodes directly.
+            return null;
+        }
+        /*
+         * Ristretto needs the ordinary bytecode parser, so the global substitution is disabled
+         * in mixed images. Truffle still inlines methods from the image's encoded graphs. Supply
+         * their decoder only to Truffle compilations, leaving Ristretto's own suite intact.
+         */
+        PhaseSuite<HighTierContext> suite = new PhaseSuite<>();
+        suite.appendPhase(new BasePhase<HighTierContext>() {
+            @Override
+            public Optional<NotApplicable> notApplicableTo(GraphState graphState) {
+                return ALWAYS_APPLICABLE;
+            }
+
+            @Override
+            protected void run(StructuredGraph graph, HighTierContext context) {
+                RuntimeCompilationSupport.decodeInlineGraph(graph);
+            }
+        });
+        return suite;
     }
 
     @Override
