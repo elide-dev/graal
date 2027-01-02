@@ -53,6 +53,7 @@ import com.oracle.truffle.api.bytecode.test.BytecodeDSLTestLanguage;
 import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.GenerateAOT;
 import com.oracle.truffle.api.dsl.Specialization;
+import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameSlotKind;
 import com.oracle.truffle.api.nodes.DirectCallNode;
@@ -256,7 +257,7 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
             }
             Assert.assertEquals(0, INTERPRETED.get());
             Assert.assertEquals(0, COMPILED_ENTRIES.get());
-            Assert.assertThrows(IllegalArgumentException.class, () -> caller.call(-1));
+            Assert.assertThrows(InvalidArgument.class, () -> caller.call(-1));
             Assert.assertEquals(prepare ? 1 : 0, COMPILED_ENTRIES.get());
             Assert.assertEquals(prepare ? 0 : 1, INTERPRETED.get());
             Assert.assertEquals(0, COMPILED_CONDITIONS.get());
@@ -546,6 +547,10 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
         }).getNode(0);
     }
 
+    static final class InvalidArgument extends AbstractTruffleException {
+        private static final long serialVersionUID = 1L;
+    }
+
     record Binding(Assumption valid, RootCallTarget target) {
     }
 
@@ -577,10 +582,16 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
         return PreparedEntryGen.create(BytecodeDSLTestLanguage.REF.get(null), BytecodeConfig.DEFAULT, b -> {
             b.beginRoot();
             b.beginIfThen();
-            b.beginZero();
+            b.beginNegative();
             b.beginIdentity();
             b.emitLoadArgument(0);
             b.endIdentity();
+            b.endNegative();
+            b.emitThrowInvalidArgument();
+            b.endIfThen();
+            b.beginIfThen();
+            b.beginZero();
+            b.emitLoadArgument(0);
             b.endZero();
             b.beginReturn();
             b.emitLoadConstant(42);
@@ -616,17 +627,36 @@ public class BytecodeDSLPreparationTest extends PartialEvaluationTest {
         }
 
         @Operation
-        static final class Zero {
+        static final class Negative {
             @Specialization
-            static boolean zero(int value) {
+            static boolean negative(int value) {
                 if (CompilerDirectives.inInterpreter()) {
                     INTERPRETED.incrementAndGet();
                 } else {
                     COMPILED_ENTRIES.incrementAndGet();
                 }
-                if (value < 0) {
-                    throw new IllegalArgumentException();
-                }
+                return value < 0;
+            }
+        }
+
+        @Operation
+        static final class ThrowInvalidArgument {
+            @Specialization
+            static void fail() {
+                raise();
+            }
+
+            // Keep the host exception path from turning the cold guest branch into an uncommon trap.
+            @CompilerDirectives.TruffleBoundary(transferToInterpreterOnException = false)
+            private static void raise() {
+                throw new InvalidArgument();
+            }
+        }
+
+        @Operation
+        static final class Zero {
+            @Specialization
+            static boolean zero(int value) {
                 return value == 0;
             }
         }
