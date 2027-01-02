@@ -57,16 +57,6 @@ public abstract class HostModuleUtil {
         }
     }
 
-    /** Return the name of a module from a hosted service catalog, or null for an unnamed module. */
-    public static String hostedModuleName(Module module) {
-        return module.getName();
-    }
-
-    /** Only providers in the same hosted layer and loader may be reordered together. */
-    public static boolean sameHostedModuleScope(Module first, Module second) {
-        return first.getLayer() == second.getLayer() && first.getClassLoader() == second.getClassLoader();
-    }
-
     /** Compare modules of host classes, such as compiler nodes, without resolving guest types. */
     public static boolean sameHostedModule(Class<?> first, Class<?> second) {
         return first.getModule() == second.getModule();

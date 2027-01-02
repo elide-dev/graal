@@ -708,6 +708,44 @@ public class ModuleLayerFeature implements InternalFeature {
         return parentLayers.size() == 1 && parentLayers.getFirst() == ModuleLayer.empty();
     }
 
+    public static List<ServicesCatalog.ServiceProvider> snapshotProviders(List<ServicesCatalog.ServiceProvider> providers, Set<String> omitted) {
+        /*
+         * ServiceLoader leaves the order of modules within a loader unspecified. Only sort
+         * peers from the same loader and layer. A stable sort preserves descriptor order and
+         * keeps dynamically added providers after the declared providers of their module.
+         */
+        boolean sort = needsModuleOrder(providers);
+        if (omitted == null && !sort) {
+            return providers;
+        }
+        var result = new ArrayList<>(providers);
+        if (omitted != null) {
+            result.removeIf(provider -> omitted.contains(provider.providerName()));
+        }
+        if (sort) {
+            result.sort(Comparator.comparing(provider -> provider.module().getName()));
+        }
+        return new CopyOnWriteArrayList<>(result);
+    }
+
+    private static boolean needsModuleOrder(List<ServicesCatalog.ServiceProvider> providers) {
+        if (providers.size() < 2) {
+            return false;
+        }
+        Module first = providers.getFirst().module();
+        String previous = "";
+        boolean unordered = false;
+        for (var provider : providers) {
+            Module module = provider.module();
+            if (!module.isNamed() || module.getLayer() != first.getLayer() || module.getClassLoader() != first.getClassLoader()) {
+                return false;
+            }
+            unordered |= previous.compareTo(module.getName()) > 0;
+            previous = module.getName();
+        }
+        return unordered;
+    }
+
     private static ServicesCatalog synthesizeRuntimeModuleLayerServicesCatalog(Map<String, Module> nameToModule) {
         ServicesCatalog servicesCatalog = ServicesCatalog.create();
         for (Module m : nameToModule.values()) {
