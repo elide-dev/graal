@@ -466,6 +466,7 @@ Also, before migrating to the new flag make sure to update all framework depende
 
 #### <a name="glossary-garbage-collections"></a>Garbage Collections
 The total time spent in all garbage collectors, total GC time divided by the total process time as a percentage, and the total number of garbage collections.
+When Shenandoah reports both cycles and pauses, Native Image uses the pause count and duration because each cycle already includes its pauses.
 A large number of collections or time spent in collectors usually indicates that the system is under memory pressure.
 Increase the amount of available memory to reduce the time to build the native binary.
 

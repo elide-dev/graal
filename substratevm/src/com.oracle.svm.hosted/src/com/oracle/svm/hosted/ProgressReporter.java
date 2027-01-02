@@ -1057,7 +1057,14 @@ public class ProgressReporter {
         private static GCStats getCurrent() {
             long totalCount = 0;
             long totalTime = 0;
-            for (GarbageCollectorMXBean bean : ManagementFactory.getGarbageCollectorMXBeans()) {
+            List<GarbageCollectorMXBean> beans = ManagementFactory.getGarbageCollectorMXBeans();
+            // Shenandoah cycles include their pauses and may also include concurrent work.
+            // Use the pause manager alone for build stalls when both views are available.
+            boolean hasShenandoahPauses = beans.stream().anyMatch(bean -> "Shenandoah Pauses".equals(bean.getName()));
+            for (GarbageCollectorMXBean bean : beans) {
+                if (hasShenandoahPauses && "Shenandoah Cycles".equals(bean.getName())) {
+                    continue;
+                }
                 long collectionCount = bean.getCollectionCount();
                 if (collectionCount > 0) {
                     totalCount += collectionCount;
