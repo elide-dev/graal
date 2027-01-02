@@ -71,6 +71,7 @@ public abstract class AnalysisField extends AnalysisElement implements WrappedJa
      * be used to load or match a field in an extension layer.
      */
     private final int id;
+    private final int hashCode;
     /** Marks a field loaded from a shared layer. */
     private final boolean isInSharedLayer;
 
@@ -127,6 +128,8 @@ public abstract class AnalysisField extends AnalysisElement implements WrappedJa
 
         declaringClass = universe.lookup(wrappedField.getDeclaringClass());
         fieldType = getDeclaredType(universe, wrappedField);
+        /* SubstrateField copies this hash into the image. Keep the discovery ID out of it. */
+        hashCode = 31 * (31 * declaringClass.toClassName().hashCode() + wrappedField.getName().hashCode()) + fieldType.toClassName().hashCode();
 
         if (universe.hostVM().buildingExtensionLayer() && declaringClass.isInSharedLayer()) {
             int fid = universe.getImageLayerLoader().lookupHostedFieldInBaseLayer(this);
@@ -200,7 +203,7 @@ public abstract class AnalysisField extends AnalysisElement implements WrappedJa
 
     @Override
     public int hashCode() {
-        return id;
+        return hashCode;
     }
 
     public JavaKind getStorageKind() {
