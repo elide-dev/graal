@@ -24,7 +24,10 @@
  */
 package com.oracle.svm.core.jdk;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Currency;
 import java.util.Map;
@@ -34,6 +37,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+
+import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.annotate.Alias;
@@ -212,6 +217,9 @@ final class Target_java_util_concurrent_ConcurrentHashMap_EntrySetView {
 @TargetClass(java.util.concurrent.ConcurrentSkipListMap.class)
 final class Target_java_util_concurrent_ConcurrentSkipListMap {
 
+    @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = SkipListIndexTransformer.class) //
+    Target_java_util_concurrent_ConcurrentSkipListMap_Index head;
+
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset)//
     Target_java_util_concurrent_ConcurrentSkipListMap_KeySet keySet;
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset)//
@@ -222,6 +230,61 @@ final class Target_java_util_concurrent_ConcurrentSkipListMap {
     @Alias //
     @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset)//
     Target_java_util_concurrent_ConcurrentSkipListMap_SubMap descendingMap;
+}
+
+@TargetClass(value = java.util.concurrent.ConcurrentSkipListMap.class, innerClass = "Index")
+final class Target_java_util_concurrent_ConcurrentSkipListMap_Index {
+}
+
+/**
+ * The JDK samples the height of each index tower randomly on insertion. Rebuild only the
+ * search index for the image, retaining the original sorted base list, including its sentinel.
+ * This avoids calling application comparators and preserves aliases to nodes and map views.
+ */
+final class SkipListIndexTransformer implements FieldValueTransformer {
+    private static final Class<?> INDEX = ReflectionUtil.lookupClass("java.util.concurrent.ConcurrentSkipListMap$Index");
+    private static final Class<?> NODE = ReflectionUtil.lookupClass("java.util.concurrent.ConcurrentSkipListMap$Node");
+    private static final Field BASE = ReflectionUtil.lookupField(INDEX, "node");
+    private static final Field NEXT = ReflectionUtil.lookupField(NODE, "next");
+    private static final Field VALUE = ReflectionUtil.lookupField(NODE, "val");
+    private static final Constructor<?> NEW_INDEX = ReflectionUtil.lookupConstructor(INDEX, NODE, INDEX, INDEX);
+
+    @Override
+    public Object transform(Object receiver, Object originalValue) {
+        if (originalValue == null) {
+            return null;
+        }
+        try {
+            Object sentinel = BASE.get(originalValue);
+            ArrayList<Object> samples = new ArrayList<>();
+            int live = 0;
+            for (Object node = NEXT.get(sentinel); node != null; node = NEXT.get(node)) {
+                if (VALUE.get(node) != null && (++live & 3) == 0) {
+                    samples.add(node);
+                }
+            }
+            // Use the density of the JDK bulk constructor. Build right to left so that every
+            // link is final before the transformer hands the index to the heap scanner.
+            Object[] levels = new Object[Integer.SIZE];
+            int height = 1;
+            for (int i = samples.size(); i > 0; i--) {
+                Object down = null;
+                int tower = 1 + Integer.numberOfTrailingZeros(i);
+                for (int level = 0; level < tower; level++) {
+                    down = ReflectionUtil.newInstance(NEW_INDEX, samples.get(i - 1), down, levels[level]);
+                    levels[level] = down;
+                }
+                height = Math.max(height, tower);
+            }
+            Object head = null;
+            for (int level = 0; level < height; level++) {
+                head = ReflectionUtil.newInstance(NEW_INDEX, sentinel, head, levels[level]);
+            }
+            return head;
+        } catch (IllegalAccessException e) {
+            throw VMError.shouldNotReachHere(e);
+        }
+    }
 }
 
 @TargetClass(value = java.util.concurrent.ConcurrentSkipListMap.class, innerClass = "KeySet")
