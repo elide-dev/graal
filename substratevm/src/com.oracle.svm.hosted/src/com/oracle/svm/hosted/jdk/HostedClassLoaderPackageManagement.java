@@ -228,7 +228,15 @@ public class HostedClassLoaderPackageManagement {
         }
 
         var loaderPackages = registeredPackages.computeIfAbsent(runtimeClassLoader, _ -> new ConcurrentHashMap<>());
-        Object previous = loaderPackages.putIfAbsent(packageName, packageValue);
+        /*
+         * This map becomes ClassLoader.packages in the image heap. Simultaneous updates can
+         * permanently allocate striped counters in ConcurrentHashMap. Serialize just the insertion
+         * per loader, leaving package initialization, reads and heap scanning outside the lock.
+         */
+        Object previous;
+        synchronized (loaderPackages) {
+            previous = loaderPackages.putIfAbsent(packageName, packageValue);
+        }
         if (previous == null) {
             /* Scan the class loader packages if the new package was missing. */
             objectScanner.accept(loaderPackages);
