@@ -57,7 +57,6 @@ def _builder_impl(ctx):
         arguments = [args],
         mnemonic = "TerminusBootstrap",
         progress_message = "AOT compiling the Terminus CE builder with %s for Ristretto" % ("Shenandoah" if ctx.file.gc else "Serial"),
-        execution_requirements = {"no-remote": "1"},
         env = {"PATH": "/usr/bin:/bin"},
     )
     return [DefaultInfo(files = depset([output]))]

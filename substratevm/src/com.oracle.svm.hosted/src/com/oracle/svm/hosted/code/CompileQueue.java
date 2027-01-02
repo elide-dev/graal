@@ -42,6 +42,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.atomic.LongAdder;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -214,6 +215,8 @@ public class CompileQueue {
     protected CompletionExecutor executor;
     protected ConcurrentMap<HostedMethod, CompileTask> compilations;
     private final CompilationProfile profile;
+    private final boolean traceFootprint = Boolean.getBoolean("svm.diagnostics.traceCompilationFootprint");
+    private final LongAdder compilationBytes = traceFootprint && GraalServices.isThreadAllocatedMemorySupported() && GraalServices.getCurrentThreadAllocatedBytes() >= 0 ? new LongAdder() : null;
     private RoteCompilationCache roteCode;
     private RoteBitcode bitcode;
     protected final RuntimeConfiguration runtimeConfig;
@@ -374,9 +377,13 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
+            long startBytes = compilationBytes == null ? 0 : GraalServices.getCurrentThreadAllocatedBytes();
             CompilationResult compilation = doCompile(debug, method, compilationIdentifier, reason);
             HostedConfiguration.instance().handleSourceMappingsAfterCompilation(method, compilation);
             result = compilation;
+            if (compilationBytes != null) {
+                compilationBytes.add(GraalServices.getCurrentThreadAllocatedBytes() - startBytes);
+            }
         }
 
         @Override
@@ -533,6 +540,9 @@ public class CompileQueue {
                     roteCode = null;
                 }
                 notifyAfterCompile();
+                if (traceFootprint) {
+                    traceCompilationFootprint();
+                }
             }
 
             metricValues.print(universe.getBigBang().getOptions());
@@ -559,6 +569,29 @@ public class CompileQueue {
 
     protected void checkRestrictHeapAnnotations(DebugContext debug) {
         RestrictHeapAccessAnnotationChecker.check(debug, universe, universe.getMethods());
+    }
+
+    /** Count graph payloads still held at the compilation barrier, before the universe clears them. */
+    private void traceCompilationFootprint() {
+        long graphs = 0;
+        long encodingBytes = 0;
+        long objectSlots = 0;
+        long invokes = 0;
+        long allocations = 0;
+        for (HostedMethod method : universe.getMethods()) {
+            for (MethodVariant variant : method.getAllMethodVariants()) {
+                CompilationGraph graph = ((HostedMethod) variant).compilationInfo.getCompilationGraph();
+                if (graph != null) {
+                    graphs++;
+                    encodingBytes += graph.getEncodedGraph().getEncoding().length;
+                    objectSlots += graph.getEncodedGraph().getNumObjects();
+                    invokes += graph.getInvokeInfos().size();
+                    allocations += graph.getAllocationInfos().size();
+                }
+            }
+        }
+        System.out.printf("Compilation footprint: taskBytes=%d graphs=%d encodingBytes=%d objectSlots=%d invokeRecords=%d allocationRecords=%d%n",
+                        compilationBytes == null ? -1L : compilationBytes.sum(), graphs, encodingBytes, objectSlots, invokes, allocations);
     }
 
     private static void tracePhases(String stage, List<?> phases) {

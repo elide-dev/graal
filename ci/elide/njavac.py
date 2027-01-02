@@ -68,6 +68,8 @@ def main(home, image, work, results):
                       "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3",
                       # Allow repeatedly invalidated guest methods to collect a fresh profile.
                       "-Dpolyglot.engine.FirstTierMinProgress=65536")
+    if os.getenv("TERMINUS_TRACE_FOOTPRINT") == "1":
+        engine_options += ("-XX:+VerboseGC", "-Dsvm.diagnostics.traceCompilationFootprint=true")
     try:
         generate_with_jit(measure, home, guest, args, work, engine_options=engine_options)
     finally:
