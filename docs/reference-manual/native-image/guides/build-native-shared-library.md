@@ -254,12 +254,35 @@ If you use multiple dependency layers, build every layer with `--static-lib` bef
 
 ### Use Truffle in the Application Layer
 
-Keep the Truffle Language Implementation Framework, guest languages, and their generated classes in the final application layer.
+By default, keep the Truffle Language Implementation Framework, guest languages, and their generated classes in the final application layer.
 For just-in-time (JIT) compilation, enable runtime compilation support when you build the dependency layer.
 Use the same garbage collector and compiler settings for both builds.
 The experimental SimpleLanguage example uses Serial GC, `-H:-SupportCompileInIsolates`, and `-H:-BytecodeInterpreterTailCallThreading`.
 See _substratevm/src/native-image-tests/sl-layer/run.sh_ in the source tree for the complete build commands and the required features.
 Run the script with `static` to test both link modes against the same dependency layer.
+
+### Experiment With a Truffle Interpreter Layer
+
+On Linux x64, you can share the Truffle interpreter across guest language executables.
+This experimental configuration uses three layers and selects guest languages at build time.
+It does not support JIT compilation or loading new languages into a running executable.
+
+1. Build a Java base layer with `-H:LayerCreate=libbase.nil,module=java.base`.
+2. Add the Truffle API, the Polyglot API, and their dependencies to the class path.
+   Build the interpreter with `-H:LayerUse=libbase.nil`, `-H:LayerCreate=libruntime.nil,package=org.graalvm.polyglot,package=com.oracle.truffle.api.source`, and `-H:+LayerTruffleInterpreter`.
+   Omit guest languages and the optimizing runtime.
+3. For each executable, extend the same class path with the guest language and application classes.
+   Use `-H:LayerUse=libruntime.nil` and omit `-H:+LayerTruffleInterpreter`.
+
+Keep the _.nil_ archives for building images.
+At run time, make _libbase.so_ and _libruntime.so_ available to both executables.
+
+From the repository root, run `bazelisk test //graal/layers:reuse` to test SimpleLanguage and GraalWasm against a single interpreter archive.
+Run `bazelisk test //graal/layers:all --test_output=all` to include the Java control and both application-layer builds.
+The test logs report the executable and shared library sizes in bytes.
+To include GraalJS, set `GRAALJS_SOURCE` to the root of a compatible GraalJS checkout before running either command.
+Use the GraalJS revision listed in _vm/mx.vm/suite.py_.
+The launcher builds the selected guest languages from source and pins the layer rules only for these targets.
 
 ## Related Documentation
 

@@ -38,7 +38,16 @@ public class JfrJavaEvents {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static synchronized void registerEventClass(Class<? extends jdk.internal.event.Event> eventClass) {
-        EVENT_CLASSES.add(eventClass);
+        /*
+         * Parallel analysis discovers event classes in an arbitrary order. This list is both a
+         * root in the image heap and the source of the configuration scan before compilation.
+         * Keep it ordered as classes arrive, without changing JVM registration or trace IDs.
+         */
+        int index = EVENT_CLASSES.size();
+        while (index > 0 && EVENT_CLASSES.get(index - 1).getName().compareTo(eventClass.getName()) > 0) {
+            index--;
+        }
+        EVENT_CLASSES.add(index, eventClass);
     }
 
     public static List<Class<? extends jdk.internal.event.Event>> getAllEventClasses() {

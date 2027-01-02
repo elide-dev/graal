@@ -266,7 +266,15 @@ public class HostedClassLoaderPackageManagement {
         }
 
         var loaderPackages = registeredPackages.computeIfAbsent(runtimeClassLoader, _ -> new ConcurrentHashMap<>());
-        Object previous = loaderPackages.putIfAbsent(packageName, packageValue);
+        /*
+         * This map becomes ClassLoader.packages in the image heap. Simultaneous updates can
+         * permanently allocate striped counters in ConcurrentHashMap. Serialize just the insertion
+         * per loader, leaving package initialization, reads and heap scanning outside the lock.
+         */
+        Object previous;
+        synchronized (loaderPackages) {
+            previous = loaderPackages.putIfAbsent(packageName, packageValue);
+        }
         if (previous == null) {
             /* Scan the class loader packages if the new package was missing. */
             objectScanner.accept(loaderPackages);
@@ -318,7 +326,18 @@ public class HostedClassLoaderPackageManagement {
         VMError.guarantee(BuildPhaseProvider.isAnalysisFinished(), "Packages are stable only after analysis.");
         VMError.guarantee(ImageLayerBuildingSupport.firstImageBuild() || isApplicationLoader(classLoader), "Unexpected class loader in extension layer: %s", classLoader);
 
-        return registeredPackages.get(classLoader);
+        var packages = registeredPackages.get(classLoader);
+        if (packages == null || ImageLayerBuildingSupport.buildingImageLayer()) {
+            return packages;
+        }
+        /*
+         * Concurrent discovery changes collision chains even when the set of packages is stable.
+         * Publish a standalone snapshot in name order once analysis has finished. Keep the map
+         * scanned during analysis intact and retain the original Package objects.
+         */
+        var snapshot = new ConcurrentHashMap<String, Package>();
+        packages.keySet().stream().sorted().forEach(name -> snapshot.put(name, packages.get(name)));
+        return snapshot;
     }
 
     /**

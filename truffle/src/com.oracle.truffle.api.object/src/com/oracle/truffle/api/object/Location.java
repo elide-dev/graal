@@ -588,7 +588,7 @@ public abstract sealed class Location permits ExtLocations.InstanceLocation, Ext
     @Override
     public int hashCode() {
         final int prime = 31;
-        int hash = getClass().hashCode();
+        int hash = getClass().getName().hashCode();
         hash = hash * prime + Integer.hashCode(index);
         hash = hash * prime + Objects.hashCode(field);
         return hash;

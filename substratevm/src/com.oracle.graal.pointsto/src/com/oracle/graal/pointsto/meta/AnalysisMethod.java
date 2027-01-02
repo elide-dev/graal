@@ -1041,7 +1041,12 @@ public abstract class AnalysisMethod extends AnalysisElement implements WrappedJ
 
     @Override
     public int hashCode() {
-        return id;
+        /*
+         * SubstrateMethod retains this hash so that replaced keys still work in image heap
+         * maps. Analysis IDs depend on parallel discovery order. The qualified name is stable
+         * across builds and collisions (e.g., bridge methods) retain identity equality.
+         */
+        return qualifiedName.hashCode();
     }
 
     @Override

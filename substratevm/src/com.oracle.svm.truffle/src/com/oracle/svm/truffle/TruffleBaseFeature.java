@@ -100,6 +100,7 @@ import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithA
 import com.oracle.svm.core.fieldvaluetransformer.NewInstanceFieldValueTransformer;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.guest.staging.core.heap.Pod;
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
 import com.oracle.svm.core.thread.ContinuationSupport;
@@ -118,6 +119,7 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.heap.PodSupport;
+import com.oracle.svm.hosted.image.ImageHeapValueIdentityHashCodes;
 import com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement;
 import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
 import com.oracle.svm.shared.BuildPhaseProvider;
@@ -403,6 +405,8 @@ public final class TruffleBaseFeature implements InternalFeature {
     private static void initializeHomeFinder() {
         Set<String> languages = invokeStaticMethod("com.oracle.truffle.polyglot.LanguageCache", "collectLanguages", Collections.emptyList());
         Set<String> tools = invokeStaticMethod("com.oracle.truffle.polyglot.InstrumentCache", "collectInstruments", Collections.emptyList());
+        UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer() || languages.isEmpty(),
+                        "Install Truffle languages in the final application layer. Found %s in the interpreter layer.", languages);
         invokeStaticMethod(DefaultHomeFinder.class.getName(), "setNativeImageLanguages", List.of(Set.class), languages);
         invokeStaticMethod(DefaultHomeFinder.class.getName(), "setNativeImageTools", List.of(Set.class), tools);
     }
@@ -451,7 +455,9 @@ public final class TruffleBaseFeature implements InternalFeature {
 
     @Override
     public void onRegistration(OnRegistrationAccess access) {
-        UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer(), "Truffle is only supported in a standalone image or the final application layer.");
+        UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer() ||
+                        (ImageLayerBuildingSupport.buildingExtensionLayer() && LayeredImageOptions.LayerTruffleInterpreter.getValue()),
+                        "Truffle is only supported in a standalone image or the final application layer.");
         String patterns = String.join(",", Options.TruffleRuntimeCompilationExcludes.getValue().values());
         if (!patterns.isBlank()) {
             try {
@@ -461,6 +467,9 @@ public final class TruffleBaseFeature implements InternalFeature {
             }
         }
         ImageSingletons.add(TruffleBaseFeature.class, this);
+        if (!ImageLayerBuildingSupport.buildingImageLayer() && !GuestAccess.get().isFullyIsolated()) {
+            ImageSingletons.add(ImageHeapValueIdentityHashCodes.MetadataKeys.class, new TruffleMetadataKeys());
+        }
         ImageSingletons.add(TruffleStaticObjectsEnabled.class, new TruffleStaticObjectsEnabled());
     }
 
@@ -508,6 +517,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         imageClassLoader = a.getApplicationClassLoader();
         TruffleRuntime runtime = Truffle.getRuntime();
         UserError.guarantee(runtime != null, "TruffleRuntime not available via Truffle.getRuntime()");
+        UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer() || runtime instanceof DefaultTruffleRuntime,
+                        "Intermediate Truffle layers require the interpreter runtime.");
         UserError.guarantee(isSubstrateRuntime(runtime) || runtime instanceof DefaultTruffleRuntime,
                         "Unsupported TruffleRuntime %s (only SubstrateTruffleRuntime or DefaultTruffleRuntime allowed)",
                         runtime.getClass().getName());
@@ -755,7 +766,7 @@ public final class TruffleBaseFeature implements InternalFeature {
         }
 
         ImageSingletons.add(NodeClassSupport.class, new NodeClassSupport());
-        if (!ImageLayerBuildingSupport.buildingApplicationLayer() && !ImageSingletons.contains(SubstrateGraalCompilerSetup.class)) {
+        if (!ImageLayerBuildingSupport.buildingImageLayer() && !ImageSingletons.contains(SubstrateGraalCompilerSetup.class)) {
             ImageSingletons.add(SubstrateGraalCompilerSetup.class, new SubstrateGraalCompilerSetup());
         }
 
@@ -848,9 +859,26 @@ public final class TruffleBaseFeature implements InternalFeature {
             config.registerFieldValueTransformer(libraryFactoryCacheField, new NewInstanceFieldValueTransformer());
             config.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(libraryFactoryCacheField.getDeclaringClass(), "REGISTRY"), new NewInstanceFieldValueTransformer());
         }
+        if (ImageLayerBuildingSupport.buildingSharedLayer()) {
+            // The interpreter compiles the consumers of these objects before application
+            // interfaces, languages and their local factories can make the concrete types live.
+            for (String name : List.of("PolyglotProxyClass", "PolyglotProxyClass$ProxyClassCache")) {
+                config.registerAsInHeap(config.findClassByName("com.oracle.truffle.polyglot." + name), "Application layer Truffle proxy metadata");
+            }
+            // A guest can supply string representations that the host API never constructs.
+            // Shared materialization code must still be able to read their payloads.
+            for (String storage : List.of("LazyLong", "LazyConcat", "NativePointer")) {
+                config.registerAsInHeap(config.findClassByName("com.oracle.truffle.api.strings.AbstractTruffleString$" + storage), "Application layer Truffle string storage");
+            }
+            for (String local : List.of("LanguageContextLocal", "LanguageContextThreadLocal", "InstrumentContextLocal", "InstrumentContextThreadLocal")) {
+                String name = "com.oracle.truffle.polyglot.PolyglotLocals$" + local;
+                config.registerAsInHeap(config.findClassByName(name), "Application layer Truffle local");
+                config.registerAsInHeap(config.findClassByName(name + "$Location"), "Application layer Truffle local location");
+            }
+        }
 
         /* A layered interpreter has no compiler. Do not attach compiler metadata to base-layer hubs. */
-        if (graalGraphObjectReplacer == null && !ImageLayerBuildingSupport.buildingApplicationLayer()) {
+        if (graalGraphObjectReplacer == null && !ImageLayerBuildingSupport.buildingImageLayer()) {
             SubstrateWordTypes wordTypes = new SubstrateWordTypes(config.getMetaAccess(), SubstrateTarget.getWordKind());
             SubstrateRuntimeProviders substrateProviders = ImageSingletons.lookup(SubstrateGraalCompilerSetup.class).getSubstrateProviders(metaAccess, wordTypes);
             graalGraphObjectReplacer = new GraalGraphObjectReplacer(config.getUniverse(), substrateProviders, new SubstrateUniverseFactory());
@@ -1640,6 +1668,11 @@ final class Target_com_oracle_truffle_api_staticobject_PodBasedShapeGenerator<T>
     @SuppressWarnings("unchecked")
     StaticShape<T> generateShape(Target_com_oracle_truffle_api_staticobject_PodBasedStaticShape<T> parentShape,
                     Map<String, Target_com_oracle_truffle_api_staticobject_StaticProperty> staticProperties, boolean safetyChecks) {
+        // Fold before constructing the shape. Layered images have no Pod factories, and
+        // the code following a failed builder allocation would pull in the Pod implementation.
+        if (!Pod.RuntimeSupport.isPresent()) {
+            throw new UnsupportedOperationException("Pods are not available in this native image.");
+        }
         Pod.Builder<T> builder;
         if (parentShape == null) {
             builder = Pod.Builder.createExtending(storageSuperClass, storageFactoryInterface);

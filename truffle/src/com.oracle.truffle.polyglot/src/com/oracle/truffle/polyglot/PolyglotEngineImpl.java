@@ -421,6 +421,10 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
         return weakAPI == null ? null : weakAPI.get();
     }
 
+    void clearPreinitializedEngineAPI() {
+        weakAPI.clear();
+    }
+
     void setEngineAPIReference(Reference<Engine> engineAPI) {
         assert engineAPI != null;
         this.weakAPI = engineAPI;
@@ -1924,11 +1928,13 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                         optionValue = oldOption + newOption;
                     }
 
-                    final Set<String> languageIds = new HashSet<>();
+                    // The first initialized language can claim the sharing layer and seed its
+                    // previous options. Preserve the configured order through ID resolution.
+                    final Set<String> languageIds = new LinkedHashSet<>();
                     if (!optionValue.isEmpty()) {
                         Collections.addAll(languageIds, optionValue.split(","));
                     }
-                    final Set<PolyglotLanguage> preinitLanguages = new HashSet<>();
+                    final Set<PolyglotLanguage> preinitLanguages = new LinkedHashSet<>();
                     for (String id : languageIds) {
                         PolyglotLanguage language = this.idToLanguage.get(id);
                         if (language != null && !language.cache.isInternal()) {

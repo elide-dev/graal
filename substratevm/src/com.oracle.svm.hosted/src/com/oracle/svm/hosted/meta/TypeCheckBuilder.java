@@ -538,7 +538,15 @@ public final class TypeCheckBuilder {
         int nextInterfaceID = startingInterfaceID + interfaceIdLookup.size();
         int nextTypeID = startingTypeID;
 
-        for (HostedType type : heightOrderedTypes) {
+        /*
+         * Analysis can encounter extra, unreachable types while resolving signatures. Keep their
+         * IDs out of the reachable prefix so they cannot shift IDs embedded in hubs and JNI tables.
+         * The stable partition preserves the existing order within each group. Graph traversals
+         * still use the complete height order, and layers retain their persisted ID protocol.
+         */
+        List<HostedType> idOrder = ImageLayerBuildingSupport.buildingImageLayer() ? heightOrderedTypes
+                        : heightOrderedTypes.stream().sorted(Comparator.comparing(type -> !type.getWrapped().isReachable())).toList();
+        for (HostedType type : idOrder) {
             if (type.typeID != -1) {
                 assert type.loadedFromPriorLayer && type.typeID < startingTypeID && type.interfaceID < startingInterfaceID : "Type initialized multiple times: " + type;
             } else {

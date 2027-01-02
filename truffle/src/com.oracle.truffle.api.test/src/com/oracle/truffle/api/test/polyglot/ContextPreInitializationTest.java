@@ -1516,6 +1516,15 @@ public class ContextPreInitializationTest {
     }
 
     @Test
+    public void testPreInitializationPreservesFirstOccurrenceOrder() throws Exception {
+        setPatchable(FIRST, SECOND);
+        doContextPreinitialize(SECOND, FIRST, SECOND);
+        List<CountingContext> contexts = new ArrayList<>(emittedContexts);
+        assertEquals(2, contexts.size());
+        assertTrue(findContext(SECOND, contexts).initializeContextOrder < findContext(FIRST, contexts).initializeContextOrder);
+    }
+
+    @Test
     public void testMoreLanguagesPreInitialization() throws Exception {
         setPatchable(FIRST, SECOND);
         doContextPreinitialize(FIRST, SECOND);
@@ -1525,6 +1534,7 @@ public class ContextPreInitializationTest {
         assertNotNull(firstLangCtx);
         final CountingContext secondLangCtx = findContext(SECOND, contexts);
         assertNotNull(secondLangCtx);
+        assertTrue(firstLangCtx.initializeContextOrder < secondLangCtx.initializeContextOrder);
         assertEquals(1, firstLangCtx.createContextCount);
         assertEquals(1, firstLangCtx.initializeContextCount);
         assertEquals(0, firstLangCtx.patchContextCount);

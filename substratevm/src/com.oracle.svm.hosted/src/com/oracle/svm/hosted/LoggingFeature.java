@@ -26,6 +26,8 @@ package com.oracle.svm.hosted;
 
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +44,7 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestCollectionHelper;
 import com.oracle.svm.util.HostModuleUtil;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
@@ -92,6 +95,7 @@ public class LoggingFeature implements InternalFeature {
 
     private final boolean trace = LoggingFeature.Options.TraceLoggingFeature.getValue();
 
+    private ResolvedJavaField childrenField;
     private ResolvedJavaField loggersField;
     private final Map<String, JavaConstant> reachablePlatformLoggers = new ConcurrentHashMap<>();
 
@@ -124,6 +128,7 @@ public class LoggingFeature implements InternalFeature {
              */
             guest.invokeStatic(guest.lookupMethod(guest.lookupType("java.util.logging.LogManager"), "getLogManager"));
 
+            childrenField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType("java.util.logging.Logger"), "kids");
             ResolvedJavaMethod platformLoggerGetNameMethod = guest.lookupMethod(platformLoggerClass, "getName");
             /*
              * PlatformLogger.loggers is a weak cache. Loggers that are only reachable through that
@@ -139,6 +144,7 @@ public class LoggingFeature implements InternalFeature {
         BeforeAnalysisAccessImpl impl = (BeforeAnalysisAccessImpl) access;
         GuestAccess guest = GuestAccess.get();
         if (loggingEnabled) {
+            impl.registerFieldValueTransformer(childrenField, new LoggerChildrenTransformer());
             impl.registerFieldValueTransformer(loggersField, new PlatformLoggerCacheTransformer());
             impl.registerReachabilityHandler(_ -> {
                 registerForReflection(guest.lookupType("java.util.logging.ConsoleHandler"));
@@ -158,6 +164,43 @@ public class LoggingFeature implements InternalFeature {
     private void trace(String msg) {
         if (trace) {
             System.out.println("LoggingFeature: " + msg);
+        }
+    }
+
+    // Keep the original guest weak references, including cleared references. Only the order
+    // of the list changes. Do not materialize the Logger objects in the builder.
+    private static final class LoggerChildrenTransformer implements JVMCIFieldValueTransformerWithAvailability {
+        @Override
+        public boolean isAvailable() {
+            return BuildPhaseProvider.isHostedUniverseBuilt();
+        }
+
+        @Override
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            GuestAccess guest = GuestAccess.get();
+            var list = guest.lookupType(ArrayList.class);
+            if (originalValue.isNull() || !list.isInstance(originalValue)) {
+                return originalValue;
+            }
+            var children = new ArrayList<JavaConstant>();
+            GuestCollectionHelper.forEachCollectionElement(originalValue, children::add);
+            if (children.size() < 2) {
+                return originalValue;
+            }
+            children.sort(Comparator.comparing(LoggerChildrenTransformer::childName, Comparator.nullsLast(String::compareTo)));
+            JavaConstant result = JVMCIReflectionUtil.newInstance(list);
+            var add = guest.lookupMethod(list, "add", Object.class);
+            for (var child : children) {
+                guest.invoke(add, result, child);
+            }
+            return result;
+        }
+
+        private static String childName(JavaConstant ref) {
+            GuestAccess guest = GuestAccess.get();
+            var type = guest.getProviders().getMetaAccess().lookupJavaType(ref);
+            var name = JVMCIReflectionUtil.readInstanceField(ref, type, "name");
+            return name.isNull() ? null : guest.asHostString(name);
         }
     }
 

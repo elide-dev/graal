@@ -94,6 +94,7 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.core.hub.LayeredReflectionMetadataSingleton;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
@@ -295,6 +296,7 @@ public class SVMHost extends HostVM {
     private final boolean isClosedTypeWorld = SubstrateOptions.useClosedTypeWorld();
     private final LayeredStaticFieldSupport layeredStaticFieldSupport;
     private final MetaAccessProvider originalMetaAccess;
+    private final ResolvedJavaField dynamicHubCompanion;
     private final ResolvedJavaMethod dynamicHubConstructor;
     private final ResolvedJavaMethod dynamicHubSetCanUnsafeAllocate;
     private final ResolvedJavaMethod computeReferenceType;
@@ -321,6 +323,7 @@ public class SVMHost extends HostVM {
          */
         var guest = GuestAccess.get();
         ResolvedJavaType dynamicHubType = DynamicHubUtils.guestType();
+        this.dynamicHubCompanion = JVMCIReflectionUtil.getUniqueDeclaredField(dynamicHubType, "companion");
         this.dynamicHubConstructor = JVMCIReflectionUtil.getDeclaredConstructor(dynamicHubType,
                         guest.lookupType(Class.class), guest.lookupType(String.class), guest.lookupType(byte.class), guest.lookupType(ReferenceType.class), dynamicHubType, dynamicHubType, guest
                                         .lookupType(boolean.class),
@@ -820,9 +823,15 @@ public class SVMHost extends HostVM {
 
         JavaConstant signatureConstant = JVMCIReflectionUtil.getGenericSignatureConstant(originalType);
         JavaConstant declaringClassConstant = getDeclaringClass(originalType, javaClassConstant);
-        return invokeDynamicHubConstructor(javaClassConstant, guestConstantReflection.forString(className), computeHubType(type), guestAccess.invokeStatic(computeReferenceType, javaClassConstant),
+        JavaConstant hub = invokeDynamicHubConstructor(javaClassConstant, guestConstantReflection.forString(className), computeHubType(type), guestAccess.invokeStatic(computeReferenceType, javaClassConstant),
                         superHub, componentHub, type.isArray(), sourceFileNameConstant, modifiers, flags, guestClassLoader, isPredefined, nestHostConstant,
                         simpleBinaryNameConstant, declaringClassConstant, signatureConstant, layerId);
+        /* Seed the private companion before the scanner hashes it. Layer loaders own persisted identities. */
+        if (!buildingImageLayer) {
+            JavaConstant companion = guestConstantReflection.readFieldValue(dynamicHubCompanion, hub);
+            guestConstantReflection.makeIdentityHashCode(companion, IdentityHashCodeSupport.identityHashCodeFromValueHash(className.hashCode()));
+        }
+        return hub;
     }
 
     private JavaConstant invokeDynamicHubConstructor(JavaConstant javaClassConstant, JavaConstant classNameConstant, byte hubType, JavaConstant referenceTypeConstant,

@@ -85,6 +85,7 @@ import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.feature.JVMCIFeatureAccess;
+import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.JNIRegistrationUtil;
 import com.oracle.svm.core.jdk.LayeredSecurityProvidersSupport;
@@ -674,6 +675,12 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     private static Map<String, List<GuestService>> computeAvailableServices(GuestAccess guest) {
         Map<String, List<GuestService>> services = new HashMap<>();
         GuestCollectionHelper.forEachArrayElement(installedProviders(guest), provider -> {
+            // Request the stable hash in the provider's VM before JCE populates its identity cache.
+            if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+                String className = guest.getProviders().getMetaAccess().lookupJavaType(provider).toClassName();
+                int hash = IdentityHashCodeSupport.identityHashCodeFromValueHash(className.hashCode());
+                guest.getProviders().getConstantReflection().makeIdentityHashCode(provider, hash);
+            }
             for (GuestService service : servicesOf(guest, provider)) {
                 services.computeIfAbsent(service.type(), _ -> new ArrayList<>()).add(service);
             }

@@ -31,6 +31,7 @@ import java.lang.constant.MethodHandleDesc;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
@@ -113,7 +114,8 @@ public class ForeignFunctionsRuntime {
      * {@link DowncallHandleLinker}.
      */
     private final EconomicMap<DowncallHandleKey, MethodHandle> specializedDowncallHandles = ImageHeapMap.create("specializedDowncallHandles");
-    private final EconomicSet<ResolvedJavaType> neverAccessesSharedArenaTypes = EconomicSet.create();
+    // The short list of registered types needs no identity-hashed buckets in the image.
+    private final ArrayList<ResolvedJavaType> neverAccessesSharedArenaTypes = new ArrayList<>(6);
     private final EconomicSet<ResolvedJavaMethod> neverAccessesSharedArenaMethods = EconomicSet.create();
 
     @Platforms(Platform.HOSTED_ONLY.class) //
@@ -230,7 +232,9 @@ public class ForeignFunctionsRuntime {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public void registerSafeArenaAccessorClass(ResolvedJavaType type) {
-        neverAccessesSharedArenaTypes.add(type);
+        if (!neverAccessesSharedArenaTypes.contains(type)) {
+            neverAccessesSharedArenaTypes.add(type);
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

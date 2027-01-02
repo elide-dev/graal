@@ -63,7 +63,9 @@ It prepares every target before submitting any compilation, then waits even when
 The request does not execute guest code to discover callees.
 Keep exclusive ownership of the targets until the request returns.
 You can retry after fixing an unresolved link.
-A return value of `false` means the runtime could not install code for every target.
+After all compilations finish, the runtime checks each target for valid compiled code.
+If a target lost an assumption while another compilation was pending, the request returns `false` when it finds the invalidated target.
+Even after a successful request, replacing a linked function can invalidate compiled callers before the first call.
 Ordinary calls remain available.
 
 The generated root prepares a cached interpreter with a generic signature.

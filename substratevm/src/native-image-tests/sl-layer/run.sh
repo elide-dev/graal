@@ -44,6 +44,7 @@ overlay() {
     jar uf "$JAVA_HOME/lib/$archive" "${files[@]}"
 }
 overlay com.oracle.graal.pointsto svm/builder/pointsto.jar \
+    com/oracle/graal/pointsto/meta/AnalysisField \
     com/oracle/graal/pointsto/meta/AnalysisMethod
 overlay com.oracle.svm.core.graal.amd64 svm/builder/svm.jar \
     com/oracle/svm/core/graal/amd64/AMD64MemoryMaskingAndFencingFeature \
@@ -51,6 +52,7 @@ overlay com.oracle.svm.core.graal.amd64 svm/builder/svm.jar \
     com/oracle/svm/core/graal/amd64/AMD64ReservedRegisters \
     com/oracle/svm/core/graal/amd64/SubstrateAMD64Backend
 overlay com.oracle.svm.core svm/builder/svm.jar \
+    com/oracle/svm/core/c/CGlobalDataNonConstantRegistry \
     com/oracle/svm/core/c/GlobalLongSupplier \
     com/oracle/svm/core/code/CodeInfoEncoder \
     com/oracle/svm/core/code/InstalledCodeObserverSupport \
@@ -70,12 +72,16 @@ overlay com.oracle.svm.graal svm/builder/svm.jar \
     com/oracle/svm/graal/hosted/GraalCompilerFeature \
     com/oracle/svm/graal/hosted/runtimecompilation/CallTreeInfo \
     com/oracle/svm/graal/hosted/runtimecompilation/GraalGraphObjectReplacer \
+    com/oracle/svm/graal/hosted/runtimecompilation/HostedIdentityDomain \
     com/oracle/svm/graal/hosted/runtimecompilation/RuntimeCompilationFeature \
     com/oracle/svm/graal/hosted/runtimecompilation/SubstrateGraalCompilerSetup \
     com/oracle/svm/graal/meta/SubstrateField \
     com/oracle/svm/graal/meta/SubstrateMetaAccess \
     com/oracle/svm/graal/meta/SubstrateMethod
 overlay com.oracle.svm.guest.staging svm/builder/svm-guest-staging.jar \
+    com/oracle/svm/guest/staging/c/CGlobalDataFactory \
+    com/oracle/svm/guest/staging/c/CGlobalDataImpl \
+    com/oracle/svm/guest/staging/util/ImageHeapMap \
     com/oracle/svm/guest/staging/core/graal/meta/DynamicHubOffsets
 cp "$JAVA_HOME/lib/svm/builder/svm-guest-staging.jar" "$JAVA_HOME/lib/svm/svm-guest-staging.jar"
 overlay com.oracle.svm.hosted svm/builder/svm.jar \

@@ -13,6 +13,28 @@ launcher = runpy.run_path(str(Path(__file__).parent / "bin/bazel"))
 
 
 class BazelLauncherTest(unittest.TestCase):
+    def test_layer_packages_and_module_are_isolated(self):
+        options = launcher["layer_options"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "cache"
+            source = root / "checkout"
+            (source / "ci/elide/layers").mkdir(parents=True)
+            fixture = source / "substratevm/src/native-image-tests/sl-layer"
+            fixture.mkdir(parents=True)
+            (source / "ci/elide/layers/BUILD.bazel").touch()
+            (source / "ci/elide/layers/layers.py").touch()
+            (fixture / "Example.java").touch()
+            with patch.dict(os.environ, clear=True), patch.dict(options.__globals__, pinned_rules=lambda *_: cache / "rules"):
+                flags = options(cache, source)
+                self.assertEqual(options(cache, source), flags)
+            self.assertFalse(any("RULES_MX_CHECKOUTS" in flag for flag in flags))
+            self.assertIn(f"--override_module=rules_graalvm={cache / 'rules'}", flags)
+            self.assertIn(f"--package_path=%workspace%:{cache / 'layer-tests'}", flags)
+            layer = cache / "layer-tests/graal/layers"
+            self.assertTrue((layer / "BUILD.bazel").samefile(source / "ci/elide/layers/BUILD.bazel"))
+            self.assertTrue((layer / "sl-layer/Example.java").samefile(fixture / "Example.java"))
+
     def test_peer_pins_follow_the_selected_suites(self):
         with tempfile.TemporaryDirectory() as directory, patch("subprocess.run") as run:
             root = Path(directory)
