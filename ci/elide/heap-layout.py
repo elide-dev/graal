@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile heap-relative access ranges and a Native Image heap report into placement priorities."""
 import argparse
+from array import array
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
@@ -37,7 +38,8 @@ class Access:
 def read_report(path):
     slots = []
     layouts = {}
-    seen = set()
+    partitions = {}
+    seen = defaultdict(set)
     with path.open() as stream:
         header = next(stream).rstrip().split("\t")
         fields = [header.index(k) for k in ("offset", "size", "partition", "layout", "id")]
@@ -45,14 +47,20 @@ def read_report(path):
         for line in stream:
             row = line.rstrip("\n").split("\t")
             off, size, part, layout, identity = (row[i] for i in fields)
-            slot = Slot(int(off), int(size), part, layout, int(identity), row[domain] if domain is not None else "")
+            # Share repeated strings and avoid a (partition, ID) tuple per heap object.
+            part = partitions.setdefault(part, part)
+            index = int(identity)
+            if index >= 0:
+                expected = layouts.setdefault(part, layout)
+                if not layout or expected != layout or index in seen[part]:
+                    raise ValueError(f"Inconsistent layout or duplicate ID at {off}")
+                seen[part].add(index)
+                layout = expected
+            slot = Slot(int(off), int(size), part, layout, index, row[domain] if domain is not None else "")
             if slot.size <= 0 or slot.offset < 0:
                 raise ValueError(f"Invalid range at {off}")
-            if slot.identity >= 0:
-                if not layout or layouts.setdefault(part, layout) != layout or (part, slot.identity) in seen:
-                    raise ValueError(f"Inconsistent layout or duplicate ID at {off}")
-                seen.add((part, slot.identity))
             slots.append(slot)
+    del seen
     slots.sort(key=lambda s: s.offset)
     if any(a.offset + a.size > b.offset for a, b in zip(slots, slots[1:])):
         raise ValueError("Overlapping objects in report")
@@ -104,7 +112,7 @@ def object_groups(slots, selected):
     for s in slots:
         if s.identity >= 0:
             lengths[s.partition] += 1
-    signatures = {part: [0] * n for part, n in lengths.items()}
+    signatures = {part: array("Q", [0]) * n for part, n in lengths.items()}
     for s in slots:
         if s.identity < 0:
             continue
