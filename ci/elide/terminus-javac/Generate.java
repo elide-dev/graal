@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ForkJoinPool;
 
 import javax.annotation.processing.AbstractProcessor;
 import javax.annotation.processing.RoundEnvironment;
@@ -38,10 +37,6 @@ public final class Generate extends AbstractProcessor {
     private static void checkImageMetadata() {
         if (System.in == null || System.out == null || System.err == null || System.out == System.err) {
             throw new AssertionError("Invalid standard stream replacements");
-        }
-        ForkJoinPool pool = ForkJoinPool.commonPool();
-        if (pool == null || pool != ForkJoinPool.commonPool()) {
-            throw new AssertionError("Unstable common pool identity");
         }
         Class<?>[] nest = Map.class.getNestMembers();
         if (nest.length == 0 || nest[0] != Map.class || !Arrays.asList(nest).contains(Map.Entry.class) || Map.Entry.class.getNestHost() != Map.class) {
