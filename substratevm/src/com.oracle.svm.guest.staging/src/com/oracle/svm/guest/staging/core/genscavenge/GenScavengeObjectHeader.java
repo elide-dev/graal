@@ -91,6 +91,8 @@ public class GenScavengeObjectHeader extends ObjectHeader {
     private static final UnsignedWord IDHASH_STATE_FROM_VALUE = Word.unsigned(0b11);
 
     private final int numAlignmentBits;
+    private final int referenceSize;
+    private final boolean optionalIdentityHash;
     private final int numReservedHubBits;
     private final int numReservedExtraHubBits;
 
@@ -98,10 +100,15 @@ public class GenScavengeObjectHeader extends ObjectHeader {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public GenScavengeObjectHeader(boolean hasShift) {
-        numAlignmentBits = Integer.SIZE - 1 - Integer.numberOfLeadingZeros(ObjectLayout.singleton().getAlignment());
+        // The image writer and the guest decoder must use the same header. A generator
+        // hosted by another collector may have a different identity hash policy.
+        ObjectLayout layout = ObjectLayout.singleton();
+        referenceSize = layout.getReferenceSize();
+        optionalIdentityHash = layout.isIdentityHashFieldOptional();
+        numAlignmentBits = Integer.SIZE - 1 - Integer.numberOfLeadingZeros(layout.getAlignment());
         int numMinReservedHubBits = 3;
         VMError.guarantee(numMinReservedHubBits <= numAlignmentBits, "Minimum set of reserved bits must be provided by object alignment");
-        if (isIdentityHashFieldOptional()) {
+        if (optionalIdentityHash) {
             numReservedHubBits = numMinReservedHubBits + 2;
             VMError.guarantee(numReservedHubBits <= numAlignmentBits || hasShift,
                             "With no shift, forwarding references are stored directly in the header (with 64-bit, must be) and we cannot use non-alignment header bits");
@@ -295,7 +302,7 @@ public class GenScavengeObjectHeader extends ObjectHeader {
 
     @Override
     public int constantHeaderSize() {
-        return getReferenceSize();
+        return referenceSize;
     }
 
     /** Clear the object header bits from a header. */
@@ -323,7 +330,7 @@ public class GenScavengeObjectHeader extends ObjectHeader {
         if (partition.usesUnalignedChunks()) {
             header |= UNALIGNED_BIT.rawValue();
         }
-        if (isIdentityHashFieldOptional()) {
+        if (optionalIdentityHash) {
             UnsignedWord state = ((PartitionedObject) obj).isIdentityHashCodeFromValue() ? IDHASH_STATE_FROM_VALUE : IDHASH_STATE_IN_FIELD;
             header |= (state.rawValue() << IDHASH_STATE_SHIFT);
         }
@@ -333,7 +340,7 @@ public class GenScavengeObjectHeader extends ObjectHeader {
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public void verifyDynamicHubOffset(long offsetFromHeapBase) {
-        long referenceSizeMask = getReferenceSize() == Integer.BYTES ? 0xFFFF_FFFFL : -1L;
+        long referenceSizeMask = referenceSize == Integer.BYTES ? 0xFFFF_FFFFL : -1L;
         long encoded = (offsetFromHeapBase << numReservedExtraHubBits) & referenceSizeMask;
         boolean shiftLosesInformation = (encoded >>> numReservedExtraHubBits != offsetFromHeapBase);
         if (shiftLosesInformation) {

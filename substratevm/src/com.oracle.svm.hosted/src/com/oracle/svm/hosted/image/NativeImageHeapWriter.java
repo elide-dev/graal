@@ -510,6 +510,8 @@ public final class NativeImageHeapWriter {
                 /* No slot: the identity hash code is derived from the value at run time. */
                 VMError.guarantee(idHashOffset >= info.getSize(), "Identity hash code slot must be outside of the object: %s", info);
             } else {
+                // A missing optional slot would overwrite the next object's hub.
+                VMError.guarantee(idHashOffset >= 0 && (long) idHashOffset + Integer.BYTES <= info.getSize(), "Identity hash outside image object: %s", info);
                 int hashIndex = getIndexInBuffer(info, idHashOffset);
                 IdentityHashCodeRuntime.writeIdentityHashCodeToImageHeap(bufferBytes, hashIndex, info.getIdentityHashCode());
             }

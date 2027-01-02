@@ -911,7 +911,7 @@ public final class NativeImageHeap implements ImageHeap {
                 ignoredFields = Set.of();
                 hybridArray = JavaConstant.NULL_POINTER;
                 long sizeWithSlot = pureInstanceSize(clazz);
-                long sizeWithoutSlot = LayoutEncoding.getPureInstanceSize(clazz.getInstanceSize(), clazz.getIdentityHashOffset(), false);
+                long sizeWithoutSlot = LayoutEncoding.getPureInstanceSize(objectLayout, clazz.getInstanceSize(), clazz.getIdentityHashOffset(), false);
                 if (sizeWithoutSlot < sizeWithSlot && hasIdentityHashCodeFromValue(constant, clazz, identityHashCode)) {
                     identityHashCodeFromValue = true;
                     size = sizeWithoutSlot;
@@ -1179,8 +1179,8 @@ public final class NativeImageHeap implements ImageHeap {
         }
     }
 
-    private static long pureInstanceSize(HostedInstanceClass clazz) {
-        return LayoutEncoding.getPureInstanceSize(clazz.getInstanceSize(), clazz.getIdentityHashOffset(), true);
+    private long pureInstanceSize(HostedInstanceClass clazz) {
+        return LayoutEncoding.getPureInstanceSize(objectLayout, clazz.getInstanceSize(), clazz.getIdentityHashOffset(), true);
     }
 
     /* Inlined arrays such as vtables have no separate image heap snapshot. */

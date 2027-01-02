@@ -158,15 +158,15 @@ public class LayoutEncoding {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static UnsignedWord getPureInstanceSize(DynamicHub hub, boolean withOptionalIdHashField) {
-        int identityHashOffset = withOptionalIdHashField && ObjectLayout.singleton().isIdentityHashFieldOptional() ? hub.getIdentityHashOffset() : 0;
-        return Word.unsigned(getPureInstanceSize(hub.getLayoutEncoding(), identityHashOffset, withOptionalIdHashField));
+        ObjectLayout ol = ObjectLayout.singleton();
+        int identityHashOffset = withOptionalIdHashField && ol.isIdentityHashFieldOptional() ? hub.getIdentityHashOffset() : 0;
+        return Word.unsigned(getPureInstanceSize(ol, hub.getLayoutEncoding(), identityHashOffset, withOptionalIdHashField));
     }
 
     /** Computes the instance size from its layout encoding and identity hash offset. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static long getPureInstanceSize(int encoding, int identityHashOffset, boolean withOptionalIdHashField) {
+    public static long getPureInstanceSize(ObjectLayout ol, int encoding, int identityHashOffset, boolean withOptionalIdHashField) {
         long size = encoding;
-        ObjectLayout ol = ObjectLayout.singleton();
         if (withOptionalIdHashField && ol.isIdentityHashFieldOptional()) {
             long afterIdHashField = (long) identityHashOffset + Integer.BYTES;
             if (size < afterIdHashField) {

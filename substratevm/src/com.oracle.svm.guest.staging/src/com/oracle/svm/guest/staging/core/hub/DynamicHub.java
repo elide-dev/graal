@@ -656,7 +656,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
                 }
                 int alignedInstanceSize = ol.alignUp(instanceSize);
                 layoutEncoding = LayoutEncoding.forPureInstance(alignedInstanceSize);
-                long sizeWithIdentityHash = LayoutEncoding.getPureInstanceSize(layoutEncoding, identityHashOffset, true);
+                long sizeWithIdentityHash = LayoutEncoding.getPureInstanceSize(ol, layoutEncoding, identityHashOffset, true);
                 if (sizeWithIdentityHash > Heap.getHeap().getMaxInstanceSize()) {
                     throw new LinkageError("Size of " + name + " exceeds the maximum supported by the garbage collector.");
                 }

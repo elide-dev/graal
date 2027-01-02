@@ -960,7 +960,7 @@ public class UniverseBuilder {
                                     ObjectLayoutCompilerSupport.getArrayIndexShift(ol, storageKind));
                 } else {
                     int instanceSize = instanceClass.getInstanceSize();
-                    long sizeWithIdentityHash = LayoutEncoding.getPureInstanceSize(instanceSize, instanceClass.getIdentityHashOffset(), true);
+                    long sizeWithIdentityHash = LayoutEncoding.getPureInstanceSize(ol, instanceSize, instanceClass.getIdentityHashOffset(), true);
                     UserError.guarantee(instanceSize > 0 && sizeWithIdentityHash <= Heap.getHeap().getMaxInstanceSize(),
                                     "Size of %s exceeds the maximum supported by the garbage collector.", type.toJavaName());
                     layoutHelper = forPureInstance(type, instanceSize);
