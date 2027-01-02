@@ -38,6 +38,7 @@ workflows:
         - 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
         - 'elide-dev/toolchain@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6'
         - 'elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff'
+        - 'msys2/setup-msys2@cafece8e6baf9247cf9b1bf95097b0b983cc558d'
     '.github/workflows/elide-sanitizer-natives.yml':
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
         - 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
@@ -204,6 +205,11 @@ dependencies:
         commit: 'sha1-b59314040b32715ae31337cdbb7418582ade7cff'
         owner_id: 61103134
         repo_id: 1116410607
+    'msys2/setup-msys2@cafece8e6baf9247cf9b1bf95097b0b983cc558d':
+        ref: 'v2.31.0'
+        commit: 'sha1-cafece8e6baf9247cf9b1bf95097b0b983cc558d'
+        owner_id: 6759993
+        repo_id: 213203501
     'oracle/macaron@v0.26.0':
         ref: 'v0.26.0'
         commit: 'sha1-5d8f162a5d33f91a7048e861f1ff946a9791fe64'

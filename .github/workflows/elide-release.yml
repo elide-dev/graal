@@ -54,7 +54,7 @@ env:
   ROTE_PLATFORM_PRODUCER: ""
   GRAALJS_REF: a195389d7044afb96bce0d22d5d7e1a03bdf0649
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 3b9efddfd2f510d22f8f0ac3179a515e6da7f4a6
+  GRAALPYTHON_REF: 8318fbe21867951decc00511c42554de35cf9677
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -122,6 +122,8 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
+  # Full builder VM, independent of the reduced GC sources below. Update with labsjdk-ce-latest.
+  LABSJDK_HOTSPOT_REF: 0833ef697503b8517800062d3f513f2cfc15ec8b  # jvmci-25.7-b28
   LABS_OPENJDK_REF: 77647f14b44b6e75634324d79e4dadf685967c96  # 25.7-b28, ABI 250700, adaptive-svm, Truffle activity hooks and the wide image root scan fix, aged regions in global cycles
   # The full JDK source checkout builds only the headless static libraries for Native Image.
   # It must match the LabsJDK used by mx. Keep it separate from the reduced GC tree.
@@ -272,7 +274,7 @@ jobs:
       # The runners are persistent, and a previous run's clean up may not have run: its archives and
       # natives would otherwise ship with this release.
       - name: Remove previous output
-        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
+        run: rm -rf hotspot-src elide-hotspot out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
       - name: Check out the Rote JDK declaration producer
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -436,6 +438,49 @@ jobs:
             echo "JAVA_HOME=${JAVA_HOME}" >> "${GITHUB_ENV}"
           fi
           "${JAVA_HOME}/bin/java" -version
+
+      - name: Restore Elide HotSpot
+        id: hotspot
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: elide-hotspot
+          key: hotspot-${{ matrix.platform }}-${{ env.LABSJDK_HOTSPOT_REF }}-${{ hashFiles('graal/ci/elide/labsjdk-hotspot.sh') }}
+      - name: Check out full LabsJDK sources
+        if: steps.hotspot.outputs.cache-hit != 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ${{ env.LABS_OPENJDK_REPOSITORY }}
+          ref: ${{ env.LABSJDK_HOTSPOT_REF }}
+          path: hotspot-src
+          persist-credentials: false
+      - name: Set up OpenJDK build tools (Windows)
+        if: steps.hotspot.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        uses: msys2/setup-msys2@cafece8e6baf9247cf9b1bf95097b0b983cc558d
+        with:
+          install: autoconf tar unzip zip make
+          path-type: minimal
+          release: false
+      - name: Build Elide HotSpot (Windows)
+        if: steps.hotspot.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: msys2 {0}
+        run: graal/ci/elide/labsjdk-hotspot.sh build hotspot-src elide-hotspot
+      - name: Build Elide HotSpot (Unix)
+        if: steps.hotspot.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            apt-get install -y -q --no-install-recommends libfontconfig1-dev libasound2-dev libcups2-dev
+          elif ! command -v autoconf >/dev/null; then
+            brew install autoconf
+          fi
+          graal/ci/elide/labsjdk-hotspot.sh build hotspot-src elide-hotspot
+      - name: Save Elide HotSpot
+        if: steps.hotspot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: elide-hotspot
+          key: ${{ steps.hotspot.outputs.cache-primary-key }}
+      - name: Select Elide HotSpot for CE packaging
+        run: echo "ELIDE_HOTSPOT_DIR=${WS}/elide-hotspot" >> "${GITHUB_ENV}"
 
       # -H:CFI=HW (see CET_STATIC_LIBS): LabsJDK's static libraries, rebuilt marked for CET shadow
       # stacks. The rebuilt libraries are cached per LabsJDK and build script; the devkit (the
@@ -881,7 +926,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk rote cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk hotspot-src elide-hotspot rote cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:

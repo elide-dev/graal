@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2027, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,14 +25,11 @@
 package com.oracle.svm.core.jdk;
 
 import java.lang.module.ModuleDescriptor;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
@@ -71,13 +68,18 @@ public class ServiceCatalogSupport {
         omittedServiceProviders.put(serviceProvider, services);
     }
 
+    @FunctionalInterface
+    public interface ProviderSnapshot {
+        List<ServicesCatalog.ServiceProvider> snapshot(List<ServicesCatalog.ServiceProvider> providers, Set<String> omitted);
+    }
+
     @SuppressWarnings("unchecked")
-    public void enableServiceCatalogMapTransformer(Feature.BeforeAnalysisAccess access) {
+    public void enableServiceCatalogMapTransformer(Feature.BeforeAnalysisAccess access, ProviderSnapshot providerSnapshot) {
         access.registerFieldValueTransformer(ReflectionUtil.lookupField(ServicesCatalog.class, "map"), (_, original) -> {
             VMError.guarantee(sealed);
             var services = (Map<String, List<ServicesCatalog.ServiceProvider>>) original;
             var filtered = new HashMap<String, List<ServicesCatalog.ServiceProvider>>();
-            services.forEach((service, providers) -> filtered.put(service, snapshotProviders(providers, omittedServiceProviders.get(service))));
+            services.forEach((service, providers) -> filtered.put(service, providerSnapshot.snapshot(providers, omittedServiceProviders.get(service))));
             return new ServiceCatalogMap<>(filtered);
         });
         access.registerFieldValueTransformer(ReflectionUtil.lookupField(ModuleDescriptor.Provides.class, "providers"), (receiver, original) -> {
@@ -96,44 +98,6 @@ public class ServiceCatalogSupport {
         registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "opens");
         registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "provides");
         registerModuleDescriptorSetTransformer(access, ModuleDescriptor.class, "packages");
-    }
-
-    static List<ServicesCatalog.ServiceProvider> snapshotProviders(List<ServicesCatalog.ServiceProvider> providers, Set<String> omitted) {
-        /*
-         * ServiceLoader leaves the order of modules within a loader unspecified. Only sort
-         * peers from the same loader and layer. A stable sort preserves descriptor order and
-         * keeps dynamically added providers after the declared providers of their module.
-         */
-        boolean sort = needsModuleOrder(providers);
-        if (omitted == null && !sort) {
-            return providers;
-        }
-        var result = new ArrayList<>(providers);
-        if (omitted != null) {
-            result.removeIf(provider -> omitted.contains(provider.providerName()));
-        }
-        if (sort) {
-            result.sort(Comparator.comparing(provider -> provider.module().getName()));
-        }
-        return new CopyOnWriteArrayList<>(result);
-    }
-
-    private static boolean needsModuleOrder(List<ServicesCatalog.ServiceProvider> providers) {
-        if (providers.size() < 2) {
-            return false;
-        }
-        Module first = providers.getFirst().module();
-        String previous = "";
-        boolean unordered = false;
-        for (var provider : providers) {
-            Module module = provider.module();
-            if (!module.isNamed() || module.getLayer() != first.getLayer() || module.getClassLoader() != first.getClassLoader()) {
-                return false;
-            }
-            unordered |= previous.compareTo(module.getName()) > 0;
-            previous = module.getName();
-        }
-        return unordered;
     }
 
     @SuppressWarnings("unchecked")
