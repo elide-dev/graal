@@ -20,6 +20,10 @@ def main(home, image, work, results):
     options = javac_options(ristretto=True)
     unlock = options.index("-H:+UnlockExperimentalVMOptions") + 1
     options[unlock:unlock] = ["-H:-UseCompressedReferences", "-H:+ReportExceptionStackTraces"]
+    trace_footprint = os.getenv("TERMINUS_TRACE_FOOTPRINT")
+    if trace_footprint == "phases":
+        # Per-phase counters allocate substantially. Keep them out of the task-only measurement.
+        options.insert(unlock, "-H:MemUseTrackers=")
     # The source JDK ships the SDK beside the JDK modules, outside lib/modules.
     modules = [
         "jvmci/word.jar", "jvmci/collections.jar",
@@ -68,7 +72,7 @@ def main(home, image, work, results):
                       "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3",
                       # Allow repeatedly invalidated guest methods to collect a fresh profile.
                       "-Dpolyglot.engine.FirstTierMinProgress=65536")
-    if os.getenv("TERMINUS_TRACE_FOOTPRINT") == "1":
+    if trace_footprint in ("1", "phases"):
         engine_options += ("-XX:+VerboseGC", "-Dsvm.diagnostics.traceCompilationFootprint=true")
     try:
         generate_with_jit(measure, home, guest, args, work, engine_options=engine_options)
