@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.oracle.svm.core.compress.OutlinedData;
@@ -455,7 +456,8 @@ public abstract class NativeImageCodeCache {
 
     public void addConstantsToHeap() {
         ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
-        EmbeddedConstantOrder.forEach(getEmbeddedConstants(), this::embeddedObject, (constant, reason) -> {
+        Function<Constant, Object> keys = GuestAccess.get().isFullyIsolated() ? new EmbeddedConstantOrder.GuestKeys() : this::embeddedObject;
+        EmbeddedConstantOrder.forEach(getEmbeddedConstants(), keys, (constant, reason) -> {
             Object addReason = reason instanceof BytecodePosition position
                             ? reasonSupport.bytecodePosition(position)
                             : reason;

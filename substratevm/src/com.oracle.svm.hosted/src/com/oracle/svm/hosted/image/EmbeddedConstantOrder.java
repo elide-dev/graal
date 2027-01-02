@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.image;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -31,8 +32,18 @@ import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.util.GuestAccess;
+
+import jdk.graal.compiler.core.common.type.CompressibleConstant;
+import jdk.vm.ci.meta.Constant;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Order embedded roots for heap discovery independently of where a compiler first happened to
@@ -49,7 +60,7 @@ final class EmbeddedConstantOrder {
 
     static <K, V> void forEach(Map<K, V> constants, Function<K, Object> resolve, BiConsumer<K, V> visit) {
         var roots = new ArrayList<Root<K, V>>(constants.size());
-        constants.forEach((constant, reason) -> roots.add(new Root<>(constant, reason, resolve.apply(constant))));
+        constants.forEach((constant, reason) -> roots.add(new Root<>(constant, reason, key(resolve.apply(constant)))));
         // A stable sort retains method order for opaque objects and equal keys. In particular,
         // two classes with the same binary name in different loaders must remain distinct.
         roots.sort(Comparator.comparing(Root::value, EmbeddedConstantOrder::compare));
@@ -58,11 +69,80 @@ final class EmbeddedConstantOrder {
         }
     }
 
+    private record HubKey(String name) {
+    }
+
+    private record CompanionKey(String name) {
+    }
+
+    private record EnumKey(String declaringClass, String name) {
+    }
+
+    /*
+     * Only value keys cross the VM boundary. Keep the original constant and reason even when
+     * two loaders define the same name or a simulated object has no backing guest value.
+     */
+    static final class GuestKeys implements Function<Constant, Object> {
+        private final GuestAccess guest = GuestAccess.get();
+        private final ResolvedJavaType hub = DynamicHubUtils.guestType();
+        private final ResolvedJavaType companion = guest.lookupType(DynamicHubCompanion.class);
+        private final ResolvedJavaMethod getName = guest.lookupMethod(hub, "getName");
+        private final ResolvedJavaMethod getHub = guest.lookupMethod(companion, "getDynamicHub");
+
+        @Override
+        public Object apply(Constant constant) {
+            if (!(constant instanceof JavaConstant object) || !object.getJavaKind().isObject() || object.isNull()) {
+                return null;
+            }
+            JavaConstant value = object instanceof ImageHeapConstant image ? image.getHostedObject() : CompressibleConstant.uncompress(object);
+            if (value == null) {
+                return null;
+            }
+            ResolvedJavaType type = guest.getProviders().getMetaAccess().lookupJavaType(value);
+            if (type.equals(hub)) {
+                return new HubKey(guest.asHostString(guest.invoke(getName, value)));
+            }
+            if (type.equals(companion)) {
+                return new CompanionKey(guest.asHostString(guest.invoke(getName, guest.invoke(getHub, value))));
+            }
+            if (type.equals(guest.elements.java_lang_String)) {
+                return guest.asHostString(value);
+            }
+            if (guest.elements.java_lang_Enum.isAssignableFrom(type)) {
+                ResolvedJavaType declaring = type.getSuperclass().equals(guest.elements.java_lang_Enum) ? type : type.getSuperclass();
+                return new EnumKey(declaring.toClassName(), guest.asHostString(guest.invoke(guest.elements.java_lang_Enum_name, value)));
+            }
+            if (type.isArray() && type.getComponentType().isPrimitive()) {
+                JavaKind kind = type.getComponentType().getJavaKind();
+                if (kind == JavaKind.Byte) {
+                    return guest.asHostObject(byte[].class, value);
+                }
+                var reflection = guest.getProviders().getConstantReflection();
+                int length = reflection.readArrayLength(value);
+                Object array = Array.newInstance(kind.toJavaClass(), length);
+                for (int i = 0; i < length; i++) {
+                    Array.set(array, i, reflection.readArrayElement(value, i).asBoxedPrimitive());
+                }
+                return array;
+            }
+            return null;
+        }
+    }
+
+    private static Object key(Object value) {
+        return switch (value) {
+            case DynamicHub hub -> new HubKey(hub.getName());
+            case DynamicHubCompanion companion -> new CompanionKey(companion.getDynamicHub().getName());
+            case Enum<?> element -> new EnumKey(element.getDeclaringClass().getName(), element.name());
+            case null, default -> value;
+        };
+    }
+
     private static int kind(Object value) {
         return switch (value) {
-            case DynamicHub _ -> 0;
+            case HubKey _ -> 0;
             case String _ -> 1;
-            case Enum<?> _ -> 2;
+            case EnumKey _ -> 2;
             case byte[] _ -> 3;
             case boolean[] _ -> 4;
             case char[] _ -> 5;
@@ -71,7 +151,7 @@ final class EmbeddedConstantOrder {
             case long[] _ -> 8;
             case float[] _ -> 9;
             case double[] _ -> 10;
-            case DynamicHubCompanion _ -> 11;
+            case CompanionKey _ -> 11;
             case null, default -> 12;
         };
     }
@@ -82,13 +162,14 @@ final class EmbeddedConstantOrder {
             return order;
         }
         return switch (left) {
-            case DynamicHub hub -> hub.getName().compareTo(((DynamicHub) right).getName());
-            case String string -> string.compareTo((String) right);
-            case Enum<?> element -> {
-                Enum<?> other = (Enum<?>) right;
-                int type = element.getDeclaringClass().getName().compareTo(other.getDeclaringClass().getName());
-                yield type != 0 ? type : element.name().compareTo(other.name());
+            case HubKey hub -> hub.name.compareTo(((HubKey) right).name);
+            case CompanionKey companion -> companion.name.compareTo(((CompanionKey) right).name);
+            case EnumKey element -> {
+                EnumKey other = (EnumKey) right;
+                int type = element.declaringClass.compareTo(other.declaringClass);
+                yield type != 0 ? type : element.name.compareTo(other.name);
             }
+            case String string -> string.compareTo((String) right);
             case byte[] bytes -> Arrays.compareUnsigned(bytes, (byte[]) right);
             case boolean[] values -> Arrays.compare(values, (boolean[]) right);
             case char[] values -> Arrays.compare(values, (char[]) right);
@@ -97,7 +178,6 @@ final class EmbeddedConstantOrder {
             case long[] values -> Arrays.compare(values, (long[]) right);
             case float[] values -> Arrays.compare(values, (float[]) right);
             case double[] values -> Arrays.compare(values, (double[]) right);
-            case DynamicHubCompanion companion -> companion.getDynamicHub().getName().compareTo(((DynamicHubCompanion) right).getDynamicHub().getName());
             case null, default -> 0;
         };
     }
