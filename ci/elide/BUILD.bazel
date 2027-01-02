@@ -55,7 +55,7 @@ _PROBE = ["terminus_builder.py", "terminus_javac.py", "terminus_jdk.py"]
 py_test(
     name = "terminus_test",
     size = "small",
-    srcs = ["test-terminus-builder.py"] + _PROBE,
+    srcs = ["pack_terminus.py", "test-terminus-builder.py"] + _PROBE,
     imports = ["."],
     main = "test-terminus-builder.py",
 )

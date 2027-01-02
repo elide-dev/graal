@@ -46,6 +46,9 @@ def pack_snippets(output, distribution, version, jars):
 def main(home, base, driver, espresso, suite, version, *jars):
     shutil.copytree(base, home, dirs_exist_ok=True)
     svm = home / "lib/svm"
+    # The input tree can be read-only when materialized from the remote cache.
+    for directory in (home / "bin", svm, svm / "builder"):
+        directory.chmod(0o755)
     with tarfile.open(espresso) as archive:
         archive.extractall(svm, filter="data")
     for name in ("lib/libnespresso.so", "lib/libjvm.so", "espresso-vmaccess.jar"):

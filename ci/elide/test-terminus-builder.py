@@ -3,14 +3,46 @@
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
+from zipfile import ZipFile
+
+from pack_terminus import pack_snippets
 from terminus_builder import run_generator
 from terminus_javac import parse_args
 
 
 class GeneratorTest(unittest.TestCase):
+    def test_guest_snippets(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "SVM.jar"
+            output = root / "guest.jar"
+            with ZipFile(source, "w") as jar:
+                jar.writestr("com/oracle/svm/core/Outer.class", b"outer")
+                jar.writestr("com/oracle/svm/core/Outer$Inner.class", b"inner")
+                jar.writestr("com/oracle/svm/core/BuilderOnly.class", b"private")
+                jar.writestr("META-INF/services/HostedService", b"private")
+                jar.writestr("graal_isolate.preamble", b"header")
+            classes = ["Outer", "Outer.Inner"]
+            distribution = {
+                "guestClasses": {"SVM": {"core": classes}},
+                "layout": {"graal_isolate.preamble": "extracted-dependency:SVM/graal_isolate.preamble"},
+            }
+            pack_snippets(output, distribution, None, {"SVM": source})
+            with ZipFile(output) as guest:
+                self.assertEqual(guest.namelist(), ["com/oracle/svm/core/Outer$Inner.class",
+                                                   "com/oracle/svm/core/Outer.class", "graal_isolate.preamble"])
+                self.assertEqual(guest.read("graal_isolate.preamble"), b"header")
+            classes.remove("Outer")
+            with self.assertRaisesRegex(ValueError, "Missing enclosing"):
+                pack_snippets(output, distribution, None, {"SVM": source})
+            classes.append("Outer.Inner")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                pack_snippets(output, distribution, None, {"SVM": source})
+
     def test_native_javac_jit(self):
         native = ["--without-hotspot", "jdk"]
         self.assertTrue(parse_args(native).builder_jit)
