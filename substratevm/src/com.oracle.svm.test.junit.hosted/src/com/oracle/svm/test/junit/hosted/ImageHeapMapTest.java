@@ -36,8 +36,11 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.word.WordFactory;
 import org.junit.Test;
 
+import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
+import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
 import com.oracle.svm.guest.staging.util.ClassKeyEquivalence;
 import com.oracle.svm.guest.staging.util.ImageHeapMap.HostedImageHeapMap;
 
@@ -71,6 +74,31 @@ public class ImageHeapMapTest {
         assertEquals(2, snapshot.size());
         assertEquals(1, snapshot.get("x"));
         assertEquals(2, snapshot.get("X"));
+    }
+
+    private static CGlobalDataImpl<?> counter(String label) {
+        return (CGlobalDataImpl<?>) CGlobalDataFactory.createWord(WordFactory.unsigned(0), null, true, label);
+    }
+
+    @Test
+    public void globalCountersUseStableLabelsAndReferenceEquality() {
+        var first = counter("first");
+        var second = counter("second");
+        var duplicate = counter("first");
+        assertEquals(first.registrationKey(), duplicate.registrationKey());
+        assertEquals(first.hashCode(), duplicate.hashCode());
+        assertFalse(first.registrationKey().equals(second.registrationKey()));
+        assertTrue(first.symbolName == null);
+        var snapshot = EconomicMap.<Object, Object> create();
+        var hosted = new HostedImageHeapMap<CGlobalDataImpl<?>, Integer>(new ConcurrentHashMap<>(), snapshot, snapshot, Comparator.comparing(CGlobalDataImpl::registrationKey));
+        hosted.put(second, 2);
+        hosted.put(first, 1);
+        hosted.put(duplicate, 3);
+        hosted.update();
+        assertEquals(3, snapshot.size());
+        assertEquals(1, snapshot.get(first));
+        assertEquals(2, snapshot.get(second));
+        assertEquals(3, snapshot.get(duplicate));
     }
 
     private static final class TestLoader extends ClassLoader {

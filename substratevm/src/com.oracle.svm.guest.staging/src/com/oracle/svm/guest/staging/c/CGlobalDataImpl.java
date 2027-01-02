@@ -70,6 +70,11 @@ public final class CGlobalDataImpl<T extends PointerBase> extends CGlobalData<T>
     public final boolean nonConstant;
 
     @Platforms(Platform.HOSTED_ONLY.class) //
+    private final String registrationKey;
+
+    private final int stableHash;
+
+    @Platforms(Platform.HOSTED_ONLY.class) //
     public final boolean appLayerForwardReference;
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -83,8 +88,8 @@ public final class CGlobalDataImpl<T extends PointerBase> extends CGlobalData<T>
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    CGlobalDataImpl(String symbolName, Supplier<byte[]> bytesSupplier, boolean nonConstant) {
-        this(symbolName, bytesSupplier, null, nonConstant, false, false);
+    CGlobalDataImpl(String symbolName, Supplier<byte[]> bytesSupplier, boolean nonConstant, String label) {
+        this(symbolName, bytesSupplier, null, nonConstant, false, false, label);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -118,6 +123,11 @@ public final class CGlobalDataImpl<T extends PointerBase> extends CGlobalData<T>
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private CGlobalDataImpl(String symbolName, Supplier<byte[]> bytesSupplier, IntSupplier sizeSupplier, boolean nonConstant, boolean deferred, boolean appLayerForwardReference) {
+        this(symbolName, bytesSupplier, sizeSupplier, nonConstant, deferred, appLayerForwardReference, null);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private CGlobalDataImpl(String symbolName, Supplier<byte[]> bytesSupplier, IntSupplier sizeSupplier, boolean nonConstant, boolean deferred, boolean appLayerForwardReference, String label) {
         assert deferred && bytesSupplier != null && sizeSupplier != null ||
                         !deferred && !(bytesSupplier != null && sizeSupplier != null);
         this.symbolName = symbolName;
@@ -131,6 +141,27 @@ public final class CGlobalDataImpl<T extends PointerBase> extends CGlobalData<T>
          * CGlobalDataFeature#createCGlobalDataInfo.
          */
         this.codeLocation = this.symbolName == null ? computeCodeLocation() : null;
+        this.registrationKey = label == null ? defaultKey() : defaultKey() + ":" + label;
+        this.stableHash = registrationKey.hashCode();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public String registrationKey() {
+        return registrationKey;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private String defaultKey() {
+        if (symbolName != null) {
+            return symbolName;
+        }
+        return codeLocation.getClassName() + "." + codeLocation.getMethodName() + codeLocation.getDescriptor() + "@" + codeLocation.getByteCodeIndex();
+    }
+
+    /* Keep reference equality even when multiple globals have the same registration key. */
+    @Override
+    public int hashCode() {
+        return stableHash;
     }
 
     /**
