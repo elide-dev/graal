@@ -40,6 +40,8 @@ import java.util.stream.IntStream;
 
 import org.junit.Test;
 
+import com.oracle.svm.hosted.ModuleLayerFeature;
+
 import jdk.internal.module.ServicesCatalog.ServiceProvider;
 
 public class ServiceCatalogMapTest {
@@ -52,7 +54,7 @@ public class ServiceCatalogMapTest {
         var second = new ServiceProvider(logging, "A");
         var other = new ServiceProvider(base, "Other");
         var original = List.of(first, omitted, second, other);
-        var snapshot = ServiceCatalogSupport.snapshotProviders(original, Set.of("Omitted"));
+        var snapshot = ModuleLayerFeature.snapshotProviders(original, Set.of("Omitted"));
         assertEquals(List.of(other, first, second), snapshot);
         assertEquals(List.of(first, omitted, second, other), original);
         snapshot.add(omitted);
@@ -63,7 +65,7 @@ public class ServiceCatalogMapTest {
     public void doesNotReorderAcrossLoaders() {
         Module sql = ModuleLayer.boot().findModule("java.sql").orElseThrow();
         var original = List.of(new ServiceProvider(sql, "SQL"), new ServiceProvider(Object.class.getModule(), "Base"));
-        assertSame(original, ServiceCatalogSupport.snapshotProviders(original, null));
+        assertSame(original, ModuleLayerFeature.snapshotProviders(original, null));
     }
 
     @Test
