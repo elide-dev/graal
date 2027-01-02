@@ -109,6 +109,7 @@ public final class FieldValueInterceptionSupport {
 
     private final AnnotationSubstitutionProcessor annotationSubstitutions;
     private final Map<ResolvedJavaField, Object> fieldValueInterceptors = new ConcurrentHashMap<>();
+    private final Map<AnalysisField, ResolvedJavaField> directInstanceFields = new ConcurrentHashMap<>();
     private final LayeredFieldValueTransformerSupport layeredSupport = HostedImageLayerBuildingSupport.buildingImageLayer() ? LayeredFieldValueTransformerSupport.singleton() : null;
 
     public static FieldValueInterceptionSupport singleton() {
@@ -421,6 +422,16 @@ public final class FieldValueInterceptionSupport {
 
     JavaConstant readFieldValue(AnalysisField field, JavaConstant receiver) {
         assert isValueAvailable(field, receiver) : field;
+        // Heap verification revisits the same fields on every instance. Cache only the guest
+        // field to read, never a value or receiver. Reads still observe late heap mutations.
+        boolean verifying = BuildPhaseProvider.isAnalysisFinished() && GuestAccess.get().isFullyIsolated() && !field.isStatic();
+        if (verifying) {
+            ResolvedJavaField direct = directInstanceFields.get(field);
+            if (direct != null) {
+                JavaConstant raw = GuestAccess.get().getProviders().getConstantReflection().readFieldValue(direct, receiver);
+                return raw == null ? null : interceptWordField(field, raw);
+            }
+        }
         JavaConstant value;
         var interceptor = lookupFieldValueInterceptor(field);
         if (interceptor instanceof FieldValueTransformation transformation) {
@@ -465,6 +476,11 @@ public final class FieldValueInterceptionSupport {
                 value = JavaConstant.defaultForKind(field.getJavaKind());
             } else {
                 value = GuestAccess.get().getProviders().getConstantReflection().readFieldValue(oField, receiver);
+                // Lookup above seals transformer registration and checks class initialization.
+                // Static assertion fields, reset fields and injected accessors stay on the full path.
+                if (verifying && interceptor == null && !oField.isStatic() && !GuestAnnotationAccess.isAnnotationPresent(field, InjectAccessors.class)) {
+                    directInstanceFields.putIfAbsent(field, oField);
+                }
             }
         }
 

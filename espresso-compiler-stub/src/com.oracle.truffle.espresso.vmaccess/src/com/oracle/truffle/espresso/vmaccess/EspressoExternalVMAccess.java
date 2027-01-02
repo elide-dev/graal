@@ -1076,7 +1076,8 @@ final class EspressoExternalVMAccess implements VMAccess {
     }
 
     EspressoResolvedObjectType objectType(Value mirror) {
-        return objectTypes.computeIfAbsent(mirror, key -> (EspressoResolvedObjectType) EspressoExternalConstantReflectionProvider.classAsType(key, this));
+        EspressoResolvedObjectType cached = objectTypes.get(mirror);
+        return cached != null ? cached : objectTypes.computeIfAbsent(mirror, key -> (EspressoResolvedObjectType) EspressoExternalConstantReflectionProvider.classAsType(key, this));
     }
 
     Value invokeJVMCIHelper(String method, Object... args) {

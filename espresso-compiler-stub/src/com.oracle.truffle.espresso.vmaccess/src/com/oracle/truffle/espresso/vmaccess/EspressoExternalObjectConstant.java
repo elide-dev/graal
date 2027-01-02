@@ -106,7 +106,9 @@ final class EspressoExternalObjectConstant implements JavaConstant {
             return false;
         }
         EspressoExternalObjectConstant that = (EspressoExternalObjectConstant) o;
-        return value.equals(that.value);
+        // Different guest classes cannot denote the same object. In particular, most heap
+        // constants can skip polyglot identity checks against the standard streams.
+        return type.equals(that.type) && value.equals(that.value);
     }
 
     @Override

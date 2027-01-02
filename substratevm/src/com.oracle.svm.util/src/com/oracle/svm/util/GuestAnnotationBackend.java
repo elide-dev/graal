@@ -28,6 +28,7 @@ import java.lang.annotation.Annotation;
 import java.lang.annotation.AnnotationFormatError;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -46,6 +47,8 @@ import jdk.vm.ci.meta.annotation.Annotated;
  */
 @Platforms(Platform.HOSTED_ONLY.class)
 final class GuestAnnotationBackend extends AnnotatedObjectAccess {
+
+    private final Map<Class<? extends Annotation>, ResolvedJavaType> sharedAnnotations = new ConcurrentHashMap<>();
 
     /** Creates the fully isolated builder-to-guest metadata backend. */
     GuestAnnotationBackend() {
@@ -110,8 +113,13 @@ final class GuestAnnotationBackend extends AnnotatedObjectAccess {
         throw annotationMaterializationUnsupported();
     }
 
-    private static ResolvedJavaType lookupSharedAnnotationType(Class<? extends Annotation> annotationType) {
+    private ResolvedJavaType lookupSharedAnnotationType(Class<? extends Annotation> annotationType) {
         Objects.requireNonNull(annotationType, "annotationType");
+        ResolvedJavaType cached = sharedAnnotations.get(annotationType);
+        return cached != null ? cached : sharedAnnotations.computeIfAbsent(annotationType, GuestAnnotationBackend::resolveSharedAnnotationType);
+    }
+
+    private static ResolvedJavaType resolveSharedAnnotationType(Class<? extends Annotation> annotationType) {
         GuestAccess access = GuestAccess.get();
         ResolvedJavaType resolvedType;
         try {

@@ -111,7 +111,16 @@ public class ProxyRenamingSubstitutionProcessor extends SubstitutionProcessor {
         /* The type hierarchy is immutable. Check the JDK proxy registry only for candidates,
          * since registration can follow class definition. */
         GuestAccess guest = GuestAccess.get();
-        return (!guest.isFullyIsolated() || proxyCandidates.computeIfAbsent(type, t -> guest.lookupType(Proxy.class).isAssignableFrom(OriginalClassProvider.getOriginalType(t)))) && isProxyType(type);
+        if (guest.isFullyIsolated()) {
+            Boolean candidate = proxyCandidates.get(type);
+            if (candidate == null) {
+                candidate = proxyCandidates.computeIfAbsent(type, t -> guest.lookupType(Proxy.class).isAssignableFrom(OriginalClassProvider.getOriginalType(t)));
+            }
+            if (!candidate) {
+                return false;
+            }
+        }
+        return isProxyType(type);
     }
 
     private ProxySubstitutionType getSubstitution(ResolvedJavaType original) {

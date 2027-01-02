@@ -88,7 +88,7 @@ class AnnotatedObjectAccess {
      */
     AnnotationValue getAnnotationValue(Annotated element, ResolvedJavaType annotationType, boolean declaredOnly) {
         try {
-            return getAnnotationValues(element, declaredOnly).get(annotationType);
+            return collectAnnotationValues(element, declaredOnly, true).get(annotationType);
         } catch (LinkageError | AnnotationFormatError e) {
             return null;
         }
@@ -172,6 +172,10 @@ class AnnotatedObjectAccess {
     }
 
     protected Map<ResolvedJavaType, AnnotationValue> getAnnotationValues(Annotated element, boolean declaredOnly) {
+        return collectAnnotationValues(element, declaredOnly, false);
+    }
+
+    private Map<ResolvedJavaType, AnnotationValue> collectAnnotationValues(Annotated element, boolean declaredOnly, boolean readOnly) {
         Map<ResolvedJavaType, AnnotationValue> result = null;
         List<AnnotationValue> annotationValues = new ArrayList<>();
         Annotated root = unwrap(element, annotationValues);
@@ -186,10 +190,14 @@ class AnnotatedObjectAccess {
             }
         } else {
             if (root != null) {
-                if (declaredOnly) {
-                    annotationValues.addAll(getDeclaredAnnotationValuesFromRoot(root).values());
-                } else {
-                    annotationValues.addAll(getAnnotationValuesFromRoot(root).values());
+                Map<ResolvedJavaType, AnnotationValue> values = declaredOnly ? getDeclaredAnnotationValuesFromRoot(root) : getAnnotationValuesFromRoot(root);
+                // A single-key lookup can borrow the parsed map. Never expose it to callers or
+                // mutate it while merging annotations injected by wrappers.
+                if (readOnly && annotationValues.isEmpty()) {
+                    return values;
+                }
+                if (!values.isEmpty()) {
+                    annotationValues.addAll(values.values());
                 }
             }
             if (!annotationValues.isEmpty()) {
