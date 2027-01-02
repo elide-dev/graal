@@ -31,8 +31,10 @@ import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DirectMethodHandleDesc.Kind;
 import java.lang.constant.MethodHandleDesc;
 import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.MemorySegment.Scope;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.util.ArrayList;
@@ -201,8 +203,30 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
                         (OS.getCurrent().className + "-" + SubstrateUtil.getArchitectureName()).toLowerCase(Locale.ROOT));
     }
 
+    /*
+     * These keys index tables frozen into the image. The default record hashes include Class
+     * mirrors and linker options whose identities vary in the builder. Use a shallow signature
+     * for bucket selection and retain full record equality for options and nested layouts.
+     */
+    private static int layoutHash(MemoryLayout layout) {
+        if (layout == null) {
+            return 0;
+        }
+        int carrier = layout instanceof ValueLayout value ? value.carrier().getName().hashCode() : 0;
+        return 31 * (31 * carrier + Long.hashCode(layout.byteSize())) + Long.hashCode(layout.byteAlignment());
+    }
+
     /** The key of a downcall handle: the function descriptor without layout names and the linker options. */
     private record DowncallHandleKey(FunctionDescriptor descriptor, LinkerOptions options) {
+        @Override
+        public int hashCode() {
+            int hash = layoutHash(descriptor.returnLayout().orElse(null));
+            var arguments = descriptor.argumentLayouts();
+            for (int i = 0; i < arguments.size(); i++) {
+                hash = 31 * hash + layoutHash(arguments.get(i));
+            }
+            return hash;
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -280,6 +304,11 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
      * Function descriptors must have their layout names stripped, as in AbstractLinker.upcallStub.
      */
     private record DirectUpcallKey(DirectMethodHandleDesc target, JavaEntryPointInfo jep, FunctionDescriptor functionDescriptor) {
+        @Override
+        public int hashCode() {
+            int hash = 31 * target.owner().descriptorString().hashCode() + target.methodName().hashCode();
+            return 31 * hash + target.lookupDescriptor().hashCode();
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
