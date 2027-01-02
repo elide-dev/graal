@@ -110,7 +110,8 @@ public class GraalCompilerFeature implements InternalFeature {
                 String layer = ImageLayerBuildingSupport.buildingInitialLayer() ? "base" : "app";
                 symbol = "__svm_" + layer + "_compiler_counter_" + nextId.getAndIncrement();
             }
-            return new GlobalLongSupplier(initialValue, symbol);
+            String label = ReflectionUtil.readField(GlobalAtomicLong.class, "name", receiver);
+            return new GlobalLongSupplier(initialValue, symbol, label);
         }
     }
 

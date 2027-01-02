@@ -38,6 +38,7 @@ import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.truffle.buildtime.AOTCodeTable;
 import com.oracle.svm.truffle.buildtime.AOTInstalledCode;
 import com.oracle.truffle.api.Assumption;
 import com.oracle.truffle.api.CompilerAsserts;
@@ -318,7 +319,7 @@ public final class SubstrateOptimizedCallTarget extends OptimizedCallTarget impl
 
             } else {
                 /* Interpreter caller: use the I2C adapter when available. */
-                boolean allowAOT = !SubstrateUtil.HOSTED && AOTInstalledCode.isAOTTierInImage() && getAOTCode() != null && AOTInstalledCode.ensureDeoptFrames();
+                boolean allowAOT = !SubstrateUtil.HOSTED && AOTCodeTable.isAOTTierInImage() && getAOTCode() != null && AOTInstalledCode.ensureDeoptFrames();
                 result = invokeCompiledAdapterOrCallBoundary(args, allowAOT);
             }
         } catch (DeoptimizedResultException ex) {
@@ -358,7 +359,7 @@ public final class SubstrateOptimizedCallTarget extends OptimizedCallTarget impl
             return adapterFunctionPointer.invoke(this, entry, args);
         } else {
             /* As with the JIT adapter, unlinking at a safepoint must exclude new entries. */
-            if (allowAOT && AOTInstalledCode.isAOTTierInImage()) {
+            if (allowAOT && AOTCodeTable.isAOTTierInImage()) {
                 Target_com_oracle_truffle_runtime_OptimizedCallTarget_AOT state = SubstrateUtil.cast(this, Target_com_oracle_truffle_runtime_OptimizedCallTarget_AOT.class);
                 if (state.aotCode instanceof AOTInstalledCode code) {
                     CallBoundaryFunctionPointer target = (CallBoundaryFunctionPointer) code.getEntry().getEntryPoint();

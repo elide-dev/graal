@@ -481,7 +481,17 @@ public class AnalysisUniverse implements Universe {
     private static void prepareMethodImplementations(AnalysisMethod method) {
         if (!method.canBeStaticallyBound() && !method.isConstructor()) {
             ConcurrentLightHashSet.addElement(method.declaringClass, AnalysisType.overrideableMethodsUpdater, method);
+            /*
+             * Publish the method first. AnalysisType.onReachable handles subtypes that become
+             * reachable later. Resolving overrides on incidental, unreachable subtypes can otherwise
+             * import their local variable types depending on discovery order. Layers also track
+             * implementations across builds, so keep their existing resolution policy.
+             */
+            boolean buildingLayer = method.getUniverse().hostVM().buildingImageLayer();
             for (AnalysisType subtype : method.declaringClass.getAllSubtypes()) {
+                if (!buildingLayer && !subtype.isReachable()) {
+                    continue;
+                }
                 AnalysisMethod override = subtype.resolveConcreteMethod(method, null);
                 if (override != null && !override.equals(method)) {
                     ConcurrentLightHashSet.addElement(method, AnalysisMethod.allImplementationsUpdater, override);

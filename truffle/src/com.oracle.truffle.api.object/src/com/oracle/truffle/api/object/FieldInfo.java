@@ -132,8 +132,10 @@ final class FieldInfo extends DynamicObjectFieldLocation implements Comparable<F
     public int hashCode() {
         final int prime = 31;
         int result = 1;
-        result = prime * result + Long.hashCode(offset());
-        result = prime * result + tclass.hashCode();
+        // Native Image recomputes offsets after the transition trie has been populated.
+        // Use the field declaration so the existing trie paths remain valid in the image.
+        result = prime * result + name.hashCode();
+        result = prime * result + tclass.getName().hashCode();
         return result;
     }
 

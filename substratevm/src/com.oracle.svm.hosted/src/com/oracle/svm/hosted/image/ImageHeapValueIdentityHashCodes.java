@@ -78,6 +78,15 @@ import jdk.vm.ci.meta.ResolvedJavaField;
  */
 public final class ImageHeapValueIdentityHashCodes {
 
+    /**
+     * Optional hosted metadata keys. Return zero for unsupported objects. The key must depend only
+     * on immutable metadata and must not hash the object itself. Unlike a value-derived string hash,
+     * a metadata hash is stored in the normal slot and need not be reproducible by the runtime.
+     */
+    public interface MetadataKeys {
+        int keyFor(Object object, JavaConstant constant);
+    }
+
     private ImageHeapValueIdentityHashCodes() {
     }
 
@@ -93,15 +102,17 @@ public final class ImageHeapValueIdentityHashCodes {
     /**
      * Called before the builder looks up (and thereby hashes) a hosted constant for the first time.
      * If the constant is a string that has no identity hash code yet, its identity hash code becomes
-     * the value-derived one.
+     * the value-derived one. Hosted metadata may also receive a stable hash before the first
+     * lookup, but retains its identity hash slot. Never overwrite an already observed hash.
      */
-    public static void beforeFirstLookup(JavaConstant constant) {
+    public static void beforeFirstLookup(JavaConstant constant, MetadataKeys metadataKeys) {
         if (constant instanceof ImageHeapConstant || constant.getJavaKind() != JavaKind.Object || constant.isNull()) {
             return;
         }
         JavaConstant uncompressed = CompressibleConstant.uncompress(constant);
         GuestAccess access = GuestAccess.get();
-        if (access.getSnippetReflection().asObject(Object.class, uncompressed) instanceof String string) {
+        Object object = access.getSnippetReflection().asObject(Object.class, uncompressed);
+        if (object instanceof String string) {
             ConstantReflectionProvider constantReflection = access.getProviders().getConstantReflection();
             int valueHash = string.hashCode();
             if (valueHash != 0) {
@@ -111,6 +122,11 @@ public final class ImageHeapValueIdentityHashCodes {
             if (value != null && value.getJavaKind() == JavaKind.Object && !value.isNull() &&
                             access.getSnippetReflection().asObject(Object.class, value) instanceof byte[] array) {
                 constantReflection.makeIdentityHashCode(value, byteArrayIdentityHashCode(array));
+            }
+        } else if (metadataKeys != null && object != null) {
+            int key = metadataKeys.keyFor(object, uncompressed);
+            if (key != 0) {
+                access.getProviders().getConstantReflection().makeIdentityHashCode(uncompressed, IdentityHashCodeSupport.identityHashCodeFromValueHash(key));
             }
         }
     }

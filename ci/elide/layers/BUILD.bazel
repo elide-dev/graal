@@ -1,0 +1,209 @@
+load("@graal//:live_suites.bzl", "LIVE_SUITES")
+load("@rules_graalvm//graalvm:defs.bzl", "native_image", "native_image_layer")
+load("@rules_java//java:defs.bzl", "java_import", "java_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+package(default_testonly = True)
+
+_LINUX = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+java_library(
+    name = "arithmetic",
+    srcs = ["sl-layer/Arithmetic.java"],
+)
+
+native_image_layer(
+    name = "libbase",
+    builder_jvm_flags = ["-Xmx14g"],
+    directives = [
+        "module=java.base",
+        "package=example",
+    ],
+    extra_args = [
+        "--gc=serial",
+        "--parallelism=14",
+    ],
+    # Resolve the JDK's SHA256 reference from the selected C toolchain.
+    # The remote test environment does not provide an unversioned libcrypto.so.
+    native_linker_option = [
+        "-Wl,--undefined=SHA256",
+        "-l:libcrypto.a",
+    ],
+    optimization_mode = "b",
+    target_compatible_with = _LINUX,
+    deps = [":arithmetic"],
+)
+
+java_library(
+    name = "middle",
+    srcs = ["sl-layer/Middle.java"],
+    deps = [":arithmetic"],
+)
+
+filegroup(
+    name = "polyglot_jar",
+    srcs = ["@graal//sdk:POLYGLOT"],
+)
+
+java_import(
+    name = "polyglot",
+    jars = [":polyglot_jar"],
+    neverlink = True,
+)
+
+_RUNTIME = [
+    "@graal//truffle:TRUFFLE_API",
+    "@graal//sdk:POLYGLOT",
+    "@graal//sdk:COLLECTIONS",
+    "@graal//sdk:WORD",
+    "@graal//sdk:NATIVEIMAGE",
+]
+
+_SL = [
+    "@graal//truffle:TRUFFLE_SL",
+    "@graal_shaded_inputs//:truffle_ANTLR4.jar",
+]
+
+native_image_layer(
+    name = "libmiddle",
+    builder_jvm_flags = ["-Xmx14g"],
+    directives = ["package=middle"],
+    layers = [":libbase"],
+    optimization_mode = "b",
+    target_compatible_with = _LINUX,
+    deps = [":middle"],
+)
+
+native_image_layer(
+    name = "libruntime",
+    builder_jvm_flags = ["-Xmx14g"],
+    classpath = _RUNTIME,
+    directives = [
+        "package=middle",
+        "package=org.graalvm.polyglot",
+        # GraalJS calls the covariant Source builder methods through the regex engine.
+        "package=com.oracle.truffle.api.source",
+    ],
+    layer_args = [
+        "-H:+UnlockExperimentalVMOptions",
+        "-H:+LayerTruffleInterpreter",
+        "-H:-UnlockExperimentalVMOptions",
+    ],
+    layers = [":libbase"],
+    optimization_mode = "b",
+    target_compatible_with = _LINUX,
+    deps = [":middle"],
+)
+
+java_library(
+    name = "control_guest",
+    srcs = ["sl-layer/LayerControl.java"],
+    deps = [":middle"],
+)
+
+java_library(
+    name = "sl_guest",
+    srcs = ["sl-layer/LayerSL.java"],
+    deps = [
+        ":arithmetic",
+        ":polyglot",
+    ],
+)
+
+java_library(
+    name = "wasm_guest",
+    srcs = ["sl-layer/LayerWasm.java"],
+    deps = [
+        ":middle",
+        ":polyglot",
+    ],
+)
+
+java_library(
+    name = "js_guest",
+    srcs = ["sl-layer/LayerJS.java"],
+    deps = [
+        ":middle",
+        ":polyglot",
+    ],
+)
+
+_JS = [
+    "@graal//graal-js:GRAALJS",
+    "@graal//regex:TREGEX",
+    "@graal//truffle:TRUFFLE_ICU4J",
+    "@graal//truffle:TRUFFLE_XZ",
+]
+
+_WASM = ["@graal//wasm:WASM"]
+
+_IMAGES = [
+    ("control", "LayerControl", ":control_guest", ":libmiddle", []),
+    (
+        "application",
+        "LayerSL",
+        ":sl_guest",
+        ":libmiddle",
+        _RUNTIME + _SL,
+    ),
+    ("intermediate", "LayerSL", ":sl_guest", ":libruntime", _SL),
+    (
+        "application_wasm",
+        "LayerWasm",
+        ":wasm_guest",
+        ":libmiddle",
+        _RUNTIME + _WASM,
+    ),
+    ("wasm", "LayerWasm", ":wasm_guest", ":libruntime", _WASM),
+] + ([
+    (
+        "application_js",
+        "LayerJS",
+        ":js_guest",
+        ":libmiddle",
+        _RUNTIME + _JS,
+    ),
+    ("js", "LayerJS", ":js_guest", ":libruntime", _JS),
+] if "graal-js" in LIVE_SUITES else [])
+
+[
+    native_image(
+        name = name + "_image",
+        builder_jvm_flags = ["-Xmx14g"],
+        classpath = jars,
+        layers = [parent],
+        main_class = main,
+        optimization_mode = "b",
+        target_compatible_with = _LINUX,
+        deps = [guest],
+    )
+    for name, main, guest, parent, jars in _IMAGES
+]
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = ["layers.py"],
+        args = [
+            "$(rootpath :%s_image)" % name,
+            parent[1:] + ".so",
+            main,
+        ],
+        data = [":%s_image" % name],
+        main = "layers.py",
+        target_compatible_with = _LINUX,
+    )
+    for name, main, guest, parent, jars in _IMAGES
+]
+
+test_suite(
+    name = "reuse",
+    tests = [
+        ":intermediate",
+        ":wasm",
+    ] + ([":js"] if "graal-js" in LIVE_SUITES else []),
+)

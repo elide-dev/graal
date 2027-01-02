@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.c;
 
+import java.util.Comparator;
+
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.Platform;
@@ -41,7 +43,8 @@ import com.oracle.svm.shared.util.VMError;
  */
 public class CGlobalDataNonConstantRegistry {
 
-    private final EconomicMap<CGlobalDataImpl<?>, CGlobalDataInfo> cGlobalDataInfos = ImageHeapMap.create(Equivalence.IDENTITY, "cGlobalDataInfos");
+    private final EconomicMap<CGlobalDataImpl<?>, CGlobalDataInfo> cGlobalDataInfos = ImageHeapMap.create(Equivalence.DEFAULT, "cGlobalDataInfos",
+                    Comparator.comparing(CGlobalDataImpl::registrationKey));
 
     /**
      * Invoked at runtime via com.oracle.svm.hosted.c.CGlobalDataFeature#getCGlobalDataInfoMethod.

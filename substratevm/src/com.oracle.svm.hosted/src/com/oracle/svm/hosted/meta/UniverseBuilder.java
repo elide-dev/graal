@@ -164,7 +164,7 @@ public class UniverseBuilder {
             for (AnalysisField aField : aUniverse.getFields()) {
                 makeField(aField);
             }
-            for (AnalysisMethod aMethod : aUniverse.getMethods()) {
+            for (AnalysisMethod aMethod : methodsInNamingOrder()) {
                 assert aMethod.isOriginalMethod();
                 Collection<MethodVariant> allMethods = aMethod.getAllMethodVariants();
                 HostedMethod origHMethod = null;
@@ -351,6 +351,22 @@ public class UniverseBuilder {
      */
     private static boolean sameObject(Object x, Object y) {
         return x == y;
+    }
+
+    private Collection<AnalysisMethod> methodsInNamingOrder() {
+        Collection<AnalysisMethod> methods = aUniverse.getMethods();
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return methods;
+        }
+        /*
+         * HostedMethodNameFactory assigns collision suffixes in creation order. Substitutions can
+         * give distinct overloads the same analysis signature (e.g. Class and DynamicHub). Break
+         * those ties with the original descriptor before assigning names and frame method IDs.
+         */
+        List<AnalysisMethod> ordered = new ArrayList<>(methods);
+        ordered.sort(Comparator.comparing(AnalysisMethod::getQualifiedName)
+                        .thenComparing(m -> m.getWrapped().getSignature().toMethodDescriptor()));
+        return ordered;
     }
 
     private HostedMethod makeMethod(AnalysisMethod aMethod) {

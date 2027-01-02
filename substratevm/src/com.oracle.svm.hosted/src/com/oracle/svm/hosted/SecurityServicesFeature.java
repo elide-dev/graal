@@ -95,6 +95,7 @@ import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
+import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.JNIRegistrationUtil;
 import com.oracle.svm.core.jdk.LayeredSecurityProvidersSupport;
@@ -754,6 +755,16 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     private static Map<String, EconomicSet<Service>> computeAvailableServices() {
         Map<String, EconomicSet<Service>> availableServices = new HashMap<>();
         for (Provider provider : Security.getProviders()) {
+            /*
+             * JCE caches verification results by provider identity. Request a stable identity
+             * hash before verification, leaving any already observed hash and layered identities
+             * intact. Distinct providers of the same class remain distinct keys.
+             */
+            if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+                GuestAccess guest = GuestAccess.get();
+                int hash = IdentityHashCodeSupport.identityHashCodeFromValueHash(provider.getClass().getName().hashCode());
+                guest.getProviders().getConstantReflection().makeIdentityHashCode(guest.getSnippetReflection().forObject(provider), hash);
+            }
             for (Service s : provider.getServices()) {
                 if (isValid(s)) {
                     availableServices.computeIfAbsent(s.getType(), _ -> EconomicSet.create()).add(s);

@@ -27,6 +27,8 @@ package com.oracle.svm.hosted;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -44,6 +46,7 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.HostModuleUtil;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
@@ -90,6 +93,7 @@ public class LoggingFeature implements InternalFeature {
     private final boolean trace = LoggingFeature.Options.TraceLoggingFeature.getValue();
 
     private Field loggersField;
+    private Field childrenField;
     private final Map<String, Object> reachablePlatformLoggers = new ConcurrentHashMap<>();
 
     @Override
@@ -120,6 +124,7 @@ public class LoggingFeature implements InternalFeature {
              */
             ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(access.findClassByName("java.util.logging.LogManager"), "getLogManager"), null);
 
+            childrenField = accessImpl.findField("java.util.logging.Logger", "kids");
             Method platformLoggerGetNameMethod = ReflectionUtil.lookupMethod(platformLoggerClass, "getName");
             /*
              * PlatformLogger.loggers is a weak cache. Loggers that are only reachable through that
@@ -135,6 +140,7 @@ public class LoggingFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (loggingEnabled) {
             access.registerFieldValueTransformer(loggersField, new PlatformLoggerCacheTransformer());
+            access.registerFieldValueTransformer(childrenField, new LoggerChildrenTransformer());
             access.registerReachabilityHandler((a1) -> {
                 registerForReflection(a1.findClassByName("java.util.logging.ConsoleHandler"));
                 registerForReflection(a1.findClassByName("java.util.logging.SimpleFormatter"));
@@ -157,6 +163,33 @@ public class LoggingFeature implements InternalFeature {
     private void trace(String msg) {
         if (trace) {
             System.out.println("LoggingFeature: " + msg);
+        }
+    }
+
+    /*
+     * JUL registers children in discovery order. Keep the original weak references and parent
+     * links, but snapshot the private list in name order without retaining any referents.
+     */
+    private static final class LoggerChildrenTransformer implements FieldValueTransformerWithAvailability {
+        @Override
+        public boolean isAvailable() {
+            return BuildPhaseProvider.isHostedUniverseBuilt();
+        }
+
+        @Override
+        public Object transform(Object receiver, Object originalValue) {
+            if (!(originalValue instanceof ArrayList<?> children) || children.size() < 2) {
+                return originalValue;
+            }
+            var snapshot = new ArrayList<>(children);
+            snapshot.sort(Comparator.comparing(LoggerChildrenTransformer::childName, Comparator.nullsLast(String::compareTo)));
+            return snapshot;
+        }
+
+        private static String childName(Object ref) {
+            GuestAccess access = GuestAccess.get();
+            var name = JVMCIReflectionUtil.readInstanceField(access.getSnippetReflection().forObject(ref), access.lookupType(ref.getClass()), "name");
+            return name.isNull() ? null : access.asHostString(name);
         }
     }
 

@@ -936,6 +936,8 @@ public final class PolyglotImpl extends AbstractPolyglotImpl {
             engine.logHandler.close();
             engine.logHandler = null;
         }
+        // The next newEngine call installs the live API. Keep the temporary wrapper out of the image.
+        engine.clearPreinitializedEngineAPI();
         preInitializedEngineRef.set(engine);
         synchronized (preinitializedSourcesLock) {
             // parsed and kept alive by the engine (preinitializedSources)

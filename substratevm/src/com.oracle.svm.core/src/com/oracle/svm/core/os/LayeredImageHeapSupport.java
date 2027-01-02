@@ -26,6 +26,7 @@ package com.oracle.svm.core.os;
 
 import static com.oracle.svm.core.imagelayer.ImageLayerSection.SectionEntries.CODE_START;
 import static com.oracle.svm.core.imagelayer.ImageLayerSection.SectionEntries.HEAP_BEGIN;
+import static com.oracle.svm.core.imagelayer.ImageLayerSection.SectionEntries.HEAP_END;
 import static com.oracle.svm.core.imagelayer.ImageLayerSection.SectionEntries.HEAP_RELOCATABLE_BEGIN;
 import static com.oracle.svm.core.imagelayer.ImageLayerSection.SectionEntries.NEXT_SECTION;
 import static com.oracle.svm.core.imagelayer.ImageLayerSection.SectionEntries.VARIABLY_SIZED_DATA;
@@ -38,6 +39,7 @@ import org.graalvm.word.UnsignedWord;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.imagelayer.ImageLayerSection;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.guest.staging.c.CGlobalData;
@@ -93,7 +95,7 @@ public final class LayeredImageHeapSupport {
         }
 
         Pointer layerSection = ImageLayerSection.getInitialLayerSection().get();
-        Pointer initialLayerImageHeap = layerSection.readWord(ImageLayerSection.getEntryOffset(HEAP_BEGIN));
+        Pointer initialSection = layerSection;
         Pointer codeBase = layerSection.readWord(ImageLayerSection.getEntryOffset(CODE_START));
 
         int referenceSize = ObjectLayout.singleton().getReferenceSize();
@@ -119,9 +121,9 @@ public final class LayeredImageHeapSupport {
             offset = applyLayerCodePointerPatches(data, offset, layerHeapRelocs, negativeCodeBase);
 
             /* Patch references in the image heap. */
-            offset = applyLayerImageHeapRefPatches(data, offset, initialLayerImageHeap);
+            offset = applyLayerImageHeapRefPatches(data, offset, initialSection);
 
-            applyLayerImageHeapFieldUpdatePatches(data, offset, initialLayerImageHeap);
+            applyLayerImageHeapFieldUpdatePatches(data, offset, initialSection);
 
             layerSection = layerSection.readWord(ImageLayerSection.getEntryOffset(NEXT_SECTION));
         }
@@ -174,12 +176,35 @@ public final class LayeredImageHeapSupport {
         return offset;
     }
 
+    /*
+     * Patch offsets describe the contiguous isolate heap. Before isolate creation the loader
+     * maps each library separately, so translate the offset into the owning layer's mapping.
+     * Mirror the alignment used by AbstractImageHeapProvider for each successive layer.
+     */
+    @Uninterruptible(reason = "Thread state not yet set up.")
+    private static Pointer patchAddress(Pointer section, int heapOffset) {
+        UnsignedWord remaining = unsigned(heapOffset);
+        while (section.isNonNull()) {
+            Word begin = section.readWord(ImageLayerSection.getEntryOffset(HEAP_BEGIN));
+            Word end = section.readWord(ImageLayerSection.getEntryOffset(HEAP_END));
+            UnsignedWord size = AbstractImageHeapProvider.getImageHeapSizeInFile(begin, end);
+            if (remaining.belowThan(size)) {
+                return begin.add(remaining);
+            }
+            UnsignedWord stride = roundUp(size, unsigned(Heap.getHeap().getImageHeapAlignment()));
+            VMError.guarantee(remaining.aboveOrEqual(stride));
+            remaining = remaining.subtract(stride);
+            section = section.readWord(ImageLayerSection.getEntryOffset(NEXT_SECTION));
+        }
+        throw VMError.shouldNotReachHereAtRuntime();
+    }
+
     /**
      * See {@code CrossLayerConstantRegistryFeature#generateRelocationPatchArray} for more details
      * about the layout.
      */
     @Uninterruptible(reason = "Thread state not yet set up.")
-    private static int applyLayerImageHeapRefPatches(Pointer patches, int startOffset, Pointer layerImageHeap) {
+    private static int applyLayerImageHeapRefPatches(Pointer patches, int startOffset, Pointer initialSection) {
         int referenceSize = ObjectLayout.singleton().getReferenceSize();
         int offset = startOffset;
         long countAsLong = patches.readLong(offset);
@@ -190,10 +215,11 @@ public final class LayeredImageHeapSupport {
             int heapOffset = patches.readInt(offset);
             int referenceEncoding = patches.readInt(offset + Integer.BYTES);
             offset += 2 * Integer.BYTES;
+            Pointer target = patchAddress(initialSection, heapOffset);
             if (referenceSize == 4) {
-                layerImageHeap.writeInt(heapOffset, referenceEncoding);
+                target.writeInt(0, referenceEncoding);
             } else {
-                layerImageHeap.writeLong(heapOffset, referenceEncoding);
+                target.writeLong(0, referenceEncoding);
             }
         }
         return endOffset;
@@ -204,7 +230,7 @@ public final class LayeredImageHeapSupport {
      * layout.
      */
     @Uninterruptible(reason = "Thread state not yet set up.")
-    private static int applyLayerImageHeapFieldUpdatePatches(Pointer patches, int startOffset, Pointer layerImageHeap) {
+    private static int applyLayerImageHeapFieldUpdatePatches(Pointer patches, int startOffset, Pointer initialSection) {
         long countAsLong = patches.readLong(startOffset);
         if (countAsLong == 0) {
             // empty - nothing to do
@@ -229,20 +255,21 @@ public final class LayeredImageHeapSupport {
             for (int j = 0; j < numEntries; j++) {
                 int heapOffset = patches.readInt(entryOffset);
                 entryOffset += Integer.BYTES;
+                Pointer target = patchAddress(initialSection, heapOffset);
                 switch (valueSize) {
                     case 1 -> {
                         byte value = patches.readByte(entryOffset);
-                        layerImageHeap.writeByte(heapOffset, value);
+                        target.writeByte(0, value);
                         entryOffset += Byte.BYTES;
                     }
                     case 4 -> {
                         int value = patches.readInt(entryOffset);
-                        layerImageHeap.writeInt(heapOffset, value);
+                        target.writeInt(0, value);
                         entryOffset += Integer.BYTES;
                     }
                     case 8 -> {
                         long value = patches.readLong(entryOffset);
-                        layerImageHeap.writeLong(heapOffset, value);
+                        target.writeLong(0, value);
                         entryOffset += Long.BYTES;
                     }
                     default -> throw VMError.shouldNotReachHereAtRuntime();

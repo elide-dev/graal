@@ -67,6 +67,7 @@ import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.ameta.AnalysisConstantFieldProvider;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedConstantFieldProvider;
+import com.oracle.svm.hosted.image.ImageHeapValueIdentityHashCodes;
 import com.oracle.svm.hosted.imagelayer.HostedDynamicLayerInfo;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -79,6 +80,7 @@ import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
@@ -124,6 +126,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
     private static final HostedIdentityDomain FIELD_ARRAYS = new HostedIdentityDomain("runtime.fieldArray");
     private static final HostedIdentityDomain TYPES = new HostedIdentityDomain("runtime.type");
     private static final HostedIdentityDomain METHODS = new HostedIdentityDomain("runtime.method");
+    private static final HostedIdentityDomain FIELD_LOCATIONS = new HostedIdentityDomain("runtime.fieldLocation");
     private static final HostedIdentityDomain FIELDS = new HostedIdentityDomain("runtime.field");
 
     private final AnalysisUniverse aUniverse;
@@ -285,6 +288,12 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             assert !(original instanceof HostedMethod) : "too late to create new method";
             SubstrateMethod newMethod = universeFactory.createMethod(aMethod, imageCodeInfo, stringTable);
             METHODS.child(aMethod.getDeclaringClass().toClassName()).child(aMethod.getName()).install(newMethod, aMethod.getSignature().toMethodDescriptor().hashCode());
+            /* These tables are registered immutable below. Install the value hash before publication. */
+            byte[] lines = newMethod.getEncodedLineNumberTable();
+            if (lines != null && ImageHeapValueIdentityHashCodes.isEnabled()) {
+                GuestAccess guest = GuestAccess.get();
+                guest.getProviders().getConstantReflection().makeIdentityHashCode(guest.getSnippetReflection().forObject(lines), ImageHeapValueIdentityHashCodes.byteArrayIdentityHashCode(lines));
+            }
             sMethod = methods.putIfAbsent(aMethod, newMethod);
             if (sMethod == null) {
                 sMethod = newMethod;
@@ -360,7 +369,12 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
 
     private synchronized SubstrateFieldLocationIdentity createFieldLocationIdentity(FieldLocationIdentity original) {
         assert !(original instanceof SubstrateFieldLocationIdentity) : original;
-        return fieldLocationIdentities.computeIfAbsent(original, (id) -> new SubstrateFieldLocationIdentity(createField(id.getField()), id.isImmutable()));
+        return fieldLocationIdentities.computeIfAbsent(original, id -> {
+            var field = id.getField();
+            var location = new SubstrateFieldLocationIdentity(createField(field), id.isImmutable());
+            FIELD_LOCATIONS.child(field.getDeclaringClass().toClassName()).child(field.getName()).install(location, Boolean.hashCode(id.isImmutable()));
+            return location;
+        });
     }
 
     public SubstrateField getField(AnalysisField field) {

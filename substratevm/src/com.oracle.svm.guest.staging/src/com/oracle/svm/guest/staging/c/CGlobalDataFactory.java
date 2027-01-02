@@ -165,11 +165,16 @@ public final class CGlobalDataFactory {
      *            from a static final field).
      */
     public static <T extends PointerBase> CGlobalData<T> createWord(WordBase initialValue, String symbolName, boolean nonConstant) {
+        return createWord(initialValue, symbolName, nonConstant, null);
+    }
+
+    /** A hosted label distinguishes words created at one site without exporting a linker symbol. */
+    public static <T extends PointerBase> CGlobalData<T> createWord(WordBase initialValue, String symbolName, boolean nonConstant, String label) {
         Supplier<byte[]> supplier = () -> {
             assert SubstrateGuestTarget.getWordSize() == Long.BYTES : "currently hard-coded for 8 byte words";
             return ByteBuffer.allocate(Long.BYTES).order(SubstrateGuestTarget.getByteOrder()).putLong(initialValue.rawValue()).array();
         };
-        return new CGlobalDataImpl<>(symbolName, supplier, nonConstant);
+        return new CGlobalDataImpl<>(symbolName, supplier, nonConstant, label);
     }
 
     /**
