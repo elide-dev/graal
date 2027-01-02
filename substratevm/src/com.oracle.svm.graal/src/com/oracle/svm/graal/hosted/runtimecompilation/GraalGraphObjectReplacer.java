@@ -284,7 +284,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         if (sMethod == null) {
             assert !(original instanceof HostedMethod) : "too late to create new method";
             SubstrateMethod newMethod = universeFactory.createMethod(aMethod, imageCodeInfo, stringTable);
-            METHODS.child(aMethod.getDeclaringClass().getName()).child(aMethod.getName()).install(newMethod, aMethod.getSignature().toMethodDescriptor().hashCode());
+            METHODS.child(aMethod.getDeclaringClass().toClassName()).child(aMethod.getName()).install(newMethod, aMethod.getSignature().toMethodDescriptor().hashCode());
             sMethod = methods.putIfAbsent(aMethod, newMethod);
             if (sMethod == null) {
                 sMethod = newMethod;
@@ -345,7 +345,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         if (sField == null) {
             assert !(original instanceof HostedField) : "too late to create new field";
             SubstrateField newField = universeFactory.createField(aField, stringTable);
-            FIELDS.child(aField.getDeclaringClass().getName()).child(aField.getName()).install(newField, aField.getType().getName().hashCode());
+            FIELDS.child(aField.getDeclaringClass().toClassName()).child(aField.getName()).install(newField, aField.getType().toClassName().hashCode());
             sField = fields.putIfAbsent(aField, newField);
             if (sField == null) {
                 sField = newField;
@@ -395,7 +395,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             aType.registerAsReachable("type reachable from Graal graphs");
             DynamicHub hub = ((SVMHost) aUniverse.hostVM()).dynamicHub(aType);
             SubstrateType newType = universeFactory.createType(aType, hub);
-            TYPES.install(newType, aType.getName().hashCode());
+            TYPES.install(newType, aType.toClassName().hashCode());
             sType = types.putIfAbsent(aType, newType);
             if (sType == null) {
                 sType = newType;
@@ -446,7 +446,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
                 return superFields;
             }
         }
-        FIELD_ARRAYS.install(sFields, originalType.getName().hashCode());
+        FIELD_ARRAYS.install(sFields, originalType.toClassName().hashCode());
         return sFields;
     }
 
