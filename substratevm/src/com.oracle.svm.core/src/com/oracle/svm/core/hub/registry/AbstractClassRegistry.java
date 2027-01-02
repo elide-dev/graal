@@ -27,6 +27,7 @@ package com.oracle.svm.core.hub.registry;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
@@ -61,11 +62,24 @@ public abstract class AbstractClassRegistry {
 
     AbstractClassRegistry(ConcurrentHashMap<Symbol<Type>, Object> runtimeClasses) {
         if (SubstrateUtil.HOSTED) {
-            this.aotClasses = ImageHeapMap.createNonLayeredMap();
+            this.aotClasses = ImageHeapMap.createNonLayeredMap(Equivalence.DEFAULT, AbstractClassRegistry::compareDescriptors);
         } else {
             this.aotClasses = null;
         }
         this.runtimeClasses = runtimeClasses;
+    }
+
+    /** Order hosted snapshots by the descriptor bytes without decoding modified UTF-8. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static int compareDescriptors(ByteSequence left, ByteSequence right) {
+        int length = Math.min(left.length(), right.length());
+        for (int i = 0; i < length; i++) {
+            int diff = left.unsignedByteAt(i) - right.unsignedByteAt(i);
+            if (diff != 0) {
+                return diff;
+            }
+        }
+        return Integer.compare(left.length(), right.length());
     }
 
     protected final Class<?> findAOTLoadedClass(Symbol<Type> name) {

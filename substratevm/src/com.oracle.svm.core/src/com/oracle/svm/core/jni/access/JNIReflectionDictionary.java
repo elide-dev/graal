@@ -109,7 +109,7 @@ public final class JNIReflectionDictionary {
         return MultiLayeredImageSingleton.getAllLayers(JNIReflectionDictionary.class);
     }
 
-    private final EconomicMap<CharSequence, JNIAccessibleClass> classesByName = ImageHeapMap.createNonLayeredMap(WRAPPED_CSTRING_EQUIVALENCE);
+    private final EconomicMap<CharSequence, JNIAccessibleClass> classesByName = ImageHeapMap.createNonLayeredMap(WRAPPED_CSTRING_EQUIVALENCE, CharSequence::compare);
 
     /**
      * The runtime classes map need to be rescanned manually because the
