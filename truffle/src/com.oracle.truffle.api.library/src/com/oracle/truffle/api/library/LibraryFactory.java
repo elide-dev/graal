@@ -380,13 +380,16 @@ public abstract class LibraryFactory<T extends Library> {
     private T initializeUncached() {
         ensureLibraryInitialized();
         T dispatch = createUncachedDispatch();
-        T otherDispatch = this.uncachedDispatch;
-        if (otherDispatch != null) {
-            dispatch = otherDispatch;
-        } else {
-            this.uncachedDispatch = dispatch;
+        /*
+         * Keep class initialization and dispatch construction outside the lock. Concurrent
+         * factories may create candidates, but must retain the same published dispatch.
+         */
+        synchronized (this) {
+            if (uncachedDispatch == null) {
+                uncachedDispatch = dispatch;
+            }
+            return uncachedDispatch;
         }
-        return dispatch;
     }
 
     private void ensureLibraryInitialized() {

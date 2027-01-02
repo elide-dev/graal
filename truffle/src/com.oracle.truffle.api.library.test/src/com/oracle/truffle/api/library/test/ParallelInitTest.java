@@ -41,6 +41,7 @@
 package com.oracle.truffle.api.library.test;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -94,6 +95,38 @@ public class ParallelInitTest {
 
         public String m0(@SuppressWarnings("unused") Object r) {
             return "m0";
+        }
+    }
+
+    @GenerateLibrary
+    public abstract static class ParallelDispatchLibrary extends Library {
+        public String message(@SuppressWarnings("unused") Object receiver) {
+            return "message";
+        }
+    }
+
+    @Test
+    public void testUncachedDispatchPublication() throws InterruptedException, ExecutionException {
+        LibraryFactory<ParallelDispatchLibrary> factory = LibraryFactory.resolve(ParallelDispatchLibrary.class);
+        CountDownLatch ready = new CountDownLatch(THREADS);
+        ExecutorService service = Executors.newFixedThreadPool(THREADS);
+        try {
+            List<Future<ParallelDispatchLibrary>> results = new ArrayList<>();
+            for (int i = 0; i < THREADS; i++) {
+                results.add(service.submit(() -> {
+                    ready.countDown();
+                    ready.await();
+                    return factory.getUncached();
+                }));
+            }
+            ParallelDispatchLibrary published = results.get(0).get();
+            assertNotNull(published);
+            for (Future<ParallelDispatchLibrary> result : results) {
+                assertSame(published, result.get());
+            }
+            assertSame(published, factory.getUncached());
+        } finally {
+            service.shutdownNow();
         }
     }
 
