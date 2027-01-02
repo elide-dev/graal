@@ -421,6 +421,10 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
         return weakAPI == null ? null : weakAPI.get();
     }
 
+    void clearPreinitializedEngineAPI() {
+        weakAPI.clear();
+    }
+
     void setEngineAPIReference(Reference<Engine> engineAPI) {
         assert engineAPI != null;
         this.weakAPI = engineAPI;

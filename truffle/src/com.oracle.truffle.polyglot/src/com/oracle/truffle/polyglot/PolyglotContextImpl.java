@@ -4121,6 +4121,13 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                     context.layer.markPatchPending();
                 }
             }
+            /*
+             * The temporary front end is a plain weak reference created for preinitialization.
+             * The embedder gets a new front end when the context is loaded. Drop this one at
+             * the handoff so the image does not retain the builder's Context and Engine APIs
+             * depending on the last host collection.
+             */
+            context.weakAPI.clear();
             return context;
         } finally {
             Reference.reachabilityFence(apiContext);
