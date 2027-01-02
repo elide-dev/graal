@@ -30,6 +30,8 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.Objects;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
@@ -810,8 +812,7 @@ public class CodeInfoEncoder {
         int methodTableFirstId = encoders.nextMethodTableFirstId(methodTableEntryCount);
         byte[] methodTable = encoders.methods == null ? null : encoders.encodeImageMethodTable().toArray();
         try {
-            encodeReferenceMaps();
-            byte[] frameInfoEncodings = frameInfoEncoder.encodeAll(recordActivity);
+            byte[] frameInfoEncodings = encodeFrameAndReferenceMaps(recordActivity);
             encodeIPData();
 
             return new EncodedCodeInfo(encodings, methodTable, methodTableFirstId, methodTableEntryCount,
@@ -826,6 +827,26 @@ public class CodeInfoEncoder {
                 NonmovableArrays.releaseUnmanagedArray(codeInfoEncodings);
                 NonmovableArrays.releaseUnmanagedArray(codeInfoDefaultFrameInfoIndexes);
             }
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private byte[] encodeFrameAndReferenceMaps(Runnable recordActivity) {
+        if (SubstrateUtil.HOSTED || encoders.methods == null || ForkJoinPool.getCommonPoolParallelism() <= 1) {
+            encodeReferenceMaps();
+            return frameInfoEncoder.encodeAll(recordActivity);
+        }
+        // Registration and method numbering are complete. Only the reference-map writer
+        // touches IPData here. Join before reading its indexes or freeing native tables.
+        ForkJoinTask<?> maps = ForkJoinPool.commonPool().submit(() -> {
+            try (var scope = GuestAccess.get().enterGuestScope()) {
+                encodeReferenceMaps();
+            }
+        });
+        try {
+            return frameInfoEncoder.encodeAll(recordActivity);
+        } finally {
+            maps.join();
         }
     }
 
