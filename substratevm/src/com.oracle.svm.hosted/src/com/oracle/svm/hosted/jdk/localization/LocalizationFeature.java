@@ -66,6 +66,7 @@ import com.oracle.svm.core.jdk.localization.DefaultCharsetSingleton;
 import com.oracle.svm.core.jdk.localization.LanguageTagSet;
 import com.oracle.svm.core.jdk.localization.LocalizationSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -642,7 +643,8 @@ public class LocalizationFeature implements InternalFeature {
         if (guest.isFullyIsolated()) {
             var register = guest.lookupMethod(guest.lookupType(LocalizationSupport.class), "registerBundleLookup", Class.class, boolean.class, String.class, boolean.class);
             guest.invoke(register, runtimeSupport, JVMCIReflectionUtil.asReflectionConstant(guest, JVMCIAccessCondition.getType(condition)),
-                            JavaConstant.forBoolean(JVMCIAccessCondition.isRuntimeChecked(condition)), guest.asGuestString(baseName), JavaConstant.forBoolean(preserved));
+                            JavaConstant.forBoolean(JVMCIAccessCondition.isRuntimeChecked(condition)), HostedStringDeduplication.singleton().deduplicateGuestString(baseName),
+                            JavaConstant.forBoolean(preserved));
         }
     }
 

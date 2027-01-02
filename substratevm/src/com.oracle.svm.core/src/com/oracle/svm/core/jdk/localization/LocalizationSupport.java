@@ -141,7 +141,8 @@ public class LocalizationSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public void registerBundleLookup(Class<?> conditionType, boolean runtimeChecked, String baseName, boolean preserved) {
-        registerBundleLookup(TypeReachabilityCondition.create(conditionType, runtimeChecked), baseName, preserved);
+        // The builder supplied a canonical guest string. Its hosted string table is not in this VM.
+        registerCanonicalBundleLookup(TypeReachabilityCondition.create(conditionType, runtimeChecked), baseName, preserved);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -432,9 +433,13 @@ public class LocalizationSupport {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public void registerBundleLookup(AccessCondition condition, String baseName, boolean preserved) {
-        RuntimeDynamicAccessMetadata current = registeredBundles.get(baseName);
+        registerCanonicalBundleLookup(condition, HostedStringDeduplication.singleton().deduplicate(baseName, true), preserved);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void registerCanonicalBundleLookup(AccessCondition condition, String key, boolean preserved) {
+        RuntimeDynamicAccessMetadata current = registeredBundles.get(key);
         boolean newPreserved = preserved || current != null && current.isPreserved();
-        String key = HostedStringDeduplication.singleton().deduplicate(baseName, true);
         registeredBundles.put(key, RuntimeDynamicAccessMetadata.addCondition(current, condition, true).withPreserved(newPreserved));
     }
 
