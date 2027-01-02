@@ -25,6 +25,7 @@
 package jdk.graal.compiler.core.common.util;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -34,7 +35,7 @@ import org.graalvm.collections.Equivalence;
 import jdk.graal.compiler.debug.Assertions;
 
 /**
- * Creates an array of T objects order by the occurrence frequency of each object. The most
+ * By default, orders objects by their frequency of occurrence. The most
  * frequently used object is the first one, the least frequently used the last one. If {@code null}
  * is added, it is always the first element.
  *
@@ -145,13 +146,27 @@ public class FrequencyEncoder<T> {
      * correct length}.
      */
     public T[] encodeAll(T[] allObjects) {
+        return encodeAll(allObjects, null);
+    }
+
+    /**
+     * Assigns indices to non-null objects in the given order instead of using their observed
+     * frequencies. This allows encoders to keep indices reproducible when the same objects
+     * are encountered in different orders or with different frequencies. A null comparator
+     * selects the default frequency order. If present, the null object retains index zero.
+     */
+    public T[] encodeAll(T[] allObjects, Comparator<? super T> order) {
         // assert !encoded; -- some users currently encode, add more objects, then re-encode.
         assert allObjects.length == getLength() : Assertions.errorMessage(allObjects, getLength());
         List<Entry<T>> sortedEntries = new ArrayList<>(allObjects.length);
         for (Entry<T> value : map.getValues()) {
             sortedEntries.add(value);
         }
-        sortedEntries.sort((e1, e2) -> -Integer.compare(e1.frequency, e2.frequency));
+        if (order == null) {
+            sortedEntries.sort((e1, e2) -> Integer.compare(e2.frequency, e1.frequency));
+        } else {
+            sortedEntries.sort((e1, e2) -> order.compare(e1.object, e2.object));
+        }
 
         int offset = 0;
         if (containsNull) {

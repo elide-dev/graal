@@ -377,8 +377,8 @@ public class CodeInfoEncoder {
             return new Encodings(
                             encodeArray(objectConstants, JavaConstant[]::new),
                             encodeArray(classes, Class[]::new),
-                            encodeArray(memberNames, String[]::new),
-                            encodeArray(otherStrings, String[]::new));
+                            encodeStrings(memberNames),
+                            encodeStrings(otherStrings));
         }
 
         private int methodTableEntryCount() {
@@ -406,6 +406,14 @@ public class CodeInfoEncoder {
             int methodTableFirstId = nextMethodTableFirstId(entryCount);
             NonmovableArray<Byte> methodTable = encodeMethodTable();
             install(target, encodings, methodTable, methodTableFirstId, adjuster, entryCount);
+        }
+
+        private static String[] encodeStrings(FrequencyEncoder<String> encoder) {
+            /*
+             * The same name can be reported a different number of times across image builds.
+             * Assign indices by content before encoding references, including the method table.
+             */
+            return encoder == null ? null : encoder.encodeAll(new String[encoder.getLength()], String::compareTo);
         }
 
         private static <T> T[] encodeArray(FrequencyEncoder<T> encoder, IntFunction<T[]> allocator) {
