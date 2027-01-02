@@ -145,10 +145,7 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
     }
 
     static JavaConstant asObjectConstant(Value value, EspressoExternalVMAccess access) {
-        if (value.isNull()) {
-            return JavaConstant.NULL_POINTER;
-        }
-        return new EspressoExternalObjectConstant(access, value);
+        return EspressoExternalObjectConstant.forValue(access, value);
     }
 
     @Override
@@ -219,10 +216,8 @@ final class EspressoExternalConstantReflectionProvider implements ConstantReflec
     @Override
     public ResolvedJavaType asJavaType(Constant constant) {
         if (constant instanceof EspressoExternalObjectConstant espressoConstant) {
-            // j.l.Class?
-            Value value = espressoConstant.getValue();
-            if ("java.lang.Class".equals(value.getMetaObject().getMetaQualifiedName())) {
-                return classAsType(value, access);
+            if ("Ljava/lang/Class;".equals(espressoConstant.getType().getName())) {
+                return classAsType(espressoConstant.getValue(), access);
             }
             return null;
         }

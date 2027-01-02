@@ -31,16 +31,23 @@ import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 final class EspressoExternalObjectConstant implements JavaConstant {
-    private final EspressoResolvedObjectType type;
+    private final EspressoExternalVMAccess access;
+    private volatile EspressoResolvedObjectType type;
     private final Value value;
     private int identityHash;
 
     EspressoExternalObjectConstant(EspressoExternalVMAccess access, Value value) {
-        JVMCIError.guarantee(!value.isNull(), "Value must not be null");
-        Value mirror = value.getMetaObject();
-        JVMCIError.guarantee(mirror != null, "Value must have a meta object");
-        this.type = access.objectType(mirror);
+        this(access, value, value.isNull());
+    }
+
+    private EspressoExternalObjectConstant(EspressoExternalVMAccess access, Value value, boolean isNull) {
+        JVMCIError.guarantee(!isNull, "Value must not be null");
+        this.access = access;
         this.value = value;
+    }
+
+    static JavaConstant forValue(EspressoExternalVMAccess access, Value value) {
+        return value.isNull() ? JavaConstant.NULL_POINTER : new EspressoExternalObjectConstant(access, value, false);
     }
 
     @Override
@@ -94,7 +101,15 @@ final class EspressoExternalObjectConstant implements JavaConstant {
     }
 
     public EspressoResolvedObjectType getType() {
-        return type;
+        // Many heap edges resolve to an already scanned object. Avoid crossing into the
+        // guest for its mirror until a consumer actually needs the type.
+        EspressoResolvedObjectType result = type;
+        if (result == null) {
+            Value mirror = value.getMetaObject();
+            JVMCIError.guarantee(mirror != null, "Value must have a meta object");
+            type = result = access.objectType(mirror);
+        }
+        return result;
     }
 
     @Override
@@ -108,7 +123,9 @@ final class EspressoExternalObjectConstant implements JavaConstant {
         EspressoExternalObjectConstant that = (EspressoExternalObjectConstant) o;
         // Different guest classes cannot denote the same object. In particular, most heap
         // constants can skip polyglot identity checks against the standard streams.
-        return type.equals(that.type) && value.equals(that.value);
+        EspressoResolvedObjectType left = type;
+        EspressoResolvedObjectType right = that.type;
+        return (left == null || right == null || left.equals(right)) && value.equals(that.value);
     }
 
     @Override
