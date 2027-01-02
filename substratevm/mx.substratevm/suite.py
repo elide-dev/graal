@@ -1395,6 +1395,7 @@ suite = {
                 "SVM_FOREIGN",
                 "compiler:GRAAL_TEST",
             ],
+            "requires": ["java.management"],
             "requiresConcealed" : {
                 "java.base" : [
                     "jdk.internal.module",
