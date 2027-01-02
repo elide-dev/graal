@@ -67,7 +67,8 @@ class LayoutTest(unittest.TestCase):
         planner["compile_plan"](source(report), traces, plan, None, grouped=True, cache_aware=True, hints=hints)
         self.assertEqual(plan.getvalue().splitlines()[1].split()[:4], ["p", "a", "1", "0"])
         final = "priority\toffset\tsize\tpartition\tdomain\n0\t65536\t16\tp\tc\n-1\t0\t128\tp\tb\n"
-        objects = prefault["matched_objects"](source(final))
+        objects, limit = prefault["read_layout"](source(final))
+        self.assertEqual(limit, 65552)
         self.assertEqual(prefault["select_windows"](objects, io.StringIO(hints.getvalue()), set(), 1), [65536])
         for bad in [{0: (0, 16, "p", "b")}, {}, {2: (0, 16, "p", "c")}]:
             with self.assertRaises(ValueError):
@@ -85,6 +86,16 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(select(objects, io.StringIO(hints), {0}, 3), [0, 65536, 131072])
         with self.assertRaises(ValueError):
             select(objects, io.StringIO(hints), {2}, 3)
+
+    def test_calibration_preserves_budget_and_requires_shared_reads(self):
+        traces = [source("65535 2 1 0 4 8\n131072 1 1 0 1 8\n196608 1 0 1 0 1"),
+                  source("65536 1 1 0 0 2\n131072 1 1 0 1 8\n196608 1 1 0 1 8")]
+        calibrate = prefault["calibrate"]
+        self.assertEqual(calibrate([262144], traces, 2, 300000), [131072, 262144])
+        self.assertEqual(calibrate([262144], traces, 5, 300000), [65536, 131072, 262144])
+        for bad in ("", "0 1 0 1 0 0", "8 2 1 0 0 0", "0 1 1 0 2 1"):
+            with self.assertRaises(ValueError):
+                calibrate([], [source(bad)], 1, 9)
 
     def test_replay_format(self):
         original = "elide-prefault 2 100\nt 1000\nr 2000\nw 3000\n"
