@@ -228,6 +228,10 @@ public class FrameInfoEncoder {
     public abstract static class SourceFieldsFromMethod extends Customization {
         private final HostedStringDeduplication stringTable = HostedStringDeduplication.singleton();
         private final SymbolEncoder encoder = SymbolEncoder.singleton();
+        private final EconomicMap<ResolvedJavaMethod, MethodFields> methodFields = EconomicMap.create();
+
+        private record MethodFields(String name, String signature, int flags) {
+        }
 
         @Override
         protected void fillSourceFields(ResolvedJavaMethod method, FrameInfoQueryResult resultFrameInfo) {
@@ -236,6 +240,17 @@ public class FrameInfoEncoder {
 
             StackTraceElement source = method.asStackTraceElement(resultFrameInfo.getBci());
             resultFrameInfo.sourceLineNumber = source.getLineNumber();
+
+            // Inlined methods recur across many infopoints. Only the source line depends on the BCI.
+            MethodFields fields = methodFields.get(method);
+            if (fields == null) {
+                fields = encodeMethodFields(method, source);
+                methodFields.put(method, fields);
+            }
+            resultFrameInfo.setSourceFields(null, fields.name(), fields.signature(), fields.flags());
+        }
+
+        private MethodFields encodeMethodFields(ResolvedJavaMethod method, StackTraceElement source) {
 
             /*
              * There is no need to have method names as interned strings. But at least sometimes the
@@ -248,7 +263,7 @@ public class FrameInfoEncoder {
             String methodSignature = method.getSignature().toMethodDescriptor();
             String sourceMethodName = stringTable.deduplicate(encoder.encodeMethod(source.getMethodName(), method.getDeclaringClass()), true);
             /* Not an image heap string: the method table stores the descriptor (MethodDescriptors). */
-            resultFrameInfo.setSourceFields(null, sourceMethodName, methodSignature, sourceMethodFlags);
+            return new MethodFields(sourceMethodName, methodSignature, sourceMethodFlags);
         }
 
         /**

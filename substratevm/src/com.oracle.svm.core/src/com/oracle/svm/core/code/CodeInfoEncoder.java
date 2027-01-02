@@ -26,15 +26,16 @@ package com.oracle.svm.core.code;
 
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.Objects;
-import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
 import java.util.stream.Stream;
 
+import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -629,7 +630,9 @@ public class CodeInfoEncoder {
         protected boolean deoptReturnValueIsObject;
     }
 
-    private final TreeMap<Long, IPData> entries;
+    // IPs overlap between index, infopoint and handler records of a single method only.
+    private final EconomicMap<Long, IPData> methodEntries = EconomicMap.create();
+    private final ArrayList<IPData> entries = new ArrayList<>();
     private final Encoders encoders;
     private final FrameInfoEncoder frameInfoEncoder;
 
@@ -661,7 +664,6 @@ public class CodeInfoEncoder {
     }
 
     private CodeInfoEncoder(FrameInfoEncoder.Customization frameInfoCustomization, Encoders encoders, ConstantAccess constantAccess, boolean useFinalImageCodeInfoEncoding) {
-        this.entries = new TreeMap<>();
         this.encoders = encoders;
         this.frameInfoEncoder = new FrameInfoEncoder(frameInfoCustomization, encoders, constantAccess);
         this.useFinalImageCodeInfoEncoding = useFinalImageCodeInfoEncoding;
@@ -700,6 +702,7 @@ public class CodeInfoEncoder {
         int framePointerSaveAreaOffset = getFramePointerSaveAreaOffset(compilation);
         boolean hasDeoptSlot = compilation instanceof SharedCompilationResult res && res.hasDeoptSlot();
 
+        methodEntries.clear();
         /* Mark the method start and register the frame size. */
         IPData startEntry = makeEntry(compilationOffset);
         FrameInfoEncoder.FrameData defaultFrameData = frameInfoEncoder.addDefaultDebugInfo(method, totalFrameSize);
@@ -774,11 +777,12 @@ public class CodeInfoEncoder {
     }
 
     private IPData makeEntry(long ip) {
-        IPData result = entries.get(ip);
+        IPData result = methodEntries.get(ip);
         if (result == null) {
             result = new IPData();
             result.ip = ip;
-            entries.put(ip, result);
+            methodEntries.put(ip, result);
+            entries.add(result);
         }
         return result;
     }
@@ -830,13 +834,15 @@ public class CodeInfoEncoder {
     }
 
     private void encodeReferenceMaps() {
+        // Both encodings consume the same IP order, independent of method submission order.
+        entries.sort(Comparator.comparingLong(entry -> entry.ip));
         CodeReferenceMapEncoder referenceMapEncoder = new CodeReferenceMapEncoder();
-        for (IPData data : entries.values()) {
+        for (IPData data : entries) {
             referenceMapEncoder.add(data.referenceMap);
         }
         referenceMapEncoding = referenceMapEncoder.encodeAll();
         ImageSingletons.lookup(Counters.class).addToReferenceMapSize(referenceMapEncoder.getEncodingSize());
-        for (IPData data : entries.values()) {
+        for (IPData data : entries) {
             data.referenceMapIndex = referenceMapEncoder.lookupEncoding(data.referenceMap);
         }
     }
@@ -859,7 +865,7 @@ public class CodeInfoEncoder {
     private void encodeIPData() {
         IPData first = null;
         IPData prev = null;
-        for (IPData cur : entries.values()) {
+        for (IPData cur : entries) {
             if (first == null) {
                 first = cur;
             } else {
