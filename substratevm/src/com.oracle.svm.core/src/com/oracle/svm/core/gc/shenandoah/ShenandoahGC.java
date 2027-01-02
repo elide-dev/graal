@@ -40,6 +40,9 @@ public class ShenandoahGC implements GC {
 
     @Override
     public void collect(GCCause cause) {
+        if (ShenandoahOptions.isAdaptiveSVM() && "off".equals(ShenandoahOptions.ShenandoahCollectionPolicy.getValue())) {
+            return;
+        }
         VMOperationControl.ensureServiceThreads();
         ShenandoahLibrary.collect(cause.getId());
     }

@@ -285,6 +285,10 @@ public class NativeGCOptions {
             super(defaultValue, validation, flags);
         }
 
+        protected T getValueForNativeGC(OptionValues values) {
+            return getValue(values);
+        }
+
         @Override
         public void validateAfterParsing() {
             validatePlatformAndGC(this);
@@ -324,7 +328,8 @@ public class NativeGCOptions {
                     Class<?> type = field.getType();
                     if (HostedOptionKey.class.isAssignableFrom(type)) {
                         HostedOptionKey<?> key = (HostedOptionKey<?>) field.get(null);
-                        Object value = key.getValue(new OptionValues(map));
+                        OptionValues values = new OptionValues(map);
+                        Object value = key instanceof NativeGCHostedOptionKey<?> nativeKey ? nativeKey.getValueForNativeGC(values) : key.getValue(values);
                         if (key.shouldPassToNativeGC() && value != null) {
                             buffer.putString(key.getName());
                             if (value instanceof String stringValue) {

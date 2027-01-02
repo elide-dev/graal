@@ -57,6 +57,7 @@ import com.oracle.svm.core.util.UserError;
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
+import jdk.graal.compiler.options.OptionValues;
 
 /**
  * Contains options that are specific to Shenandoah. See {@link NativeGCOptions} for more details.
@@ -104,7 +105,17 @@ public class ShenandoahOptions {
      * a hosted argument and consumed by ShenandoahHeap::initialize_mode().
      */
     @Option(help = "GC mode to use. The mode is fixed at image build time. Possible values are: [" + SUPPORTED_GC_MODES + "].", type = OptionType.User)//
-    public static final HostedOptionKey<String> ShenandoahGCMode = new ShenandoahHostedOptionKey<>("satb", ShenandoahOptions::validateGCMode);
+    public static final HostedOptionKey<String> ShenandoahGCMode = new ShenandoahHostedOptionKey<>("satb", ShenandoahOptions::validateGCMode) {
+        @Override
+        protected String getValueForNativeGC(OptionValues values) {
+            // Never let a collector mistake a legacy barrier-free image for a concurrent one.
+            String mode = getValue(values);
+            return ADAPTIVE_SVM_MODE.equals(mode) ? "adaptive-svm-satb" : mode;
+        }
+    };
+
+    @Option(help = "Collection policy for adaptive-svm at isolate creation: concurrent (default), stw, explicit (host requests only), or off (no reclamation).", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<String> ShenandoahCollectionPolicy = new ShenandoahRuntimeOptionKey<>("concurrent", IsolateCreationOnly);
 
     /**
      * Unlike the mode, the heuristics only affect when the GC starts a cycle and which regions it
@@ -120,7 +131,7 @@ public class ShenandoahOptions {
 
     @Fold
     public static boolean isSingleGenerationSATB() {
-        return "satb".equals(getGCMode()) || isSTWEvacuation();
+        return "satb".equals(getGCMode()) || isSTWEvacuation() || isAdaptiveSVM();
     }
 
     @Fold
@@ -135,7 +146,7 @@ public class ShenandoahOptions {
 
     @Fold
     public static boolean isStopTheWorld() {
-        return isPassive() || isAdaptiveSVM();
+        return isPassive();
     }
 
     @Fold

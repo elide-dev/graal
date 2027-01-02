@@ -180,26 +180,35 @@ Choose the mode when you build the executable because the mode determines which 
 The default is `satb`.
 The Elide distribution also provides two experimental modes that require a matching collector library.
 
-* Use `-H:ShenandoahGCMode=adaptive-svm` to run marking, evacuation, and reference updates while application threads are paused.
-  Native Image omits the concurrent barriers and defers the VM operation and reference handler threads by default.
-  Measure pause latency as well as throughput, especially if your application retains many objects.
+* Use `-H:ShenandoahGCMode=adaptive-svm` to enable concurrent collection with adaptive heap reuse.
+  Native Image includes the snapshot-at-the-beginning (SATB) barriers and defers the VM operation and reference handler threads by default.
+  Rebuild older executables with a matching collector library to enable concurrent collection.
 * Use `-H:ShenandoahGCMode=satb-stw-evac` to mark concurrently and restrict evacuation to pauses.
   The compiler keeps pre-write barriers and barriers for weak and phantom references.
 
-For example, you can build an executable for short runs with the following command.
+For example, build an executable that supports all four collection policies.
 
 ```shell
 native-image --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=adaptive-svm -H:-UnlockExperimentalVMOptions MyApplication
 ```
 
+Choose the collection policy when you start the executable or create an isolate.
+You cannot switch policies after startup.
+
+* `-XX:ShenandoahCollectionPolicy=concurrent` is the default. Application threads can run during marking, evacuation, and reference updates. Short pauses still occur. Allocation pressure can force a degenerated or full collection.
+* `-XX:ShenandoahCollectionPolicy=stw` pauses application threads for the entire collection. The executable retains its SATB barriers.
+* `-XX:ShenandoahCollectionPolicy=explicit` collects only on explicit host requests such as `System.gc()`. Request collection before the heap fills. Idle time and allocation failures do not trigger collection. If the heap fills, allocation fails with `OutOfMemoryError`.
+* `-XX:ShenandoahCollectionPolicy=off` disables automatic and explicit collections, including `System.gc()`. Unreachable objects occupy heap space until the isolate exits. Allocation fails with `OutOfMemoryError` when the heap cannot satisfy a request. Reserve this option for short, bounded workloads.
+
 With `adaptive-svm`, you can choose a collection heuristic at isolate creation with `-XX:ShenandoahGCHeuristics`.
 The controller compares allocation since the previous collection with the estimated size of the retained objects.
-The default `adaptive` heuristic waits for allocation to exceed both that estimate and half the soft maximum heap size, with the latter threshold capped at 192 MiB.
+The default `adaptive` heuristic can trigger collection when allocation exceeds both that estimate and half the soft maximum heap size, with the latter threshold capped at 192 MiB.
 The `compact` heuristic uses one third of the soft maximum heap size, capped at 32 MiB, instead of the half-heap threshold.
 Both heuristics exclude the image heap and metaspace from the soft maximum and minimum sizes when making this comparison.
 These triggers apply above the minimum heap size and the controller checks them periodically, so they do not set a hard memory limit.
 The `static` heuristic skips this allocation trigger and can use substantially more memory.
-All three policies still handle allocation failures, explicit requests, periodic collections, and idle release.
+The concurrent policy also uses the regular SATB heuristics to respond to memory pressure.
+The `explicit` and `off` policies disable automatic collection triggers.
 
 ### Limiting the Active Heap
 
@@ -225,7 +234,7 @@ Measure throughput and fragmentation with the option enabled before adopting it 
 
 ### Filtering Image Heap Pages on Linux
 
-For `adaptive-svm` services, try `-XX:+ShenandoahImageHeapPageFilter` at isolate creation.
+To filter image pages during stop-the-world collections in `adaptive-svm`, try `-XX:+ShenandoahImageHeapPageFilter` at isolate creation.
 This experimental option is disabled by default.
 It requires a matching collector library, a Linux x86-64 executable with compressed references, and support for the AVX-512 image root scan.
 The collector uses the Linux `PROCMAP_QUERY` and `PAGEMAP_SCAN` operations on its own process.
@@ -301,7 +310,7 @@ It also requires a code installation in the same sample as the latest start or i
 It waits for at least 100 ms without another completion or installation and at least 100 ms with less than 1 MiB of allocation.
 It can then collect once if the application allocated at least 16 MiB since the previous collection.
 For smaller bursts, it can release empty regions without collecting.
-With automatic worker counts and the default or compact policy, the controller estimates how much data survived the last collection to size this optional pause.
+With the `stw` policy, automatic worker counts, and the default or compact heuristic, the controller estimates how much data survived the last collection to size this optional pause.
 During that pause, the collector can move survivors out of partially occupied regions even when it can already reclaim many empty regions.
 It considers this extra work only when the candidate regions contain more garbage than live data and the garbage exceeds the size of one region.
 This can lower idle memory use at the cost of a longer pause.
