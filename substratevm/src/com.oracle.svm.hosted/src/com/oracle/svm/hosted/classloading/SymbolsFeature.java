@@ -59,6 +59,9 @@ public class SymbolsFeature implements InternalFeature {
         access.registerFieldValueTransformer(strongMapField, new NewInstanceFieldValueTransformer());
         Field weakMapField = access.findField("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl", "weakMap");
         access.registerFieldValueTransformer(weakMapField, new NewInstanceFieldValueTransformer());
+        /* The runtime maps start empty. Their lock must not retain the builder's wait queue. */
+        Field lockField = access.findField("com.oracle.svm.espresso.classfile.descriptors.SymbolsImpl", "readWriteLock");
+        access.registerFieldValueTransformer(lockField, new NewInstanceFieldValueTransformer());
     }
 
     @Override
