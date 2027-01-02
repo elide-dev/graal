@@ -34,14 +34,24 @@ import java.util.function.ToIntFunction;
 
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.hosted.image.NativeImageHeap;
+import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.util.GuestAccess;
 
 /** Standalone heap placement hints. IDs describe the delegate's order, never final addresses. */
 final class ImageHeapObjectPlan {
-    record Entry(long layout, int id) {
+    record Entry(long layout, int id, long domain) {
     }
 
-    record Partition(long layout, Map<Integer, Integer> priorities) {
+    record Domain(int count, Map<Integer, Integer> priorities, Map<Long, Domain> neighborhoods) {
+        void apply(List<Integer> ids, Map<Integer, Integer> result) {
+            if (ids.size() == count) {
+                priorities.forEach((ordinal, priority) -> result.put(ids.get(ordinal), priority));
+            }
+        }
+    }
+
+    record Partition(long layout, Map<Integer, Integer> priorities, Map<Long, Domain> domains) {
     }
 
     private ImageHeapObjectPlan() {
@@ -49,6 +59,7 @@ final class ImageHeapObjectPlan {
 
     static Map<String, Partition> parse(List<String> lines) {
         Map<String, Partition> result = new HashMap<>();
+        int columnCount = 0;
         int lineNumber = 0;
         for (String line : lines) {
             lineNumber++;
@@ -56,17 +67,86 @@ final class ImageHeapObjectPlan {
                 continue;
             }
             String[] columns = line.split("\t", -1);
-            if (columns.length != 4 || columns[0].isBlank()) {
+            if (columnCount == 0) {
+                columnCount = columns.length;
+            }
+            if ((columns.length != 4 && columns.length != 10) || columnCount != columns.length || columns[0].isBlank()) {
                 throw new IllegalArgumentException("Expected partition, layout, object ID and priority at line " + lineNumber);
             }
             long layout = Long.parseUnsignedLong(columns[1], 16);
             int id = Integer.parseInt(columns[2]);
             int priority = Integer.parseInt(columns[3]);
-            Partition plan = result.computeIfAbsent(columns[0], _ -> new Partition(layout, new HashMap<>()));
+            Partition plan = result.computeIfAbsent(columns[0], _ -> new Partition(layout, new HashMap<>(), new HashMap<>()));
             if (plan.layout != layout || id < 0 || priority < 0 || priority == Integer.MAX_VALUE || plan.priorities.putIfAbsent(id, priority) != null) {
                 throw new IllegalArgumentException("Inconsistent layout, invalid priority or duplicate object ID at line " + lineNumber);
             }
+            if (columns.length == 10) {
+                Domain domain = parseDomain(plan.domains, columns, 4, priority, lineNumber);
+                Domain local = parseDomain(domain.neighborhoods, columns, 7, priority, lineNumber);
+                if (local.count > domain.count) {
+                    throw new IllegalArgumentException("Neighborhood larger than its group at line " + lineNumber);
+                }
+            }
         }
+        return result;
+    }
+
+    private static Domain parseDomain(Map<Long, Domain> groups, String[] columns, int start, int priority, int line) {
+        long key = Long.parseUnsignedLong(columns[start], 16);
+        int count = Integer.parseInt(columns[start + 1]);
+        int index = Integer.parseInt(columns[start + 2]);
+        Domain domain = groups.computeIfAbsent(key, _ -> new Domain(count, new HashMap<>(), new HashMap<>()));
+        if (domain.count != count || index < 0 || index >= count || domain.priorities.putIfAbsent(index, priority) != null) {
+            throw new IllegalArgumentException("Inconsistent object group or invalid index at line " + line);
+        }
+        return domain;
+    }
+
+    /** Keep the radius, boundary markers and mixing order in sync with ci/elide/heap-layout.py. */
+    static long neighborhood(long[] signatures, int id) {
+        int left = Math.min(id, 16);
+        int right = Math.min(signatures.length - id - 1, 16);
+        long h = mix(mix(0xcbf29ce484222325L, left), right);
+        for (int i = id - left; i <= id + right; i++) {
+            h = mix(h, signatures[i]);
+        }
+        return h;
+    }
+
+    /**
+     * A change in multiplicity invalidates all ordinals in that group. In that case, use only
+     * independently matched neighborhoods. Both levels use pre-layout ID order, including
+     * key-ordered map entries. Never interpret a stale partition offset as an object identity.
+     */
+    static Map<Integer, Integer> match(Partition plan, List<ImageHeapObject> objects, Map<ImageHeapObject, Entry> entries) {
+        long[] signatures = new long[objects.size()];
+        for (ImageHeapObject object : objects) {
+            Entry entry = entries.get(object);
+            signatures[entry.id] = entry.domain;
+        }
+        Map<Long, List<Integer>> matches = new HashMap<>();
+        for (int id = 0; id < signatures.length; id++) {
+            long key = signatures[id];
+            if (plan.domains.containsKey(key)) {
+                matches.computeIfAbsent(key, _ -> new ArrayList<>()).add(id);
+            }
+        }
+        Map<Integer, Integer> result = new HashMap<>();
+        matches.forEach((key, ids) -> {
+            Domain domain = plan.domains.get(key);
+            if (ids.size() == domain.count) {
+                domain.apply(ids, result);
+            } else {
+                Map<Long, List<Integer>> local = new HashMap<>();
+                for (int id : ids) {
+                    long signature = neighborhood(signatures, id);
+                    if (domain.neighborhoods.containsKey(signature)) {
+                        local.computeIfAbsent(signature, _ -> new ArrayList<>()).add(id);
+                    }
+                }
+                local.forEach((signature, subset) -> domain.neighborhoods.get(signature).apply(subset, result));
+            }
+        });
         return result;
     }
 
@@ -103,6 +183,73 @@ final class ImageHeapObjectPlan {
             result = mix(result, text.charAt(i));
         }
         return result;
+    }
+
+    /*
+     * Use the type and size of the image object and at most three inclusion edges. Stop at a
+     * known value or a named static field. Do not store raw paths or call application methods.
+     */
+    static long domain(ImageHeapObject object) {
+        long h = 0xcbf29ce484222325L;
+        ImageHeapObject current = object;
+        for (int depth = 0; depth < 4; depth++) {
+            Class<?> type = current.getObjectClass();
+            h = mix(h, normalized(type.getName()));
+            if (depth == 0) {
+                h = mix(h, object.getSize());
+            }
+            Object value = current.getObject();
+            if (type == Class.class && value instanceof DynamicHub hub) {
+                return mix(h, normalized(hub.getName()));
+            }
+            if (value instanceof String text) {
+                return mix(h, text);
+            }
+            if (value instanceof Enum<?> e) {
+                return mix(h, e.name());
+            }
+            if (value instanceof Integer n) {
+                return mix(h, n.longValue());
+            }
+            if (value instanceof Long n) {
+                return mix(h, n.longValue());
+            }
+            String key = mapKey(current);
+            if (key != null) {
+                return mix(h, key);
+            }
+            if (depth == 0 && current.getSize() < 65536) {
+                if (value instanceof byte[] bytes) {
+                    for (byte b : bytes) {
+                        h = mix(h, b);
+                    }
+                    return h;
+                }
+                if (value instanceof int[] ints) {
+                    for (int i : ints) {
+                        h = mix(h, i);
+                    }
+                    return h;
+                }
+            }
+            if (!(current instanceof NativeImageHeap.ObjectInfo info)) {
+                break;
+            }
+            Object parent = info.getMainReason();
+            if (parent instanceof ImageHeapObject source) {
+                current = source;
+            } else if (parent instanceof HostedField field) {
+                return mix(h, field.format("%H.%n"));
+            } else {
+                break;
+            }
+        }
+        return h;
+    }
+
+    private static String normalized(String name) {
+        int suffix = name.indexOf("/0x");
+        return suffix < 0 ? name : name.substring(0, suffix);
     }
 
     /** Detect stale profiles using ordered shapes and stable values, excluding runtime identity slots. */
@@ -144,10 +291,10 @@ final class ImageHeapObjectPlan {
             layout = mix(layout, item.key);
         }
         for (int i = 0; i < objects.size(); i++) {
-            entries.put(objects.get(i), new Entry(layout, i));
+            entries.put(objects.get(i), new Entry(layout, i, domain(objects.get(i))));
         }
         for (Keyed item : keyed) {
-            entries.put(item.object, new Entry(layout, item.slot));
+            entries.put(item.object, new Entry(layout, item.slot, domain(item.object)));
         }
         return layout;
     }

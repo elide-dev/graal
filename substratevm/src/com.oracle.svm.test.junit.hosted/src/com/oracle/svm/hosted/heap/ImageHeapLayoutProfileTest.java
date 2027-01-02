@@ -166,4 +166,51 @@ public class ImageHeapLayoutProfileTest {
         Assert.assertNotEquals(layout, ImageHeapObjectPlan.index(List.of(left, new Slot("update", 24), right), group, second));
         Assert.assertNotEquals(layout, ImageHeapObjectPlan.index(List.of(left, new Slot("marker", 32), right), group, second));
     }
+
+    @Test
+    public void portableGroupsRejectChangedMembership() {
+        var a = new Slot("a", 24);
+        var b = new Slot("b", 24);
+        var slots = new IdentityHashMap<ImageHeapObject, ImageHeapObjectPlan.Entry>();
+        Comparator<ImageHeapObject> group = (x, y) -> 0;
+        ImageHeapObjectPlan.index(List.of(a, b), group, slots);
+        String signature = Long.toUnsignedString(slots.get(a).domain(), 16);
+        String line = "p\t1\t0\t3\t" + signature + "\t1\t0\t7\t1\t0";
+        var plan = ImageHeapObjectPlan.parse(List.of(line)).get("p");
+        ImageHeapObjectPlan.index(List.of(b, a), group, slots);
+        Assert.assertEquals(Map.of(1, 3), ImageHeapObjectPlan.match(plan, List.of(b, a), slots));
+        var duplicate = new Slot("a", 24);
+        ImageHeapObjectPlan.index(List.of(duplicate, b, a), group, slots);
+        Assert.assertTrue(ImageHeapObjectPlan.match(plan, List.of(duplicate, b, a), slots).isEmpty());
+        var resized = new Slot("a", 32);
+        ImageHeapObjectPlan.index(List.of(resized, b), group, slots);
+        Assert.assertTrue(ImageHeapObjectPlan.match(plan, List.of(resized, b), slots).isEmpty());
+        for (String invalid : List.of("p\t1\t1\t3", "p\t1\t1\t3\t" + signature + "\t1\t0\t7\t1\t0", "p\t1\t1\t3\t1\t1\t1", "p\t1\t1\t3\t1\t0\t0")) {
+            Assert.assertThrows(IllegalArgumentException.class, () -> ImageHeapObjectPlan.parse(List.of(line, invalid)));
+        }
+    }
+
+    @Test
+    public void changedPopulationRequiresAnIndependentNeighborhoodMatch() {
+        Assert.assertEquals(0x9ea9102de9b03981L, ImageHeapObjectPlan.neighborhood(new long[]{11, 12, 11}, 2));
+        var slots = new IdentityHashMap<ImageHeapObject, ImageHeapObjectPlan.Entry>();
+        Comparator<ImageHeapObject> group = (x, y) -> 0;
+        List<ImageHeapObject> objects = new ArrayList<>();
+        objects.add(new Slot("a", 24));
+        for (int i = 0; i < 16; i++) {
+            objects.add(new Slot("neighbor", 24));
+        }
+        ImageHeapObjectPlan.index(objects, group, slots);
+        long[] keys = objects.stream().mapToLong(obj -> slots.get(obj).domain()).toArray();
+        String prefix = "p\t1\t0\t3\t" + Long.toHexString(keys[0]) + "\t1\t0\t" + Long.toHexString(ImageHeapObjectPlan.neighborhood(keys, 0));
+        var plan = ImageHeapObjectPlan.parse(List.of(prefix + "\t1\t0")).get("p");
+        Assert.assertThrows(IllegalArgumentException.class, () -> ImageHeapObjectPlan.parse(List.of(prefix + "\t2\t0")));
+        Assert.assertThrows(IllegalArgumentException.class, () -> ImageHeapObjectPlan.parse(List.of(prefix + "\t1\t1")));
+        objects.add(new Slot("a", 24));
+        ImageHeapObjectPlan.index(objects, group, slots);
+        Assert.assertEquals(Map.of(0, 3), ImageHeapObjectPlan.match(plan, objects, slots));
+        objects.set(16, new Slot("changed", 24));
+        ImageHeapObjectPlan.index(objects, group, slots);
+        Assert.assertTrue(ImageHeapObjectPlan.match(plan, objects, slots).isEmpty());
+    }
 }

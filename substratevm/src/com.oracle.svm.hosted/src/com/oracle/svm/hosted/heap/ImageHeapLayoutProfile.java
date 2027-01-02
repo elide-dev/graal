@@ -157,16 +157,22 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
                 originalRanks.put(objects.get(i), i);
             }
             if (plan != null) {
-                if (layout != plan.layout() || plan.priorities().keySet().stream().anyMatch(id -> id >= objects.size())) {
+                Map<Integer, Integer> priorities;
+                if (!plan.domains().isEmpty()) {
+                    priorities = ImageHeapObjectPlan.match(plan, objects, entries);
+                    System.out.printf("Image heap object profile groups in %s: %d of %d matched.%n", partition.getName(), priorities.size(), plan.priorities().size());
+                } else if (layout != plan.layout() || plan.priorities().keySet().stream().anyMatch(id -> id >= objects.size())) {
                     System.out.printf("Image heap object profile skipped stale partition %s.%n", partition.getName());
                     return;
+                } else {
+                    priorities = plan.priorities();
                 }
                 for (ImageHeapObject object : objects) {
-                    if (plan.priorities().containsKey(entries.get(object).id())) {
+                    if (priorities.containsKey(entries.get(object).id())) {
                         selected.add(object);
                     }
                 }
-                ImageHeapObjectPlan.order(objects, group, o -> plan.priorities().getOrDefault(entries.get(o).id(), Integer.MAX_VALUE));
+                ImageHeapObjectPlan.order(objects, group, o -> priorities.getOrDefault(entries.get(o).id(), Integer.MAX_VALUE));
             }
         }
         if (plans.isEmpty() && !selected.isEmpty()) {
@@ -240,13 +246,13 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         ImageHeapLayoutProfile profile = (ImageHeapLayoutProfile) sorter;
         int pageSize = SubstrateOptions.getPageSize();
         try (var writer = Files.newBufferedWriter(Path.of(path))) {
-            writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\tlayout\tid\n");
+            writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\tlayout\tid\tdomain\n");
             for (ImageHeapObject obj : heap.getObjects()) {
                 long offset = obj.getOffset();
                 long relative = offset - layout.getStartOffset();
                 String name = obj.getObjectClass() == Class.class && obj.getObject() instanceof DynamicHub hub ? hub.getName() : "";
                 var entry = profile.entries.get(obj);
-                String identity = entry == null ? "\t-1" : Long.toHexString(entry.layout()) + "\t" + entry.id();
+                String identity = entry == null ? "\t-1\t" : Long.toHexString(entry.layout()) + "\t" + entry.id() + "\t" + Long.toHexString(entry.domain());
                 writer.write(relative + "\t" + obj.getSize() + "\t" + relative / pageSize + "\t" + obj.getPartition().getName() + "\t" + obj.getPartition().isWritable() + "\t" +
                                 layout.isReadOnlyRelocatable(offset) + "\t" + layout.isWritablePatched(offset) + "\t" + obj.getObjectClass().getName() + "\t" + name + "\t" +
                                 profile.originalRanks.getOrDefault(obj, -1) + "\t" + profile.selected.contains(obj) + "\t" + identity + "\n");

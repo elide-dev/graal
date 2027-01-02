@@ -135,7 +135,7 @@ The planner attributes accesses that span multiple objects to each affected byte
 It groups objects by workload overlap, writes, and first-use phase, then ranks them by the fraction of bytes used and access frequency.
 Workload numbers in the activity report start at zero in command-line order.
 
-The plan has four tab-separated fields per row giving the partition name, hexadecimal layout fingerprint, object ID, and priority.
+By default, the plan has four tab-separated fields per row giving the partition name, hexadecimal layout fingerprint, object ID, and priority.
 Lower numbers come first.
 The builder keeps the original relative order for equal priorities and unprofiled objects within each group.
 It reports how many entries matched and leaves a partition unchanged if its fingerprint changed or a requested ID is out of range.
@@ -146,6 +146,28 @@ For supported map entries the builder assigns IDs in key order to account for ch
 The fingerprint checks object shapes and selected stable values.
 It cannot detect every change in application data or distinguish all objects with identical shapes.
 Compare reports from independent builds and measure the resulting page accesses and heap size on held-out workloads.
+
+#### Reusing Priorities Across Independent Builds
+
+If unrelated changes invalidate a partition, generate a plan with independently checked object groups.
+Use a report that includes the `domain` column.
+
+```shell
+python3 ci/elide/heap-layout.py heap.tsv startup.tsv serving.tsv --object-groups --output groups.tsv
+native-image -H:+UnlockExperimentalVMOptions -H:ImageHeapObjectProfile=groups.tsv -H:ImageHeapLayoutReport=ordered.tsv -H:-UnlockExperimentalVMOptions -jar application.jar
+```
+
+The planner adds a fingerprint, object count, and zero-based index for both the group and a smaller neighborhood within it.
+The fingerprint uses the object type and size, supported values such as strings and class names, and up to three links in the chain that brought the object into the heap.
+Within each partition, the builder matches groups independently.
+If a group changes size, the builder discards its original indices and compares neighborhoods using up to 16 neighboring fingerprints on each side in original ID order.
+Only neighborhoods with the same fingerprint and count can supply priorities in that group.
+It orders group members by their original object IDs and applies priorities within the existing collector and layout constraints.
+
+A group can contain several indistinguishable objects.
+Their relative order can change even when the group size stays the same.
+Use the reported coverage and measurements on held-out workloads to check whether the priorities still improve locality.
+Keep the default format if you need the entire partition to match before applying any priorities.
 
 ### Further Reading
 

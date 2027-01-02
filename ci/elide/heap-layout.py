@@ -14,6 +14,7 @@ class Slot:
     partition: str
     layout: str
     identity: int
+    domain: str = ""
 
 
 @dataclass(slots=True)
@@ -40,10 +41,11 @@ def read_report(path):
     with path.open() as stream:
         header = next(stream).rstrip().split("\t")
         fields = [header.index(k) for k in ("offset", "size", "partition", "layout", "id")]
+        domain = header.index("domain") if "domain" in header else None
         for line in stream:
             row = line.rstrip("\n").split("\t")
             off, size, part, layout, identity = (row[i] for i in fields)
-            slot = Slot(int(off), int(size), part, layout, int(identity))
+            slot = Slot(int(off), int(size), part, layout, int(identity), row[domain] if domain is not None else "")
             if slot.size <= 0 or slot.offset < 0:
                 raise ValueError(f"Invalid range at {off}")
             if slot.identity >= 0:
@@ -84,7 +86,50 @@ def attribute(slots, offsets, trace):
     return activity
 
 
-def compile_plan(report, traces, output, evidence):
+def neighborhood(signatures, identity):
+    """Mirror ImageHeapObjectPlan.neighborhood, including Java long overflow."""
+    left = min(identity, 16)
+    right = min(len(signatures) - identity - 1, 16)
+    h = 0xcbf29ce484222325
+    for value in (left, right, *signatures[identity - left:identity + right + 1]):
+        h = ((h ^ value) * 0x100000001b3) & 0xffffffffffffffff
+    return h
+
+
+def object_groups(slots, selected):
+    """Number both levels in pre-layout ID order, independently of current offsets."""
+    wanted = {(slots[i].partition, slots[i].identity) for i in selected}
+    groups = {(slots[i].partition, slots[i].domain): [] for i in selected}
+    lengths = defaultdict(int)
+    for s in slots:
+        if s.identity >= 0:
+            lengths[s.partition] += 1
+    signatures = {part: [0] * n for part, n in lengths.items()}
+    for s in slots:
+        if s.identity < 0:
+            continue
+        if s.identity >= lengths[s.partition] or not s.domain:
+            raise ValueError("Object groups require contiguous IDs and domain fingerprints")
+        key = int(s.domain, 16)
+        if not 0 <= key < 2**64 or format(key, "x") != s.domain:
+            raise ValueError("Invalid object group fingerprint")
+        signatures[s.partition][s.identity] = key
+        group = groups.get((s.partition, s.domain))
+        if group is not None:
+            group.append(s.identity)
+    result = {}
+    for (part, key), ids in groups.items():
+        local = defaultdict(list)
+        for index, identity in enumerate(sorted(ids)):
+            local[neighborhood(signatures[part], identity)].append((index, identity))
+        for signature, subset in local.items():
+            for ordinal, (index, identity) in enumerate(subset):
+                if (part, identity) in wanted:
+                    result[part, identity] = (key, len(ids), index, format(signature, "x"), len(subset), ordinal)
+    return result
+
+
+def compile_plan(report, traces, output, evidence, *, grouped=False):
     slots = read_report(report)
     offsets = [s.offset for s in slots]
     by_object = defaultdict(dict)
@@ -105,11 +150,13 @@ def compile_plan(report, traces, output, evidence):
         count = sum(a.reads + a.writes for a in uses.values())
         return (-len(uses), tuple(uses), dirty, phase, -used / slots[i].size, -count, slots[i].identity)
 
+    groups = object_groups(slots, by_object) if grouped else {}
     with output.open("w") as plan:
-        plan.write("# partition\tlayout\tid\tpriority\n")
+        header = "# partition\tlayout\tid\tpriority"
+        plan.write(header + ("\tdomain\tcount\tindex\tneighborhood\tlocalCount\tlocalIndex" if grouped else "") + "\n")
         for rank, i in enumerate(sorted(by_object, key=priority)):
             s = slots[i]
-            print(s.partition, s.layout, s.identity, rank, sep="\t", file=plan)
+            print(s.partition, s.layout, s.identity, rank, *groups.get((s.partition, s.identity), ()), sep="\t", file=plan)
     if evidence:
         with evidence.open("w") as out:
             print("partition", "id", "workload", "reads", "writes", "first", "last", "bytes", "size", sep="\t", file=out)
@@ -125,5 +172,6 @@ if __name__ == "__main__":
     parser.add_argument("traces", type=Path, nargs="+", help="offset length reads writes first last, in decimal")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--object-groups", action="store_true", help="Match independently fingerprinted object groups across builds")
     args = parser.parse_args()
-    compile_plan(args.report, args.traces, args.output, args.evidence)
+    compile_plan(args.report, args.traces, args.output, args.evidence, grouped=args.object_groups)

@@ -43,6 +43,14 @@ class LayoutTest(unittest.TestCase):
         ])
         self.assertEqual(plan.getvalue().splitlines()[1:], ["p\tabc\t0\t0", "p\tabc\t1\t1"])
 
+    def test_group_ordinals_use_id_order(self):
+        report = "offset\tsize\tpartition\tlayout\tid\tdomain\n0\t8\tp\ta\t2\tb\n8\t8\tp\ta\t0\tb\n16\t8\tp\ta\t1\tc\n"
+        plan = Output()
+        planner["compile_plan"](source(report), [source("0 1 1 0 1 1")], plan, None, grouped=True)
+        self.assertEqual(plan.getvalue().splitlines()[1], "p\ta\t2\t0\tb\t2\t1\t9ea9102de9b03981\t1\t0")
+        with self.assertRaises(ValueError):
+            planner["compile_plan"](source(self.report), [source("0 1 1 0 1 1")], Output(), None, grouped=True)
+
     def test_shared_first(self):
         traces = [source("0 8 100 0 1 10\n32 1 1 0 11 11"), source("32 1 1 0 1 1")]
         plan = Output()
