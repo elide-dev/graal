@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.PointerBase;
@@ -164,7 +165,10 @@ public final class CGlobalDataImpl<T extends PointerBase> extends CGlobalData<T>
         if (symbolName != null) {
             return symbolName;
         }
-        return codeLocation.getClassName() + "." + codeLocation.getMethodName() + codeLocation.getDescriptor() + "@" + codeLocation.getByteCodeIndex();
+        // Native builders without JFR omit stack-frame descriptors. Use the source line to
+        // distinguish overloads there. The key only seeds the hash, never object equality.
+        String signature = ImageInfo.inImageRuntimeCode() ? ":" + codeLocation.getLineNumber() : codeLocation.getDescriptor();
+        return codeLocation.getClassName() + "." + codeLocation.getMethodName() + signature + "@" + codeLocation.getByteCodeIndex();
     }
 
     /* Keep reference equality even when multiple globals have the same registration key. */
