@@ -269,7 +269,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
         snippetEncoding = encoding;
         snippetObjects = objects;
         snippetNodeClasses = classes;
-        snippetStartOffsets = new HashMap<>(methods.length);
+        snippetStartOffsets = EconomicMap.create(methods.length);
         for (int i = 0; i < methods.length; i++) {
             snippetStartOffsets.put(methods[i], offsets[i]);
         }
