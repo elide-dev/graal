@@ -48,6 +48,7 @@ final class StableInjectedInvokerNameFeature implements InternalFeature {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
         InjectedInvokerRenamingSubstitutionProcessor injectedInvokerSubst = new InjectedInvokerRenamingSubstitutionProcessor();
         access.registerSubstitutionProcessor(injectedInvokerSubst);
+        access.registerSubstitutionProcessor(new HiddenHelperRenamingSubstitutionProcessor());
     }
 
     @Override

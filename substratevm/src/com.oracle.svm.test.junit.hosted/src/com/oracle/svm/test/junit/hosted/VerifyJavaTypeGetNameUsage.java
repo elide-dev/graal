@@ -102,6 +102,7 @@ public class VerifyJavaTypeGetNameUsage extends VerifyPhase<CoreProviders> {
                     "com.oracle.svm.hosted.meta.HostedType",
                     "com.oracle.svm.hosted.meta.HostedUniverse$TypeComparator",
                     "com.oracle.svm.hosted.meta.UniverseBuilder",
+                    "com.oracle.svm.hosted.methodhandles.HiddenHelperRenamingSubstitutionProcessor",
                     "com.oracle.svm.hosted.methodhandles.InjectedInvokerRenamingSubstitutionProcessor",
                     "com.oracle.svm.hosted.methodhandles.MethodHandleInvokerRenamingSubstitutionProcessor",
                     "com.oracle.svm.hosted.phases.SubstrateClassInitializationPlugin",
