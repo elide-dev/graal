@@ -24,8 +24,15 @@ def espresso_exports(provider=None):
 
 def generator_args(run, driver, options):
     # Ask the distribution's driver for the exact application and builder paths.
-    dry = run(driver, "--verbose", "--dry-run", *options, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        dry = run(driver, "--verbose", "--dry-run", *options, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as error:
+        if error.stdout:
+            print(error.stdout, flush=True)
+        raise
     lines = dry.stdout.splitlines()
+    if "Executing [" not in lines:
+        raise RuntimeError(f"Native Image did not emit a builder command\n{dry.stdout}")
     start = lines.index("Executing [") + 1
     end = lines.index("]", start)
     return [shlex.split(line.removesuffix("\\").strip())[0] for line in lines[start:end] if line.strip()]

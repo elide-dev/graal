@@ -309,6 +309,29 @@ The application keeps its own upcall configuration.
 The compiled generator and the application must also agree on `-H:RuntimeClassLoading`.
 The open-world dispatch check leaves this option disabled.
 
+### Build and Measure the Native Builder with Bazel
+
+On Linux AMD64, run these commands from the repository root with GCC and the zlib development headers installed.
+The bootstrap and benchmark run on the machine that invokes Bazel.
+Use a dedicated machine with 16 CPUs and enough memory for the 64 GiB generator heap and native allocations.
+
+```shell
+unset MX_ALT_OUTPUT_ROOT
+bazelisk test @graal//ci/elide:terminus_test
+bazelisk build @graal//ci/elide:terminus_builder
+bazelisk test --nocache_test_results --test_output=streamed @graal//ci/elide:njavac
+```
+
+The first build uses the JDK-based Native Image driver to compile the builder with `-O3`, Shenandoah, uncompressed references, Truffle compilation, and Ristretto.
+Bazel keeps the executable and its resources together.
+Repeat the last command to measure another run with the same builder.
+
+The driver expands the command line before measurement.
+The timed process uses the native builder and a copy of the JDK without the Java launchers and HotSpot.
+The test records elapsed time, user and system CPU time, and peak resident memory in _njavac.json_ in the Bazel test outputs.
+It also saves the Truffle compilation trace.
+After measurement, the test uses the full JDK to package an annotation processor, checks that the generated compiler discovers it and installs Ristretto code, and runs the compiled client.
+
 ### Check Run-Time Class Loading with Native `javac` on Elide
 
 Use a native `javac` executable to test Crema. By default, the generated executable runs with just-in-time (JIT) compilation disabled.

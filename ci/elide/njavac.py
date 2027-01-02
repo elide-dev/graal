@@ -54,5 +54,5 @@ def main(home, image, work, results):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).absolute(), Path(sys.argv[2]).absolute(),
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
          Path(os.environ["TEST_TMPDIR"]), Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]))
