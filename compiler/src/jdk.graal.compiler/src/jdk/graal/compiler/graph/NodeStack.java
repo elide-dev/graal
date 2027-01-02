@@ -76,6 +76,17 @@ public final class NodeStack {
         return values[index];
     }
 
+    /** Compact a range in place while filtering newly pushed nodes. */
+    public void set(int index, Node value) {
+        assert index >= 0 && index < tos;
+        values[index] = value;
+    }
+
+    public void truncate(int size) {
+        assert size >= 0 && size <= tos;
+        tos = size;
+    }
+
     public Node pop() {
         assert tos > 0 : "stack must be non-empty";
         return values[--tos];

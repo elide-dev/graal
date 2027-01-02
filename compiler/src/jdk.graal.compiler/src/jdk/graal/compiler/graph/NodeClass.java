@@ -1201,7 +1201,8 @@ public final class NodeClass<T> extends FieldIntrospection<T> {
     private static void pushAllHelper(NodeStack stack, Node node, long offset) {
         NodeList<Node> list = Edges.getNodeListUnsafe(node, offset);
         if (list != null) {
-            for (Node curNode : list) {
+            for (int i = 0; i < list.size(); i++) {
+                Node curNode = list.get(i);
                 if (curNode != null) {
                     stack.push(curNode);
                 }

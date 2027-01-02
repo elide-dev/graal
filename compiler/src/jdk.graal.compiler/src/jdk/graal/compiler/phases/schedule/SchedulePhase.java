@@ -752,13 +752,16 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
         }
 
         private static int pushUnprocessedInputs(Node n, HIRBlock b, NodeMap<HIRBlock> nodeMap, NodeBitMap unprocessed, NodeStack stack) {
-            int pushCount = 0;
-            for (Node input : n.inputs()) {
+            // Filter the appended inputs in place, preserving their edge order.
+            int start = stack.size();
+            n.pushInputs(stack);
+            int keep = start;
+            for (int i = start; i < stack.size(); i++) {
+                Node input = stack.get(i);
                 if (nodeMap.get(input) == b && unprocessed.isMarked(input)) {
                     assert !(input instanceof PhiNode) : "Phi nodes will always be already unmarked in the bitmap.";
                     assert !(input instanceof ProxyNode) : "Proxy nodes will always be already unmarked in the bitmap.";
-                    stack.push(input);
-                    pushCount++;
+                    stack.set(keep++, input);
                 }
             }
 
@@ -769,6 +772,8 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
              * explore more elaborate scheduling policies, like scheduling for reduced register
              * pressure using Sethi-Ullman numbering (GR-34624).
              */
+            stack.truncate(keep);
+            int pushCount = keep - start;
             stack.reverseTopElements(pushCount);
             return pushCount;
         }
@@ -1042,7 +1047,7 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
             MicroBlock startBlock = null;
             int nextId = 1;
             for (HIRBlock b : cfg.reversePostOrder()) {
-                for (FixedNode current : b.getBeginNode().getBlockNodes()) {
+                for (FixedNode current = b.getBeginNode(); current != null; current = AbstractBeginNode.nextInBlock(current)) {
                     MicroBlock microBlock = new MicroBlock(nextId++);
                     entries.set(current, microBlock);
                     boolean isNew = visited.checkAndMarkInc(current);
@@ -1072,7 +1077,7 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
 
             // Now process inputs of fixed nodes.
             for (HIRBlock b : cfg.reversePostOrder()) {
-                for (FixedNode current : b.getBeginNode().getBlockNodes()) {
+                for (FixedNode current = b.getBeginNode(); current != null; current = AbstractBeginNode.nextInBlock(current)) {
                     processNodes(visited, entries, stack, startBlock, current.inputs());
                 }
             }
@@ -1135,7 +1140,7 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
             for (HIRBlock b : cfg.reversePostOrder()) {
                 // Count nodes in block
                 int totalCount = 0;
-                for (FixedNode current : b.getBeginNode().getBlockNodes()) {
+                for (FixedNode current = b.getBeginNode(); current != null; current = AbstractBeginNode.nextInBlock(current)) {
                     MicroBlock microBlock = entries.get(current);
                     totalCount += microBlock.getNodeCount() + 1;
                 }
@@ -1144,7 +1149,7 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
                 ArrayList<Node> nodes = new ArrayList<>(totalCount);
                 blockToNodes.put(b, nodes);
 
-                for (FixedNode current : b.getBeginNode().getBlockNodes()) {
+                for (FixedNode current = b.getBeginNode(); current != null; current = AbstractBeginNode.nextInBlock(current)) {
                     MicroBlock microBlock = entries.get(current);
                     nodeToBlock.set(current, b);
                     nodes.add(current);
@@ -1403,16 +1408,21 @@ public final class SchedulePhase extends BasePhase<CoreProviders> {
             }
 
             MicroBlock earliestBlock = startBlock;
-            for (Node input : current.inputs()) {
+            int start = stack.size();
+            current.pushInputs(stack);
+            int keep = start;
+            for (int i = start; i < stack.size(); i++) {
+                Node input = stack.get(i);
                 GraalError.guarantee(input != current, "Cannot have direct cycles on schedulable nodes %s", current);
                 MicroBlock inputBlock = nodeToBlock.get(input);
                 if (inputBlock == null) {
                     earliestBlock = null;
-                    stack.push(input);
+                    stack.set(keep++, input);
                 } else if (earliestBlock != null && inputBlock.getId() > earliestBlock.getId()) {
                     earliestBlock = inputBlock;
                 }
             }
+            stack.truncate(keep);
             return earliestBlock;
         }
 

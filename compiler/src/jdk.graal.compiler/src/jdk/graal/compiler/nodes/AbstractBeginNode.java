@@ -119,6 +119,12 @@ public abstract class AbstractBeginNode extends FixedWithNextNode implements LIR
         return this.hasUsages();
     }
 
+    /** Returns the next fixed node within this block, or null at the block boundary. */
+    public static FixedNode nextInBlock(FixedNode node) {
+        FixedNode next = node instanceof FixedWithNextNode fixed ? fixed.next() : null;
+        return next instanceof AbstractBeginNode ? null : next;
+    }
+
     public NodeIterable<FixedNode> getBlockNodes() {
         return new NodeIterable<>() {
 
@@ -156,14 +162,7 @@ public abstract class AbstractBeginNode extends FixedWithNextNode implements LIR
             if (ret == null) {
                 throw new NoSuchElementException();
             }
-            if (current instanceof FixedWithNextNode) {
-                current = ((FixedWithNextNode) current).next();
-                if (current instanceof AbstractBeginNode) {
-                    current = null;
-                }
-            } else {
-                current = null;
-            }
+            current = nextInBlock(current);
             return ret;
         }
 
