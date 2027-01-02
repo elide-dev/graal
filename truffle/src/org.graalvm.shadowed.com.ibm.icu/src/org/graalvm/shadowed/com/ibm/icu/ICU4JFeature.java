@@ -73,6 +73,8 @@ import org.graalvm.shadowed.com.ibm.icu.util.LocaleAvailability;
 import org.graalvm.shadowed.org.tukaani.xz.FinishableWrapperOutputStream;
 import org.graalvm.shadowed.org.tukaani.xz.LZMA2Options;
 
+import com.oracle.svm.core.annotate.Alias;
+import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 
@@ -371,4 +373,18 @@ final class Target_org_graalvm_shadowed_com_ibm_icu_impl_ICUData {
             }
         } while (true);
     }
+}
+
+/*
+ * JapaneseCalendar initialization can populate both caches while analysis parses their readers.
+ * Start with empty caches regardless of analysis order and resolve the default zone at run time.
+ */
+@TargetClass(org.graalvm.shadowed.com.ibm.icu.util.TimeZone.class)
+final class Target_org_graalvm_shadowed_com_ibm_icu_util_TimeZone {
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset) private static volatile org.graalvm.shadowed.com.ibm.icu.util.TimeZone defaultZone;
+}
+
+@TargetClass(org.graalvm.shadowed.com.ibm.icu.impl.ZoneMeta.class)
+final class Target_org_graalvm_shadowed_com_ibm_icu_impl_ZoneMeta {
+    @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset) private static String[] ZONEIDS;
 }
