@@ -34,6 +34,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
@@ -46,6 +47,7 @@ import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.jdk.Target_java_lang_ClassLoader;
@@ -151,7 +153,9 @@ public final class ClassRegistries implements ParsingContext {
             bootRegistry = new AOTClassRegistry(null);
         }
         buildTimeRegistries = new ConcurrentHashMap<>();
-        knownClassNames = EconomicMap.create();
+        /* Parallel reflection registration can discover names in any order. Each layer owns its
+         * registry, so sort only its own snapshot and keep condition merging in the hosted map. */
+        knownClassNames = ImageHeapMap.createNonLayeredMap(Equivalence.DEFAULT, String::compareTo);
     }
 
     public static ClassRegistries currentLayer() {
