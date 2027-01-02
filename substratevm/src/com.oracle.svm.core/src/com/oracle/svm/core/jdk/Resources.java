@@ -37,6 +37,7 @@ import java.net.URLStreamHandler;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -55,6 +56,7 @@ import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.MapCursor;
 import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.nativeimage.ImageInfo;
@@ -154,7 +156,14 @@ public final class Resources {
      * computed after the runtime module instances have been computed {see
      * com.oracle.svm.hosted.ModuleLayerFeature}.
      */
-    private final EconomicMap<ModuleResourceKey, ConditionalRuntimeValue<ResourceStorageEntryBase>> resources = ImageHeapMap.createNonLayeredMap();
+    private final EconomicMap<ModuleResourceKey, ConditionalRuntimeValue<ResourceStorageEntryBase>> resources = ImageHeapMap.createNonLayeredMap(Equivalence.DEFAULT, resourceOrder());
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static Comparator<ModuleResourceKey> resourceOrder() {
+        Comparator<String> names = Comparator.nullsFirst(Comparator.naturalOrder());
+        return Comparator.comparing(ModuleResourceKey::getModuleName, names).thenComparing(ModuleResourceKey::loaderKey, names).thenComparing(ModuleResourceKey::resource);
+    }
+
     /* Guarded by resources; indexes all loader variants until resource registration is sealed. */
     @Platforms(Platform.HOSTED_ONLY.class) //
     private Map<ResourceMetadataKey, List<ModuleResourceKey>> resourceMetadataIndex = new HashMap<>();
@@ -164,7 +173,8 @@ public final class Resources {
     }
 
     /** Regexp patterns used to match names of resources to be included in the image. */
-    private final EconomicMap<RequestedPattern, RuntimeDynamicAccessMetadata> requestedPatterns = ImageHeapMap.createNonLayeredMap();
+    private final EconomicMap<RequestedPattern, RuntimeDynamicAccessMetadata> requestedPatterns = ImageHeapMap.createNonLayeredMap(Equivalence.DEFAULT,
+                    Comparator.comparing(RequestedPattern::module, Comparator.nullsFirst(Comparator.naturalOrder())).thenComparing(RequestedPattern::pattern));
 
     /**
      * The string representation of {@link ModuleResourceKey} that are already registered in
@@ -215,6 +225,12 @@ public final class Resources {
             return null;
         }
 
+        // Preserve module identity in equals, but avoid VM-specific module hashes in the image.
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hashCode(getModuleName()) + resource.hashCode();
+        }
+
         @Override
         public Module getModule() {
             if (module instanceof Module) {
@@ -249,6 +265,12 @@ public final class Resources {
 
         static LoaderModuleResourceKey loaderIndependentNegativeQuery(Object module, String resourceName) {
             return new LoaderModuleResourceKey(LOADER_INDEPENDENT_NEGATIVE_QUERY, module, resourceName);
+        }
+
+        // Preserve module identity in equals, but avoid VM-specific module hashes in the image.
+        @Override
+        public int hashCode() {
+            return 31 * (31 * loaderKey.hashCode() + Objects.hashCode(getModuleName())) + resource.hashCode();
         }
 
         @Override
@@ -1396,14 +1418,20 @@ final class ResourcesFeature implements InternalFeature {
          * of lazily initialized fields. Only the byte[] arrays themselves can be safely made
          * read-only.
          */
-        List<ResourceStorageEntry> entries = new ArrayList<>();
+        // Hosted iteration order is independent of the runtime map snapshot. Train the dictionary
+        // and group outlined frames in key order, preserving the data order within each resource.
+        var resources = Resources.currentLayer().resources();
         List<Resources.ModuleResourceKey> keys = new ArrayList<>();
-        var cursor = Resources.currentLayer().resources().getEntries();
+        var cursor = resources.getEntries();
         while (cursor.advance()) {
-            if (cursor.getValue().getValueUnconditionally() instanceof ResourceStorageEntry storageEntry) {
-                entries.add(storageEntry);
+            if (cursor.getValue().getValueUnconditionally() instanceof ResourceStorageEntry) {
                 keys.add(cursor.getKey());
             }
+        }
+        keys.sort(Resources.resourceOrder());
+        List<ResourceStorageEntry> entries = new ArrayList<>(keys.size());
+        for (var key : keys) {
+            entries.add((ResourceStorageEntry) resources.get(key).getValueUnconditionally());
         }
         /*
          * Resources are mostly small files of similar kinds, so one dictionary trained over all of
