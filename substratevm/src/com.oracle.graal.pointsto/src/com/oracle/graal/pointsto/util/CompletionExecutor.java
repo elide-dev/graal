@@ -29,6 +29,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
+import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -161,7 +163,51 @@ public class CompletionExecutor {
     }
 
     private void executeService(DebugContextRunnable command) {
-        ForkJoinPool.commonPool().execute(() -> executeCommand(command));
+        if (GuestAccess.get().isFullyIsolated()) {
+            ForkJoinPool.commonPool().execute(new GuestTask(this, command));
+        } else {
+            ForkJoinPool.commonPool().execute(() -> {
+                executeCommand(command);
+                completedOperations.increment();
+            });
+        }
+    }
+
+    /**
+     * Entering and leaving the polyglot context takes a shared lock. Amortize it across a
+     * bounded run of local tasks. Every command remains individually stealable until claimed.
+     * Never take work from another executor or leave the guest entered on an idle worker.
+     */
+    private static final class GuestTask extends RecursiveAction {
+        private static final long serialVersionUID = 1L;
+        private static final int MAX_BATCH = 64;
+        private final CompletionExecutor executor;
+        private final DebugContextRunnable command;
+
+        GuestTask(CompletionExecutor executor, DebugContextRunnable command) {
+            this.executor = executor;
+            this.command = command;
+        }
+
+        @Override
+        @SuppressWarnings("try")
+        protected void compute() {
+            int count = 1;
+            try (var guestScope = GuestAccess.get().enterGuestScope()) {
+                executor.executeCommand(command);
+                while (count < MAX_BATCH && executor.exceptions.isEmpty() &&
+                                peekNextLocalTask() instanceof GuestTask next && next.executor == executor && next.tryUnfork()) {
+                    count++;
+                    executor.executeCommand(next.command);
+                    next.quietlyComplete();
+                }
+            } catch (Throwable failure) {
+                executor.exceptions.add(failure);
+            } finally {
+                // The last completion can release the thread that closes the guest.
+                executor.completedOperations.add(count);
+            }
+        }
     }
 
     @SuppressWarnings("try")
@@ -171,8 +217,7 @@ public class CompletionExecutor {
             startTime = System.nanoTime();
         }
         Throwable thrown = null;
-        try (var guestScope = GuestAccess.get().enterGuestScope();
-                        DebugContext localDebug = command.getDebug(bb.getOptions(), bb.getDebugHandlerFactories());
+        try (DebugContext localDebug = command.getDebug(bb.getOptions(), bb.getDebugHandlerFactories());
                         Scope s = localDebug.scope("Operation");
                         Activation a = localDebug.activate()) {
             bb.getHostVM().recordActivity();
@@ -189,7 +234,6 @@ public class CompletionExecutor {
             if (thrown != null) {
                 exceptions.add(thrown);
             }
-            completedOperations.increment();
         }
     }
 
