@@ -459,7 +459,6 @@ jobs:
         with:
           install: autoconf tar unzip zip make
           path-type: minimal
-          release: false
       - name: Build Elide HotSpot (Windows)
         if: steps.hotspot.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: msys2 {0}
