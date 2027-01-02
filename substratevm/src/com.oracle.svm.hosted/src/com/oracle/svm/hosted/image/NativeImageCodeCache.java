@@ -668,8 +668,8 @@ public abstract class NativeImageCodeCache {
             }
         });
 
-        for (Object field : reflectionSupport.getHidingReflectionFields()) {
-            AnalysisField analysisField = (AnalysisField) field;
+        var hidingFields = reflectionSupport.getHidingReflectionFields().stream().map(AnalysisField.class::cast).sorted(fieldOrder).toList();
+        for (AnalysisField analysisField : hidingFields) {
             if (includedFields.add(analysisField)) {
                 HostedType declaringType = hUniverse.lookup(analysisField.getDeclaringClass());
                 String name = analysisField.getName();
@@ -679,8 +679,8 @@ public abstract class NativeImageCodeCache {
             }
         }
 
-        for (Object method : reflectionSupport.getHidingReflectionMethods()) {
-            AnalysisMethod analysisMethod = (AnalysisMethod) method;
+        var hidingMethods = reflectionSupport.getHidingReflectionMethods().stream().map(AnalysisMethod.class::cast).sorted(methodOrder).toList();
+        for (AnalysisMethod analysisMethod : hidingMethods) {
             if (includedMethods.add(analysisMethod)) {
                 HostedType declaringType = hUniverse.lookup(analysisMethod.getDeclaringClass());
                 String name = analysisMethod.getName();
