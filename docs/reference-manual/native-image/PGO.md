@@ -169,6 +169,40 @@ Their relative order can change even when the group size stays the same.
 Use the reported coverage and measurements on held-out workloads to check whether the priorities still improve locality.
 Keep the default format if you need the entire partition to match before applying any priorities.
 
+#### Estimating Cache Reuse and Planning Startup Reads
+
+Use `--cache-aware` to rank objects by accesses per estimated 64-byte line within each workload group, write category, and startup phase.
+The planner groups similar reuse frequencies and then compares the first access time in each workload.
+This heuristic uses object size and access counts. It does not model cache sets or measure hardware misses.
+Compare it with the default ordering on held-out workloads.
+
+For an Elide Linux executable, request a second file with `--prefault-hints`.
+It records the touched byte ranges relative to each object, keyed by the unique priority assigned by the planner.
+
+```shell
+python3 ci/elide/heap-layout.py heap.tsv js.tsv python.tsv --object-groups --cache-aware --prefault-hints hints.tsv --output plan.tsv
+```
+
+Build with `-H:ImageHeapObjectProfile=plan.tsv` and `-H:ImageHeapLayoutReport=ordered.tsv` as above.
+The final report includes the matched priority for each object, or `-1` if no object priority applied.
+After linking and stripping the executable, generate its sidecar from the matching report and hints.
+
+```shell
+python3 ci/elide/heap-prefault.py ordered.tsv hints.tsv dist/elide --output dist/elide.prefault
+```
+
+The tool rebases the byte ranges onto the final object offsets and skips unmatched priorities.
+It checks each matched object's partition, size, and domain.
+By default it selects up to 128 shared 64 KiB windows and favors windows first touched early in every workload.
+Use `--budget` to change the limit. Repeat `--workload` with zero-based IDs to intersect a subset of the training traces.
+For example, `--workload 0` selects the JavaScript workload in this example.
+The tool emits a single Elide version 2 profile. The launcher loads the sidecar next to the executable and replays offsets in address order when its resource checks permit.
+
+Generated heap hints request reads only.
+To retain existing text offsets, pass `--text-profile` with a profile recorded on this exact executable.
+This replaces previous heap reads and writes. Keep the original profile for comparison.
+Regenerate the sidecar with each build because the runtime checks executable size and equal sizes can have different layouts.
+
 ### Further Reading
 
 * [Basic Usage of Profile-Guided Optimization](PGO-Basic-Usage.md)

@@ -26,7 +26,7 @@ class Access:
     used: int = 0
 
     def record(self, start, end, reads, writes, first, last):
-        self.first = min(self.first, first) if self.last else first
+        self.first = min(self.first, first) if self.reads or self.writes else first
         self.last = max(self.last, last)
         self.reads += reads
         self.writes += writes
@@ -129,7 +129,20 @@ def object_groups(slots, selected):
     return result
 
 
-def compile_plan(report, traces, output, evidence, *, grouped=False):
+def ranges(bits):
+    """Enumerate touched byte runs, including sparse accesses deep in large arrays."""
+    pos = 0
+    while bits:
+        skip = (bits & -bits).bit_length() - 1
+        pos += skip
+        bits >>= skip
+        length = (bits ^ (bits + 1)).bit_length() - 1
+        yield pos, pos + length
+        bits >>= length
+        pos += length
+
+
+def compile_plan(report, traces, output, evidence, *, grouped=False, cache_aware=False, hints=None):
     slots = read_report(report)
     offsets = [s.offset for s in slots]
     by_object = defaultdict(dict)
@@ -148,15 +161,35 @@ def compile_plan(report, traces, output, evidence, *, grouped=False):
         phase = min(8 * a.first // durations[w] for w, a in uses.items())
         used = sum(a.used.bit_count() for a in uses.values())
         count = sum(a.reads + a.writes for a in uses.values())
-        return (-len(uses), tuple(uses), dirty, phase, -used / slots[i].size, -count, slots[i].identity)
+        s = slots[i]
+        if cache_aware:
+            # Prefer dense, frequently reused lines inside each startup phase. Keep objects
+            # first touched together near each other across all of their shared workloads.
+            lines = (s.size + 63) // 64
+            reuse = (count // (lines * len(uses))).bit_length()
+            first = tuple(256 * a.first // durations[w] for w, a in uses.items())
+            return (-len(uses), tuple(uses), dirty, phase, -reuse, first, -used / s.size,
+                    -count, s.partition, s.identity)
+        return (-len(uses), tuple(uses), dirty, phase, -used / s.size, -count, s.partition, s.identity)
 
     groups = object_groups(slots, by_object) if grouped else {}
+    ordered = sorted(by_object, key=priority)
     with output.open("w") as plan:
         header = "# partition\tlayout\tid\tpriority"
         plan.write(header + ("\tdomain\tcount\tindex\tneighborhood\tlocalCount\tlocalIndex" if grouped else "") + "\n")
-        for rank, i in enumerate(sorted(by_object, key=priority)):
+        for rank, i in enumerate(ordered):
             s = slots[i]
             print(s.partition, s.layout, s.identity, rank, *groups.get((s.partition, s.identity), ()), sep="\t", file=plan)
+    if hints:
+        with hints.open("w") as out:
+            print("priority", "partition", "domain", "size", "workload", "first", "duration", "start", "end", sep="\t", file=out)
+            for rank, i in enumerate(ordered):
+                s = slots[i]
+                if not s.domain:
+                    raise ValueError("Prefault hints require domain fingerprints")
+                for w, access in by_object[i].items():
+                    for start, end in ranges(access.used):
+                        print(rank, s.partition, s.domain, s.size, w, access.first, durations[w], start, end, sep="\t", file=out)
     if evidence:
         with evidence.open("w") as out:
             print("partition", "id", "workload", "reads", "writes", "first", "last", "bytes", "size", sep="\t", file=out)
@@ -173,5 +206,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--object-groups", action="store_true", help="Match independently fingerprinted object groups across builds")
+    parser.add_argument("--cache-aware", action="store_true", help="Group access phases by reuse per 64-byte line")
+    parser.add_argument("--prefault-hints", type=Path, help="Write object-relative accesses for post-link replay")
     args = parser.parse_args()
-    compile_plan(args.report, args.traces, args.output, args.evidence, grouped=args.object_groups)
+    compile_plan(args.report, args.traces, args.output, args.evidence, grouped=args.object_groups,
+                 cache_aware=args.cache_aware, hints=args.prefault_hints)

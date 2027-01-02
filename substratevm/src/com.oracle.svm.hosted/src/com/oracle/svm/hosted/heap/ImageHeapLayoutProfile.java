@@ -74,6 +74,7 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
     private final Map<ImageHeapObject, Integer> originalRanks = new IdentityHashMap<>();
     private final Map<ImageHeapObject, ImageHeapObjectPlan.Entry> entries = new IdentityHashMap<>();
     private final Map<String, ImageHeapObjectPlan.Partition> plans;
+    private final Map<ImageHeapObject, Integer> matchedPriorities = new IdentityHashMap<>();
     private int exchanges;
 
     public static ImageHeapObjectSorter wrap(ImageHeapObjectSorter delegate, NativeImageHeap heap) {
@@ -168,8 +169,12 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
                     priorities = plan.priorities();
                 }
                 for (ImageHeapObject object : objects) {
-                    if (priorities.containsKey(entries.get(object).id())) {
+                    Integer priority = priorities.get(entries.get(object).id());
+                    if (priority != null) {
                         selected.add(object);
+                        if (report) {
+                            matchedPriorities.put(object, priority);
+                        }
                     }
                 }
                 ImageHeapObjectPlan.order(objects, group, o -> priorities.getOrDefault(entries.get(o).id(), Integer.MAX_VALUE));
@@ -246,7 +251,7 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         ImageHeapLayoutProfile profile = (ImageHeapLayoutProfile) sorter;
         int pageSize = SubstrateOptions.getPageSize();
         try (var writer = Files.newBufferedWriter(Path.of(path))) {
-            writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\tlayout\tid\tdomain\n");
+            writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\tlayout\tid\tdomain\tpriority\n");
             for (ImageHeapObject obj : heap.getObjects()) {
                 long offset = obj.getOffset();
                 long relative = offset - layout.getStartOffset();
@@ -255,7 +260,7 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
                 String identity = entry == null ? "\t-1\t" : Long.toHexString(entry.layout()) + "\t" + entry.id() + "\t" + Long.toHexString(entry.domain());
                 writer.write(relative + "\t" + obj.getSize() + "\t" + relative / pageSize + "\t" + obj.getPartition().getName() + "\t" + obj.getPartition().isWritable() + "\t" +
                                 layout.isReadOnlyRelocatable(offset) + "\t" + layout.isWritablePatched(offset) + "\t" + obj.getObjectClass().getName() + "\t" + name + "\t" +
-                                profile.originalRanks.getOrDefault(obj, -1) + "\t" + profile.selected.contains(obj) + "\t" + identity + "\n");
+                                profile.originalRanks.getOrDefault(obj, -1) + "\t" + profile.selected.contains(obj) + "\t" + identity + "\t" + profile.matchedPriorities.getOrDefault(obj, -1) + "\n");
             }
         } catch (IOException e) {
             throw UserError.abort(e, "Cannot write image heap layout report %s", path);
