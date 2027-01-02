@@ -54,14 +54,16 @@ import com.oracle.svm.shared.option.HostedOptionKey;
 import jdk.graal.compiler.options.Option;
 
 /**
- * Optional refinement of the selected heap sorter. Only class records of the same size within
- * one primary ordering group can exchange positions. In particular, the sequence of allocation
- * sizes seen by a first-fit layouter is unchanged.
+ * Optional refinement of the selected heap sorter. Class profiles use equal-size exchanges.
+ * Object plans may mix sizes within the same collector and object ordering group.
  */
 public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
     public static final class Options {
         @Option(help = "File of frequently accessed class records, one binary class name and byte size per line separated by a tab.") //
         public static final HostedOptionKey<String> ImageHeapClassProfile = new HostedOptionKey<>(null);
+
+        @Option(help = "File of image heap object priorities from a matching standalone layout report.") //
+        public static final HostedOptionKey<String> ImageHeapObjectProfile = new HostedOptionKey<>(null);
 
         @Option(help = "Write a tab-separated image heap map and report profile coverage at build time.") //
         public static final HostedOptionKey<String> ImageHeapLayoutReport = new HostedOptionKey<>(null);
@@ -70,21 +72,32 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
     private final ImageHeapObjectSorter delegate;
     private final Set<ImageHeapObject> selected = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<ImageHeapObject, Integer> originalRanks = new IdentityHashMap<>();
+    private final Map<ImageHeapObject, ImageHeapObjectPlan.Entry> entries = new IdentityHashMap<>();
+    private final Map<String, ImageHeapObjectPlan.Partition> plans;
     private int exchanges;
 
     public static ImageHeapObjectSorter wrap(ImageHeapObjectSorter delegate, NativeImageHeap heap) {
         String path = Options.ImageHeapClassProfile.getValue();
-        if (path == null && Options.ImageHeapLayoutReport.getValue() == null) {
+        String objects = Options.ImageHeapObjectProfile.getValue();
+        if (objects != null && path != null) {
+            throw UserError.abort("Use either ImageHeapClassProfile or ImageHeapObjectProfile.");
+        }
+        if (path == null && objects == null && Options.ImageHeapLayoutReport.getValue() == null) {
             return delegate;
         }
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            throw UserError.abort("ImageHeapClassProfile and ImageHeapLayoutReport require a standalone image.");
+            throw UserError.abort("Image heap profiles and layout reports require a standalone image.");
         }
-        return new ImageHeapLayoutProfile(delegate, heap, path);
+        return new ImageHeapLayoutProfile(delegate, heap, path, objects);
     }
 
-    private ImageHeapLayoutProfile(ImageHeapObjectSorter delegate, NativeImageHeap heap, String path) {
+    private ImageHeapLayoutProfile(ImageHeapObjectSorter delegate, NativeImageHeap heap, String path, String objectPath) {
         this.delegate = delegate;
+        try {
+            plans = objectPath == null ? Map.of() : ImageHeapObjectPlan.parse(Files.readAllLines(Path.of(objectPath)));
+        } catch (IOException | IllegalArgumentException e) {
+            throw UserError.abort(e, "Cannot read image heap object profile %s: %s", objectPath, e.getMessage());
+        }
         if (path == null) {
             return;
         }
@@ -135,15 +148,28 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
     @Override
     protected void doSort(ImageHeapPartition partition, List<ImageHeapObject> objects, Comparator<ImageHeapObject> primary) {
         delegate.sort(partition, objects, primary);
-        if (Options.ImageHeapLayoutReport.getValue() != null) {
-            for (int i = 0; i < objects.size(); i++) {
-                ImageHeapObject obj = objects.get(i);
-                if (obj.getObjectClass() == Class.class) {
-                    originalRanks.put(obj, i);
+        boolean report = Options.ImageHeapLayoutReport.getValue() != null;
+        var plan = plans.get(partition.getName());
+        Comparator<ImageHeapObject> group = primary.thenComparing(this::compareGroup);
+        if (report || plan != null) {
+            long layout = ImageHeapObjectPlan.index(objects, group, entries);
+            for (int i = 0; report && i < objects.size(); i++) {
+                originalRanks.put(objects.get(i), i);
+            }
+            if (plan != null) {
+                if (layout != plan.layout() || plan.priorities().keySet().stream().anyMatch(id -> id >= objects.size())) {
+                    System.out.printf("Image heap object profile skipped stale partition %s.%n", partition.getName());
+                    return;
                 }
+                for (ImageHeapObject object : objects) {
+                    if (plan.priorities().containsKey(entries.get(object).id())) {
+                        selected.add(object);
+                    }
+                }
+                ImageHeapObjectPlan.order(objects, group, o -> plan.priorities().getOrDefault(entries.get(o).id(), Integer.MAX_VALUE));
             }
         }
-        if (!selected.isEmpty()) {
+        if (plans.isEmpty() && !selected.isEmpty()) {
             exchanges += pack(objects, primary, o -> o.getObjectClass() == Class.class, ImageHeapObject::getSize, selected::contains);
         }
     }
@@ -182,6 +208,10 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
     @Override
     public void afterHeapLayout() {
         delegate.afterHeapLayout();
+        if (!plans.isEmpty()) {
+            int requested = plans.values().stream().mapToInt(p -> p.priorities().size()).sum();
+            System.out.printf("Image heap object profile: %d of %d matched.%n", selected.size(), requested);
+        }
         if (Options.ImageHeapClassProfile.getValue() != null) {
             System.out.printf("Image heap class profile: %d equal-size exchanges.%n", exchanges);
         }
@@ -210,14 +240,16 @@ public final class ImageHeapLayoutProfile extends ImageHeapObjectSorter {
         ImageHeapLayoutProfile profile = (ImageHeapLayoutProfile) sorter;
         int pageSize = SubstrateOptions.getPageSize();
         try (var writer = Files.newBufferedWriter(Path.of(path))) {
-            writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\n");
+            writer.write("offset\tsize\tpage\tpartition\twritable\trelocatable\tpatched\ttype\tclass\trank\tselected\tlayout\tid\n");
             for (ImageHeapObject obj : heap.getObjects()) {
                 long offset = obj.getOffset();
                 long relative = offset - layout.getStartOffset();
                 String name = obj.getObjectClass() == Class.class && obj.getObject() instanceof DynamicHub hub ? hub.getName() : "";
+                var entry = profile.entries.get(obj);
+                String identity = entry == null ? "\t-1" : Long.toHexString(entry.layout()) + "\t" + entry.id();
                 writer.write(relative + "\t" + obj.getSize() + "\t" + relative / pageSize + "\t" + obj.getPartition().getName() + "\t" + obj.getPartition().isWritable() + "\t" +
                                 layout.isReadOnlyRelocatable(offset) + "\t" + layout.isWritablePatched(offset) + "\t" + obj.getObjectClass().getName() + "\t" + name + "\t" +
-                                profile.originalRanks.getOrDefault(obj, -1) + "\t" + profile.selected.contains(obj) + "\n");
+                                profile.originalRanks.getOrDefault(obj, -1) + "\t" + profile.selected.contains(obj) + "\t" + identity + "\n");
             }
         } catch (IOException e) {
             throw UserError.abort(e, "Cannot write image heap layout report %s", path);

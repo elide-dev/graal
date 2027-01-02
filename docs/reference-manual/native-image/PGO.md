@@ -94,7 +94,7 @@ For a standalone image, use the experimental option `-H:ImageHeapLayoutReport=he
 The report includes the byte offset relative to the image heap, object size, partition, relocation and patching information, and class record names.
 The page column uses the configured image page size.
 To analyze residency on a machine with a different page size, use the byte offsets and the image heap address.
-The rank column records each class record's position within its partition before any exchanges.
+The rank column records each object's position within its partition before any profile-guided reordering.
 The builder also reports profile coverage when profile data is available.
 The report can be large and includes application class names.
 
@@ -112,6 +112,40 @@ It exchanges only equally sized class records in the same partition and primary 
 Missing, ambiguous, hidden, and size-mismatched records are ignored.
 The selected column indicates matches, including records that already occupied suitable slots.
 Measure startup time, page faults, and memory usage on other workloads before adopting a profile.
+
+### Plan Object Placement Across Sizes
+
+Use the experimental `-H:ImageHeapObjectProfile=plan.tsv` option to group objects of different sizes within the same heap partition and collector ordering group.
+Keep the application, build options, collector, and toolchain fixed across runs.
+Use either an object profile or a class profile for a given build.
+
+1. Generate a baseline executable with `-H:ImageHeapLayoutReport=heap.tsv`.
+2. Collect one memory access trace per workload from that executable.
+   Convert addresses to byte offsets from the start of the mapped image heap.
+   Each trace row contains six whitespace-separated decimal integers giving the offset, byte length, read count, write count, first access sequence number, and last access sequence number.
+   Count a read-modify-write as both a read and a write.
+3. Run the planner from the Graal repository with Python 3.10 or later.
+
+```shell
+python3 ci/elide/heap-layout.py heap.tsv startup.tsv serving.tsv --output plan.tsv --evidence activity.tsv
+native-image -H:+UnlockExperimentalVMOptions -H:ImageHeapObjectProfile=plan.tsv -H:ImageHeapLayoutReport=ordered.tsv -H:-UnlockExperimentalVMOptions -jar application.jar
+```
+
+The planner attributes accesses that span multiple objects to each affected byte range.
+It groups objects by workload overlap, writes, and first-use phase, then ranks them by the fraction of bytes used and access frequency.
+Workload numbers in the activity report start at zero in command-line order.
+
+The plan has four tab-separated fields per row giving the partition name, hexadecimal layout fingerprint, object ID, and priority.
+Lower numbers come first.
+The builder keeps the original relative order for equal priorities and unprofiled objects within each group.
+It reports how many entries matched and leaves a partition unchanged if its fingerprint changed or a requested ID is out of range.
+Objects added after sorting have ID `-1` and cannot be moved.
+
+IDs refer to the order before profile-guided placement.
+For supported map entries the builder assigns IDs in key order to account for changes in collision chains.
+The fingerprint checks object shapes and selected stable values.
+It cannot detect every change in application data or distinguish all objects with identical shapes.
+Compare reports from independent builds and measure the resulting page accesses and heap size on held-out workloads.
 
 ### Further Reading
 

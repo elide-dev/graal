@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Exercise object attribution, ordering and report validation without a native executable."""
+import io
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import Mock
+
+
+planner = runpy.run_path(str(Path(__file__).with_name("heap-layout.py")))
+
+
+def source(text):
+    result = Mock()
+    result.open.side_effect = lambda: io.StringIO(text)
+    return result
+
+
+class Output(io.StringIO):
+    def open(self, mode):
+        assert mode == "w"
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+class LayoutTest(unittest.TestCase):
+    report = ("offset\tsize\tpartition\tlayout\tid\n"
+              "16\t16\tp\tabc\t1\n"
+              "0\t8\tp\tabc\t0\n"
+              "32\t8\tp\tabc\t2\n")
+
+    def test_crossing_and_overlap(self):
+        # A single access covers two objects and a gap. A second one overlaps the first.
+        trace = source("4 16 1 0 2 2\n16 2 1 1 1 3\n")
+        evidence = Output()
+        plan = Output()
+        planner["compile_plan"](source(self.report), [trace], plan, evidence)
+        self.assertEqual(evidence.getvalue().splitlines()[1:], [
+            "p\t0\t0\t1\t0\t2\t2\t4\t8",
+            "p\t1\t0\t2\t1\t1\t3\t4\t16",
+        ])
+        self.assertEqual(plan.getvalue().splitlines()[1:], ["p\tabc\t0\t0", "p\tabc\t1\t1"])
+
+    def test_shared_first(self):
+        traces = [source("0 8 100 0 1 10\n32 1 1 0 11 11"), source("32 1 1 0 1 1")]
+        plan = Output()
+        planner["compile_plan"](source(self.report), traces, plan, None)
+        self.assertEqual(plan.getvalue().splitlines()[1:], ["p\tabc\t2\t0", "p\tabc\t0\t1"])
+
+    def test_bad_inputs(self):
+        for extra in ("40 8 p abc 0", "40 8 p def 4", "4 8 p abc 3"):
+            with self.assertRaises(ValueError):
+                planner["read_report"](source(self.report + extra.replace(" ", "\t")))
+        for trace in ("8 8 1 0 1 1", "0 1 -1 0 1 1", "0 1 1 0 2 1"):
+            with self.assertRaises(ValueError):
+                planner["compile_plan"](source(self.report), [source(trace)], Output(), None)
+
+
+if __name__ == "__main__":
+    unittest.main()
