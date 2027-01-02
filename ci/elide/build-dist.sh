@@ -27,6 +27,9 @@ fi
 HOME_DIR=${GVM_HOME:-$("${MX}" "${MX_ARGS[@]}" graalvm-home | tail -1)}
 HOME_DIR=$(echo "${HOME_DIR}" | tr '\\' '/')
 [ -d "${HOME_DIR}" ] || { echo "no GraalVM home at ${HOME_DIR}" >&2; exit 1; }
+if [ -n "${ELIDE_HOTSPOT_DIR:-}" ]; then
+  "${WORKSPACE}/graal/ci/elide/labsjdk-hotspot.sh" install "${HOME_DIR}" "${ELIDE_HOTSPOT_DIR}"
+fi
 if [ "${PLATFORM}" = macos-aarch64 ] && [ -n "${ELIDE_MACOS_LLD:-}" ]; then
   # Replace the prebuilt linker before packaging and before constructing the EE overlay.
   linker="${HOME_DIR}/lib/svm/bin/ld64.lld"
