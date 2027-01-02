@@ -89,6 +89,7 @@ public class ShenandoahSATBBarrierTest {
     public void lateImageRootsWithPageFilter() throws Exception {
         Assume.assumeTrue(Platform.includedIn(Platform.LINUX.class) && SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
         if (GCTestSupport.runInChild(getClass(), "lateImageRootsWithPageFilter", "-XX:MinHeapSize=8m", "-XX:InitialHeapSize=64m", "-Xmx128m",
+                        "-XX:ShenandoahCollectionPolicy=stw",
                         "-XX:ShenandoahActiveHeapTarget=32m", "-XX:+ShenandoahPreferLowRegions", "-XX:+ShenandoahInitialHeapTHP", "-XX:+ShenandoahImageHeapPageFilter", "-XX:+ShenandoahVerify")) {
             Assert.assertEquals(32L * 1024 * 1024, ShenandoahOptions.ShenandoahActiveHeapTarget.getValue().longValue());
             Assert.assertTrue(ShenandoahOptions.ShenandoahPreferLowRegions.getValue());
@@ -102,7 +103,7 @@ public class ShenandoahSATBBarrierTest {
         Assert.assertTrue(Heap.getHeap().isInImageHeap(Holder.ROOT.slots));
         Assert.assertTrue(Heap.getHeap().isInImageHeap(Holder.ROOT.reference));
         // Populate the slot maps while the instance fields and the array contain nulls.
-        if (ShenandoahOptions.isStopTheWorld()) {
+        if (ShenandoahOptions.isStopTheWorld() || "stw".equals(ShenandoahOptions.ShenandoahCollectionPolicy.getValue())) {
             GCTestSupport.allocateGarbage(allocations, 16 * 1024);
         }
         System.gc();
@@ -124,12 +125,74 @@ public class ShenandoahSATBBarrierTest {
     }
 
     @Test
+    public void adaptiveDefault() throws Exception {
+        Assume.assumeTrue(SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
+        if (GCTestSupport.runInChild(getClass(), "adaptiveDefault", "-Xmx128m")) {
+            checkCollectionPolicy(true);
+        }
+    }
+
+    @Test
+    public void adaptiveStopTheWorld() throws Exception {
+        Assume.assumeTrue(SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
+        if (GCTestSupport.runInChild(getClass(), "adaptiveStopTheWorld", "-Xmx128m", "-XX:ShenandoahCollectionPolicy=stw")) {
+            checkCollectionPolicy(false);
+        }
+    }
+
+    private static void checkCollectionPolicy(boolean concurrent) {
+        GarbageCollectorMXBean cycles = collector("Shenandoah Cycles");
+        GarbageCollectorMXBean pauses = collector("Shenandoah Pauses");
+        System.gc();
+        Assert.assertTrue(cycles.getCollectionCount() > 0);
+        if (concurrent) {
+            // Initial and final marking have distinct pauses in a concurrent cycle.
+            Assert.assertTrue(pauses.getCollectionCount() > cycles.getCollectionCount());
+        } else {
+            Assert.assertEquals(cycles.getCollectionCount(), pauses.getCollectionCount());
+        }
+    }
+
+    @Test
+    public void adaptiveExplicit() throws Exception {
+        Assume.assumeTrue(SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
+        if (GCTestSupport.runInChild(getClass(), "adaptiveExplicit", "-Xmx128m", "-XX:ShenandoahCollectionPolicy=explicit", "-XX:ShenandoahActiveHeapTarget=8m")) {
+            GarbageCollectorMXBean cycles = collector("Shenandoah Cycles");
+            GCTestSupport.allocateGarbage(3072, 16 * 1024);
+            Assert.assertEquals(0, cycles.getCollectionCount());
+            System.gc();
+            Assert.assertEquals(1, cycles.getCollectionCount());
+            // The controller is now running. Neither allocation pressure nor idle time may trigger it.
+            GCTestSupport.allocateGarbage(3072, 16 * 1024);
+            Thread.sleep(1500);
+            Assert.assertEquals(1, cycles.getCollectionCount());
+            System.gc();
+            Assert.assertEquals(2, cycles.getCollectionCount());
+        }
+    }
+
+    @Test
+    public void adaptiveNoCollection() throws Exception {
+        Assume.assumeTrue(SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
+        if (GCTestSupport.runInChild(getClass(), "adaptiveNoCollection", "-Xmx128m", "-XX:ShenandoahCollectionPolicy=off")) {
+            GarbageCollectorMXBean cycles = collector("Shenandoah Cycles");
+            GCTestSupport.allocateGarbage(4096, 16 * 1024);
+            System.gc();
+            Assert.assertEquals(0, cycles.getCollectionCount());
+        }
+    }
+
+    private static GarbageCollectorMXBean collector(String name) {
+        return ManagementFactory.getGarbageCollectorMXBeans().stream().filter(bean -> bean.getName().equals(name)).findFirst().orElseThrow();
+    }
+
+    @Test
     public void rotateReferences() throws Exception {
         Assume.assumeTrue(SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isSingleGenerationSATB());
         if (!GCTestSupport.runInChild(getClass(), "rotateReferences", "-Xmx128m")) {
             return;
         }
-        GarbageCollectorMXBean cycles = ManagementFactory.getGarbageCollectorMXBeans().stream().filter(bean -> bean.getName().equals("Shenandoah Cycles")).findFirst().orElseThrow();
+        GarbageCollectorMXBean cycles = collector("Shenandoah Cycles");
         int[][] slots = new int[SLOTS][];
         for (int i = 0; i < SLOTS; i++) {
             slots[i] = new int[]{i};

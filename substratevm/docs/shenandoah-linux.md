@@ -124,3 +124,4 @@ Explicitly enabling `VMContinuations` makes the image build fail if the configur
 
 Build the Java sources and native collector libraries from matching revisions.
 The 25.7 interface version alone does not check that a library includes the experimental `adaptive-svm` entry points.
+For Bazel builds, set `RULES_MX_SUITE_LABS_OPENJDK` to the Labs OpenJDK checkout at the revision pinned by `LABS_OPENJDK_REF` in the Elide release workflow.
