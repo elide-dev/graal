@@ -27,7 +27,9 @@ def main(home, gc, provider, output):
                      provider=provider, optimization="-O3", builder_options=options)
         output.mkdir(exist_ok=True)
         shutil.move(work / "builder", output / "builder")
-        shutil.move(work / "resources", output / "resources")
+        # Truffle embeds internal resources unless it must copy a language home.
+        if (work / "resources").is_dir():
+            shutil.move(work / "resources", output / "resources")
 
 
 if __name__ == "__main__":

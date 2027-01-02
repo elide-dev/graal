@@ -26,7 +26,8 @@ def main(home, image, work, results):
     guest = work / "jdk"
     copy_without_hotspot(home, guest)
     shutil.copy(image / "builder", work / "builder")
-    shutil.copytree(image / "resources", work / "resources")
+    if (image / "resources").is_dir():
+        shutil.copytree(image / "resources", work / "resources")
 
     def measure(*cmd, **kwargs):
         # Measure just this child. Driver expansion, staging and processor checks use other processes.
