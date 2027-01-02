@@ -119,6 +119,13 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         public static final HostedOptionKey<Boolean> GuaranteeSubstrateTypesLinked = new HostedOptionKey<>(false);
     }
 
+    private static final HostedIdentityDomain SIGNATURES = new HostedIdentityDomain("runtime.signature");
+    private static final HostedIdentityDomain PARAMETERS = new HostedIdentityDomain("runtime.parameters");
+    private static final HostedIdentityDomain FIELD_ARRAYS = new HostedIdentityDomain("runtime.fieldArray");
+    private static final HostedIdentityDomain TYPES = new HostedIdentityDomain("runtime.type");
+    private static final HostedIdentityDomain METHODS = new HostedIdentityDomain("runtime.method");
+    private static final HostedIdentityDomain FIELDS = new HostedIdentityDomain("runtime.field");
+
     private final AnalysisUniverse aUniverse;
     private final ConcurrentMap<AnalysisMethod, SubstrateMethod> methods = ObservableImageHeapMapProvider.create();
     private final ConcurrentMap<AnalysisField, SubstrateField> fields = new ConcurrentHashMap<>();
@@ -277,6 +284,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         if (sMethod == null) {
             assert !(original instanceof HostedMethod) : "too late to create new method";
             SubstrateMethod newMethod = universeFactory.createMethod(aMethod, imageCodeInfo, stringTable);
+            METHODS.child(aMethod.getDeclaringClass().getName()).child(aMethod.getName()).install(newMethod, aMethod.getSignature().toMethodDescriptor().hashCode());
             sMethod = methods.putIfAbsent(aMethod, newMethod);
             if (sMethod == null) {
                 sMethod = newMethod;
@@ -337,6 +345,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
         if (sField == null) {
             assert !(original instanceof HostedField) : "too late to create new field";
             SubstrateField newField = universeFactory.createField(aField, stringTable);
+            FIELDS.child(aField.getDeclaringClass().getName()).child(aField.getName()).install(newField, aField.getType().getName().hashCode());
             sField = fields.putIfAbsent(aField, newField);
             if (sField == null) {
                 sField = newField;
@@ -386,6 +395,7 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
             aType.registerAsReachable("type reachable from Graal graphs");
             DynamicHub hub = ((SVMHost) aUniverse.hostVM()).dynamicHub(aType);
             SubstrateType newType = universeFactory.createType(aType, hub);
+            TYPES.install(newType, aType.getName().hashCode());
             sType = types.putIfAbsent(aType, newType);
             if (sType == null) {
                 sType = newType;
@@ -436,13 +446,16 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
                 return superFields;
             }
         }
+        FIELD_ARRAYS.install(sFields, originalType.getName().hashCode());
         return sFields;
     }
 
     private synchronized SubstrateSignature createSignature(ResolvedSignature<AnalysisType> original) {
         SubstrateSignature sSignature = signatures.get(original);
         if (sSignature == null) {
+            int descriptorHash = original.toMethodDescriptor().hashCode();
             SubstrateSignature newSignature = new SubstrateSignature();
+            SIGNATURES.install(newSignature, descriptorHash);
             sSignature = signatures.putIfAbsent(original, newSignature);
             if (sSignature == null) {
                 sSignature = newSignature;
@@ -455,6 +468,9 @@ public class GraalGraphObjectReplacer implements Function<Object, Object> {
                  * The links to other meta objects must be set after adding to the signatures to
                  * avoid infinite recursion.
                  */
+                if (parameterTypes.length > 1) {
+                    PARAMETERS.install(parameterTypes, descriptorHash);
+                }
                 sSignature.setTypes(parameterTypes, createType(original.getReturnType()));
             }
         }
