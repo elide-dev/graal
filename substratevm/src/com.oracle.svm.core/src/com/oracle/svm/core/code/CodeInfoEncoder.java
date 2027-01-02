@@ -27,6 +27,7 @@ package com.oracle.svm.core.code;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
 
 import java.util.BitSet;
+import java.util.Comparator;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Consumer;
@@ -326,7 +327,14 @@ public class CodeInfoEncoder {
         private final FrequencyEncoder<Member> methods;
         private Member[] encodedMethods;
 
+        private final Comparator<Class<?>> classOrder;
+
         public Encoders(boolean imageCode, Consumer<Class<?>> classVerifier, boolean forceEncodeAllMethodMetadata) {
+            this(imageCode, classVerifier, forceEncodeAllMethodMetadata, null);
+        }
+
+        public Encoders(boolean imageCode, Consumer<Class<?>> classVerifier, boolean forceEncodeAllMethodMetadata, Comparator<Class<?>> classOrder) {
+            this.classOrder = classOrder;
             this.objectConstants = FrequencyEncoder.createEqualityEncoder();
 
             /*
@@ -376,7 +384,7 @@ public class CodeInfoEncoder {
         public Encodings encodeAll() {
             return new Encodings(
                             encodeArray(objectConstants, JavaConstant[]::new),
-                            encodeArray(classes, Class[]::new),
+                            classes == null ? null : classes.encodeAll(new Class<?>[classes.getLength()], classOrder),
                             encodeStrings(memberNames),
                             encodeStrings(otherStrings));
         }
@@ -424,6 +432,14 @@ public class CodeInfoEncoder {
             return encoder.encodeAll(array);
         }
 
+        static Comparator<Member> methodOrder(FrequencyEncoder<Class<?>> classes) {
+            return Comparator.comparingInt((Member m) -> classes.getIndex(m.clazz()))
+                            .thenComparing(Member::name)
+                            .thenComparing(Member::signature, Comparator.nullsFirst(String::compareTo))
+                            .thenComparingInt(Member::flags)
+                            .thenComparing(m -> m.method().getName());
+        }
+
         /**
          * Encodes the table of {@link #methods} as a byte array. Each table entry has the same size
          * to allow for indexes without gaps that can be {@linkplain TypeWriter#putUV encoded in
@@ -437,7 +453,12 @@ public class CodeInfoEncoder {
                 return NonmovableArrays.nullArray();
             }
             VMError.guarantee(encodedMethods == null, "encoded already");
-            encodedMethods = encodeArray(methods, Member[]::new);
+            /*
+             * Frame counts change with inlining. Use the already assigned class indices and
+             * distinguish compiler variants that share the same source-level method name.
+             * FrequencyEncoder reserves the null entry at index zero.
+             */
+            encodedMethods = methods.encodeAll(new Member[methods.getLength()], methodOrder(classes));
 
             /*
              * With signatures, the entries are followed by an optional dictionary of flags, the

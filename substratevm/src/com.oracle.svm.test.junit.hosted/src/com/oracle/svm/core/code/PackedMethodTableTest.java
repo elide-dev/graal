@@ -38,6 +38,32 @@ import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
 
 public class PackedMethodTableTest {
     @Test
+    public void methodIdsIgnoreFrameFrequencyAndInsertionOrder() {
+        FrequencyEncoder<Class<?>> classes = FrequencyEncoder.createEqualityEncoder();
+        classes.addObject(null);
+        classes.addObject(Object.class);
+        classes.addObject(String.class);
+        classes.encodeAll(new Class<?>[3], (a, b) -> a == b ? 0 : a == String.class ? -1 : 1);
+
+        Member first = new Member(null, String.class, "z", "()V", 0);
+        Member second = new Member(null, Object.class, "a", "()V", 0);
+        Member overloaded = new Member(null, Object.class, "a", "(I)V", 0);
+        Member last = new Member(null, Object.class, "a", "(I)V", 1);
+        Member[] expected = {null, first, second, overloaded, last};
+        for (boolean reverse : new boolean[]{false, true}) {
+            FrequencyEncoder<Member> methods = FrequencyEncoder.createEqualityEncoder();
+            for (int i = 0; i < expected.length; i++) {
+                methods.addObject(expected[reverse ? expected.length - i - 1 : i]);
+            }
+            methods.addObject(reverse ? first : last);
+            Assert.assertArrayEquals(expected, methods.encodeAll(new Member[expected.length], Encoders.methodOrder(classes)));
+            for (int i = 0; i < expected.length; i++) {
+                Assert.assertEquals(i, methods.getIndex(expected[i]));
+            }
+        }
+    }
+
+    @Test
     public void fieldsAreIndependent() {
         for (int i = 0; i < Long.SIZE; i++) {
             long entry = 1L << i;

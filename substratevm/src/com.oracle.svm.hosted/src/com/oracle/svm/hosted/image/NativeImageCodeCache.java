@@ -551,17 +551,19 @@ public abstract class NativeImageCodeCache {
     protected void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflection, CFunctionPointer firstMethod, UnsignedWord codeSize) {
         // Build run-time metadata.
         HostedFrameInfoCustomization frameInfoCustomization = new HostedFrameInfoCustomization();
+        Map<Class<?>, HostedType> classTypes = new HashMap<>();
         CodeInfoEncoder.Encoders encoders = new CodeInfoEncoder.Encoders(true, clazz -> {
             if (clazz != null) {
                 Optional<HostedType> hostedType = imageHeap.hMetaAccess.optionalLookupJavaType(clazz);
                 if (hostedType.isPresent()) {
+                    classTypes.put(clazz, hostedType.get());
                     boolean reachable = hostedType.get().getWrapped().isReachable();
                     VMError.guarantee(reachable, "Type added to the runtime metadata was seen by the analysis, but not marked as reachable: %s", clazz);
                 } else {
                     throw VMError.shouldNotReachHere("Type added to the runtime metadata without being seen by the analysis: %s", clazz);
                 }
             }
-        }, false);
+        }, false, Comparator.comparingInt(clazz -> classTypes.get(clazz).getTypeID()));
         HostedConstantAccess hostedConstantAccess = new HostedConstantAccess(snippetReflection);
         CodeInfoEncoder codeInfoEncoder = new CodeInfoEncoder(frameInfoCustomization, encoders, hostedConstantAccess);
         DeadlockWatchdog watchdog = ImageSingletons.lookup(DeadlockWatchdog.class);
