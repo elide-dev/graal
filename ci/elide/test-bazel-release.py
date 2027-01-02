@@ -11,6 +11,14 @@ import natives
 release = runpy.run_path(str(Path(__file__).with_name("bazel-release.py")))
 
 
+class EnvironmentTest(unittest.TestCase):
+    def test_graph_export_environment(self):
+        env = {"SVM_LTO_CC": "aarch64-clang", "SVM_LTO_MUSL_CC": "aarch64-musl-clang",
+               "MX_ALT_OUTPUT_ROOT": "mxbuild", "PYTHONUTF8": "0", "GRAAL_BAZEL_REMOTE": "rbe"}
+        release["configure_environment"](env)
+        self.assertEqual(env, {"PYTHONUTF8": "1", "GRAAL_BAZEL_REMOTE": "rbe"})
+
+
 class BundleTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

@@ -72,6 +72,17 @@ def maven(package, bin_dir, version):
     build.write_text(text.replace(rule, rule + '\n    graalpy = "@graal//graalpython:python",'))
 
 
+def configure_environment(env):
+    # Graph export reads UTF-8 Java sources even on Windows hosts using a legacy code page.
+    env["PYTHONUTF8"] = "1"
+    env.pop("MX_ALT_OUTPUT_ROOT", None)
+    # The distribution's host-only LTO drivers cannot validate all targets during GC
+    # graph discovery. Bazel supplies its own toolchains for the actual build.
+    for key in list(env):
+        if key.startswith("SVM_LTO_"):
+            del env[key]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version")
@@ -81,7 +92,7 @@ def main():
     args = parser.parse_args()
     if args.maven_only and args.platform != "linux-amd64":
         parser.error("Maven staging requires linux-amd64")
-    os.environ.pop("MX_ALT_OUTPUT_ROOT", None)
+    configure_environment(os.environ)
     for peer in ("graaljs", "graalpython"):
         key = peer.upper() + "_SOURCE"
         os.environ[key] = str(Path(os.environ.get(key, ROOT.parent / peer)).resolve(strict=True))

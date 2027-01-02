@@ -134,7 +134,8 @@ class BazelLauncherTest(unittest.TestCase):
                 return 1
 
             with patch.dict(os.environ, env, clear=True), patch("subprocess.call", run), \
-                    patch.dict(main.__globals__, workspace=lambda *_: work, refresh_pins=lambda *_: None):
+                    patch.dict(main.__globals__, workspace=lambda *_: work, refresh_pins=lambda *_: None,
+                               build_metadata=lambda _: []):
                 self.assertEqual(main(["build", "//graal:build"]), 1)
             self.assertFalse(rc.exists())
             self.assertFalse(self.auth.exists())
