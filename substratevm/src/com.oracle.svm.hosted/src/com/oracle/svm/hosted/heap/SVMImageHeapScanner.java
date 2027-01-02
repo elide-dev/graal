@@ -65,6 +65,7 @@ public class SVMImageHeapScanner extends ImageHeapScanner {
     private final FieldValueInterceptionSupport fieldValueInterceptionSupport;
     /** Whether {@link ImageHeapValueIdentityHashCodes} is enabled, null until first queried. */
     private volatile Boolean valueIdentityHashCodes;
+    private final ImageHeapValueIdentityHashCodes.MetadataKeys metadataKeys;
 
     @SuppressWarnings("this-escape")
     public SVMImageHeapScanner(BigBang bb, ImageHeap imageHeap, AnalysisMetaAccess metaAccess, SnippetReflectionProvider snippetReflection,
@@ -76,6 +77,9 @@ public class SVMImageHeapScanner extends ImageHeapScanner {
         economicMapImplTotalEntriesField = JVMCIReflectionUtil.getUniqueDeclaredField(economicMapImplType, "totalEntries");
         economicMapImplDeletedEntriesField = JVMCIReflectionUtil.getUniqueDeclaredField(economicMapImplType, "deletedEntries");
         reflectionSupport = ImageSingletons.lookup(ReflectionHostedSupport.class);
+        metadataKeys = ImageSingletons.contains(ImageHeapValueIdentityHashCodes.MetadataKeys.class)
+                        ? ImageSingletons.lookup(ImageHeapValueIdentityHashCodes.MetadataKeys.class)
+                        : null;
         fieldValueInterceptionSupport = FieldValueInterceptionSupport.singleton();
     }
 
@@ -89,7 +93,7 @@ public class SVMImageHeapScanner extends ImageHeapScanner {
         }
         if (enabled) {
             /* Must happen before the lookup, which hashes the hosted object. */
-            ImageHeapValueIdentityHashCodes.beforeFirstLookup(javaConstant);
+            ImageHeapValueIdentityHashCodes.beforeFirstLookup(javaConstant, metadataKeys);
         }
         return super.getOrCreateImageHeapConstant(javaConstant, reason);
     }

@@ -118,6 +118,7 @@ import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.heap.PodSupport;
+import com.oracle.svm.hosted.image.ImageHeapValueIdentityHashCodes;
 import com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement;
 import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
 import com.oracle.svm.shared.BuildPhaseProvider;
@@ -368,6 +369,9 @@ public final class TruffleBaseFeature implements InternalFeature {
     public void onRegistration(OnRegistrationAccess access) {
         UserError.guarantee(!ImageLayerBuildingSupport.buildingSharedLayer(), "Truffle is only supported in a standalone image or the final application layer.");
         ImageSingletons.add(TruffleBaseFeature.class, this);
+        if (!ImageLayerBuildingSupport.buildingImageLayer()) {
+            ImageSingletons.add(ImageHeapValueIdentityHashCodes.MetadataKeys.class, new TruffleMetadataKeys());
+        }
     }
 
     @Override
