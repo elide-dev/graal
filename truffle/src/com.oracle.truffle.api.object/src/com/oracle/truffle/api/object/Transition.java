@@ -145,7 +145,8 @@ abstract class Transition {
         public int hashCode() {
             final int prime = 31;
             int result = super.hashCode();
-            result = prime * result + ((locationOrType == null) ? 0 : locationOrType.hashCode());
+            // Erased types are Class mirrors. Their identity hashes vary across image builds.
+            result = prime * result + (locationOrType instanceof Class<?> type ? type.getName().hashCode() : Objects.hashCode(locationOrType));
             return result;
         }
 
