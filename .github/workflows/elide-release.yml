@@ -232,7 +232,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q
           apt-get install -y -q --no-install-recommends build-essential zlib1g-dev git curl ca-certificates \
-            python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config gnupg lsb-release autoconf
+            python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config gnupg lsb-release autoconf libssl-dev
           # The workspace belongs to the runner's user, not root.
           git config --global --add safe.directory '*'
           getconf GNU_LIBC_VERSION
