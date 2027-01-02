@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.util;
 
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -33,8 +31,8 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.jdk.strings.StringInternSupport;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
@@ -44,9 +42,8 @@ import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.vm.ci.meta.JavaConstant;
 
 /**
- * Performs de-duplication of String without using {@link String#intern}. Calling
- * {@link String#intern} has negative side effects on the image size because all interned strings
- * must be maintained in an array in the image heap, see {@link StringInternSupport}.
+ * Shares non-interned metadata strings without making their interned counterparts reachable
+ * from the image. Reachable interned strings require entries in {@link StringInternSupport}.
  * <p>
  * {@code GR-82215} tracks migrating the remaining builder-string callers so this class only
  * deduplicates guest strings represented as {@link JavaConstant} values.
@@ -61,8 +58,10 @@ public class HostedStringDeduplication {
     }
 
     /**
-     * This could really be a {@link Set} instead of a {@link Map}, but we rely on
-     * {@link ConcurrentMap#putIfAbsent}. The key and value are always the same.
+     * Keep the canonical string alive during the build. HotSpot's intern table has weak entries,
+     * so otherwise a later literal could acquire a different backing array after a collection.
+     * Only the non-interned value is returned for metadata. The String copy constructor shares
+     * the canonical string's immutable storage, independent of which equal input arrived first.
      */
     private final ConcurrentMap<String, String> deduplicatedStrings = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, JavaConstant> deduplicatedGuestStrings = new ConcurrentHashMap<>();
@@ -78,29 +77,16 @@ public class HostedStringDeduplication {
      * de-duplication is performed on a non-interned copy of the string, i.e., the result is always
      * a non-interned string.
      */
+    @SuppressFBWarnings(value = "ES", justification = "Reference equality check needed to detect intern status")
     public String deduplicate(String s, boolean unintern) {
         if (s == null) {
             return null;
         }
-        String lookup;
-        if (isInternedString(s)) {
-            if (unintern) {
-                /* Make a non-interned copy of the original interned string. */
-                lookup = new String(s);
-            } else {
-                /*
-                 * Do not process interned strings because the result might not be interned, i.e.,
-                 * the de-duplication could "de-intern" the argument.
-                 */
-                return s;
-            }
-        } else {
-            lookup = s;
+        String canonical = canonicalString(s);
+        if (!unintern && canonical == s) {
+            return s;
         }
-
-        String previous = deduplicatedStrings.putIfAbsent(lookup, lookup);
-        String result = previous != null ? previous : lookup;
-
+        String result = deduplicatedStrings.computeIfAbsent(canonical, text -> new String(text));
         assert !isInternedString(result);
         return result;
     }
@@ -129,6 +115,10 @@ public class HostedStringDeduplication {
      */
     @SuppressFBWarnings(value = "ES", justification = "Reference equality check needed to detect intern status")
     public static boolean isInternedString(String str) {
+        return canonicalString(str) == str;
+    }
+
+    private static String canonicalString(String str) {
         /*
          * Check if we have a string that is interned in the host VM.
          *
@@ -144,6 +134,6 @@ public class HostedStringDeduplication {
          * string table. As long as the interned string is not reachable otherwise, there is no
          * problem.
          */
-        return new String(str).intern() == str;
+        return new String(str).intern();
     }
 }
