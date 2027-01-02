@@ -8,11 +8,11 @@ import shlex
 import subprocess
 
 
-def espresso_exports():
+def espresso_exports(provider=None):
     # Use the same qualified exports as the provider. Its runtime initializer runs too
     # late to link these classes during analysis of the builder executable.
     root = Path(__file__).resolve().parents[2] / "espresso-compiler-stub/src"
-    source = next(root.rglob("EspressoExternalVMAccessBuilder.java")).read_text()
+    source = (provider or next(root.rglob("EspressoExternalVMAccessBuilder.java"))).read_text()
     calls = re.findall(r"ModuleSupport.addExports\((.*?)\);", source, re.S)
     if not calls:
         raise RuntimeError("Cannot locate Espresso VMAccess module exports")
@@ -73,7 +73,8 @@ def zstd_metadata():
 OPEN_WORLD_OPTIONS = ("-H:-ClosedTypeWorld", "-H:+ClassForNameRespectsClassLoader")
 
 
-def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loading=False, truffle_jit=False, ristretto=False):
+def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loading=False, truffle_jit=False, ristretto=False,
+                 provider=None, optimization="-Ob", builder_options=()):
     module_path = args[args.index("--module-path") + 1]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
@@ -106,7 +107,8 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
     (work / "reflect.json").write_text(json.dumps(reflection))
     zstd = driver.parents[1] / "lib/svm/builder/lib/zstd-jni.jar"
     if not zstd.is_file():
-        raise FileNotFoundError(zstd)
+        # Bazel preserves the Maven version in the distribution.
+        [zstd] = zstd.parent.glob("zstd-jni-*.jar")
     (work / "reachability-metadata.json").write_text(json.dumps(zstd_metadata()))
     # An open runner keeps the FFM isolate teardown listener reachable. Link its upcall
     # records into the runner only. The application chooses its own trampoline policy.
@@ -135,7 +137,7 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
     print("Building the CE runner with " + ("Truffle JIT" if truffle_jit else "interpreted Espresso") +
           (" and Ristretto" if ristretto else ""), flush=True)
     # GraalJITCompileAtRuntime controls Ristretto independently of Truffle compilation.
-    run(driver, "-Ob", "-H:+UnlockExperimentalVMOptions", *engine_options,
+    run(driver, optimization, "-H:+UnlockExperimentalVMOptions", *builder_options, *engine_options,
         "-H:+GraalJITCompileAtRuntime" if ristretto else "-H:-GraalJITCompileAtRuntime",
         "-H:+RelativeCodePointers", "-H:+SharedArenaSupport",
         *runner_options,
@@ -149,7 +151,7 @@ def build_runner(run, driver, args, work, open_world=False, *, runtime_class_loa
         "--initialize-at-run-time=com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder$ModuleAccess",
         "--module-path", module_path, "--add-modules=" + ",".join(modules),
         "--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=org.graalvm.truffle.runtime.svm",
-        *espresso_exports(), "-o", "builder",
+        *espresso_exports(provider), "-o", "builder",
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
 
 

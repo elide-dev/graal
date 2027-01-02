@@ -86,12 +86,12 @@ def check_builder_jit(trace):
     print(f"Builder Truffle JIT completed {compiled} java.lang compilations, {deopt_bailouts} deoptimization bailouts overall", flush=True)
 
 
-def generate_with_jit(run, home, target_home, args, work):
+def generate_with_jit(run, home, target_home, args, work, *, engine_options=()):
     trace = work / "compilations.log"
     options = ("-Dpolyglot.engine.TraceCompilation=true", "-Dpolyglot.engine.CompilationFailureAction=Print",
                f"-Dpolyglot.log.file={trace}")
     try:
-        run_generator(run, home, target_home, args, engine_options=options)
+        run_generator(run, home, target_home, args, engine_options=(*engine_options, *options))
     except subprocess.CalledProcessError:
         if trace.exists():
             with trace.open() as log:
