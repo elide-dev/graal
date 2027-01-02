@@ -4013,7 +4013,7 @@ suite = {
                         "SharedRuntimeMethod", "SubstrateBasicLoweringProvider", "SubstrateForeignCallLinkage", "SubstrateForeignCallsProvider",
                         "SubstrateForeignCallsProvider.RegistrationVisitor", "SubstrateForeignCallsProvider.RuntimeCheckedForeignCall",
                         "SubstrateLoweringProvider", "SubstrateMemoryAccessProvider", "SubstrateRegisterConfig", "SubstrateRegisterConfig.ConfigKind",
-                        "SubstrateReplacements", "SubstrateReplacements.1", "SubstrateReplacements.Builder", "SubstrateReplacements.GraphMakerFactory",
+                        "SubstrateReplacements", "SubstrateReplacements.1", "SubstrateReplacements.2", "SubstrateReplacements.Builder", "SubstrateReplacements.GraphMakerFactory",
                         "SubstrateSnippetReflectionProvider", "SubstrateStampProvider", "TypeCheckInfoProvider",
                     ],
                     "core.graal.nodes" : [

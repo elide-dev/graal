@@ -162,7 +162,7 @@ public class LambdaParser {
     }
 
     /** Read MemberName.getDeclaringClass in the same universe as the method-handle constant. */
-    private static ResolvedJavaType memberDeclaringType(JavaConstant member, CoreProviders providers) {
+    public static ResolvedJavaType memberDeclaringType(JavaConstant member, CoreProviders providers) {
         ResolvedJavaType memberType = providers.getMetaAccess().lookupJavaType(member);
         if (!memberType.toClassName().equals("java.lang.invoke.MemberName")) {
             return null;

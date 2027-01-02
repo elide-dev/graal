@@ -25,7 +25,6 @@
 package com.oracle.svm.hosted.methodhandles;
 
 import java.lang.invoke.MethodHandle;
-import java.lang.reflect.Member;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -117,8 +116,7 @@ final class HiddenHelperRenamingSubstitutionProcessor extends SubstitutionProces
         for (var field : handleType.getInstanceFields(true)) {
             if (field.getName().equals("member")) {
                 JavaConstant value = providers.getConstantReflection().readFieldValue(field, handle);
-                Member member = providers.getSnippetReflection().asObject(Member.class, value);
-                if (member != null && type.equals(providers.getMetaAccess().lookupJavaType(member.getDeclaringClass()))) {
+                if (value != null && !value.isNull() && type.equals(LambdaParser.memberDeclaringType(value, providers))) {
                     return true;
                 }
             } else if (field.getName().startsWith("argL")) {
