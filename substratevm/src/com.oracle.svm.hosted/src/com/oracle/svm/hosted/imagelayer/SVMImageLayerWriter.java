@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -606,12 +607,25 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
             persistMethodWrappedMember(b, executable);
         } else if (method.wrapped instanceof SubstitutionMethod substitutionMethod && substitutionMethod.getAnnotated() instanceof PolymorphicSignatureWrapperMethod) {
             WrappedMethod.PolymorphicSignature.Writer b = builder.getWrappedMethod().initPolymorphicSignature();
-            Set<AnalysisMethod> callers = polymorphicSignatureCallers.get(method);
+            // An inherited wrapper may be reachable without parsing its original callers again.
+            Set<Integer> callers = new TreeSet<>();
+            if (method.isInSharedLayer()) {
+                var prior = HostedImageLayerBuildingSupport.singleton().getLoader().findMethod(method.getId()).getWrappedMethod();
+                if (prior.isPolymorphicSignature()) {
+                    var inherited = prior.getPolymorphicSignature().getCallers();
+                    for (int i = 0; i < inherited.size(); i++) {
+                        callers.add(inherited.get(i));
+                    }
+                }
+            }
+            for (AnalysisMethod caller : polymorphicSignatureCallers.getOrDefault(method, Set.of())) {
+                callers.add(caller.getId());
+            }
+            VMError.guarantee(!callers.isEmpty(), "Missing callers for polymorphic signature method %s", method);
             var callersBuilder = b.initCallers(callers.size());
             int i = 0;
-            for (AnalysisMethod caller : callers) {
-                callersBuilder.set(i, caller.getId());
-                i++;
+            for (int caller : callers) {
+                callersBuilder.set(i++, caller);
             }
         }
     }

@@ -239,7 +239,7 @@ public final class TruffleBuildTimeCompilationFeature implements InternalFeature
         RuntimeCompilationFeature.singleton().addAfterInstallRuntimeConfigCallback(() -> runtimePlugins = RuntimeCompilationFeature.singleton().getHostedProviders().getGraphBuilderPlugins());
         /* Lookups must be registered before setup finishes; the table is filled after compilation. */
         ImageCodeInstalledCodeLookup.register(table);
-        /* Marks the image as containing the AOT tier: AOTInstalledCode.isAOTTierInImage. */
+        /* Marks the image as containing the AOT tier: AOTCodeTable.isAOTTierInImage. */
         ImageSingletons.add(AOTCodeTable.class, table);
     }
 

@@ -146,6 +146,8 @@ import jdk.vm.ci.meta.VMConstant;
 public abstract class NativeImageCodeCache {
 
     private Map<Constant, Object> embeddedConstants = new EconomicHashMap<>();
+    // An intermediate layer may contain only methods with no embedded object constants.
+    private boolean embeddedConstantsComputed;
 
     public static class Options {
         @Option(help = "Verify that all possible deoptimization entry points have been properly compiled and registered in the metadata")//
@@ -404,8 +406,9 @@ public abstract class NativeImageCodeCache {
     /** Get constants embedded in the data section and compilation results. */
     public Map<Constant, Object> initAndGetEmbeddedConstants() {
         VMError.guarantee(BuildPhaseProvider.isCompilationFinished(), "Code cache embedded constants are available only after compilation.");
-        VMError.guarantee(embeddedConstants != null && embeddedConstants.isEmpty(), "Embedded constants are already computed or were released.");
+        VMError.guarantee(embeddedConstants != null && !embeddedConstantsComputed, "Embedded constants are already computed or were released.");
         collectEmbeddedConstants(dataSection, deterministicCompilationUnitOrderForConstantLayout);
+        embeddedConstantsComputed = true;
         return embeddedConstants;
     }
 
@@ -447,7 +450,7 @@ public abstract class NativeImageCodeCache {
     }
 
     public Map<Constant, Object> getEmbeddedConstants() {
-        VMError.guarantee(embeddedConstants != null && !embeddedConstants.isEmpty(), "Embedded constants should already be computed and not yet released.");
+        VMError.guarantee(embeddedConstants != null && embeddedConstantsComputed, "Embedded constants should already be computed and not yet released.");
         return Collections.unmodifiableMap(embeddedConstants);
     }
 

@@ -23,6 +23,8 @@
  * questions.
  */
 
+import java.util.Set;
+
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
@@ -39,6 +41,10 @@ public final class LayerSL {
     public static void main(String[] args) {
         int input = Integer.parseInt(args[0]);
         try (Context context = Context.newBuilder("sl").allowExperimentalOptions(true).build()) {
+            var languages = context.getEngine().getLanguages().keySet();
+            if (!languages.equals(Set.of("sl"))) {
+                throw new AssertionError(languages);
+            }
             context.eval("sl", "function twice(x) { return x * 2; }");
             context.eval("sl", "function capture() { return stacktrace(); }");
             String trace = context.getBindings("sl").getMember("capture").execute().asString();

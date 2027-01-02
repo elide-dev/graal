@@ -318,6 +318,17 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
         OptionValues hostedOptions = new OptionValues(values);
         Path digestIgnorePath = null;
 
+        if (LayeredImageOptions.LayerTruffleInterpreter.getValue(hostedOptions)) {
+            UserError.guarantee(isLayerCreateOptionEnabled(hostedOptions) && isLayerUseOptionEnabled(hostedOptions),
+                            "-H:+LayerTruffleInterpreter requires both -H:LayerUse and -H:LayerCreate.");
+            // Only the application builder sees the language providers, exports and host proxies.
+            for (String name : List.of("com.oracle.truffle.polyglot.LanguageCache", "com.oracle.truffle.polyglot.InstrumentCache",
+                            "com.oracle.truffle.polyglot.PolyglotProxyClass", "com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch",
+                            "org.graalvm.nativeimage.ImageInfo$ImageKindHolder")) {
+                LayeredImageOptions.ApplicationLayerInitializedClasses.update(values, name);
+            }
+        }
+
         if (isLayeredImageBuild(hostedOptions) && RuntimeClassLoading.Options.RuntimeClassLoading.getValue(hostedOptions)) {
             throw UserError.abort("Runtime class loading requires an unlayered image. Remove -H:LayerCreate or -H:LayerUse to build a Crema image.");
         }

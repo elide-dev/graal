@@ -38,7 +38,6 @@ import com.oracle.truffle.compiler.TruffleCompilable;
 import com.oracle.truffle.runtime.AOTCode;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.vm.ci.meta.DeoptimizationReason;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -71,16 +70,6 @@ public final class AOTInstalledCode implements AOTCode, SubstrateInstalledCode, 
      * set without taking the lock ({@link #enter}) must also see the live target initialized.
      */
     private volatile boolean entered;
-
-    /**
-     * Whether this image contains the AOT tier, i.e., was built with
-     * {@code -Dpolyglot.image-build-time.AOTCompile=true}. Folded when the image is built, so that
-     * images without it do not contain the AOT tier dispatch.
-     */
-    @Fold
-    public static boolean isAOTTierInImage() {
-        return ImageSingletons.contains(AOTCodeTable.class);
-    }
 
     private static volatile boolean deoptFramesReady;
 
@@ -153,7 +142,7 @@ public final class AOTInstalledCode implements AOTCode, SubstrateInstalledCode, 
      * ({@link AOTCodeTable#linkAfterPatch()}).
      */
     public static void linkAfterPreinitializedContextPatch() {
-        if (isAOTTierInImage()) {
+        if (AOTCodeTable.isAOTTierInImage()) {
             ImageSingletons.lookup(AOTCodeTable.class).linkAfterPatch();
         }
     }
