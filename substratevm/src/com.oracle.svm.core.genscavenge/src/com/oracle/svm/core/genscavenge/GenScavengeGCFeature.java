@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.PinnedObjectSupport;
 
@@ -85,6 +87,7 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.gc.BarrierSet;
@@ -201,6 +204,7 @@ class GenScavengeGCFeature implements InternalFeature {
     }
 
     @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
+    @Platforms(Platform.HOSTED_ONLY.class)
     private static final class HeapConfiguration implements HeapParameters.Configuration {
         @Override
         public int maxSurvivorSpaces() {
@@ -225,7 +229,7 @@ class GenScavengeGCFeature implements InternalFeature {
 
         @Override
         public boolean hasShift() {
-            return ObjectHeaderImpl.hasShift();
+            return ImageSingletons.lookup(CompressEncoding.class).hasShift();
         }
 
         @Override

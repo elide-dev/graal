@@ -57,6 +57,7 @@ import com.oracle.svm.guest.staging.core.threadlocal.VMThreadLocalTable;
 import com.oracle.svm.guest.staging.snippets.ExceptionUnwindRuntimeCalls;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.util.ObservableMap;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -87,7 +88,9 @@ final class GuestVMThreadLocals {
         if (SubstrateOptions.useSerialGC() || SubstrateOptions.useEpsilonGC()) {
             /* Compiled allocation snippets and the guest slow path must update the same TLAB. */
             bind(ThreadLocalAllocation.getTlabThreadLocal(), ThreadLocalAllocation.class, "regularTLAB");
-        } else if (SubstrateOptions.useShenandoahGC()) {
+        } else if (!SubstrateUtil.NATIVE_BUILDER && SubstrateOptions.useShenandoahGC()) {
+            // The native CE generator supports Serial targets only. Referencing Shenandoah
+            // keys here would reserve its barrier slots in a Serial generator's own thread.
             /* NativeGCAccessedFields publishes the compiler's offsets to the native allocator and barriers. */
             bind(ShenandoahHeap.barrierAndAllocationDataTL, ShenandoahHeap.class, "barrierAndAllocationDataTL");
             bind(ShenandoahHeap.javaThreadTL, ShenandoahHeap.class, "javaThreadTL");

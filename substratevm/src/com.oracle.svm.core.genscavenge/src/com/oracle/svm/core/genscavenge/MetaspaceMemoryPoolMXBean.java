@@ -32,6 +32,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.heap.AbstractNonHeapMemoryPoolMXBean;
 import com.oracle.svm.core.heap.SubstrateMemoryManagerMXBean;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 
 /**
  * The metaspace of the serial and epsilon GC (only exists with runtime class loading). The
@@ -45,7 +46,17 @@ public final class MetaspaceMemoryPoolMXBean extends AbstractNonHeapMemoryPoolMX
     }
 
     @Override
+    public boolean isValid() {
+        return Metaspace.isSupported();
+    }
+
+    @Override
     public MemoryUsage getUsage() {
+        // A closed generator can register this bean for an application with class loading.
+        // Only the executing VM can supply the pool's usage.
+        if (!Metaspace.isSupported()) {
+            return null;
+        }
         long chunkBytes = MetaspaceImpl.singleton().getChunkBytes().rawValue();
         return new MemoryUsage(0, chunkBytes, chunkBytes, HeapImpl.getReservedMetaspaceSize());
     }

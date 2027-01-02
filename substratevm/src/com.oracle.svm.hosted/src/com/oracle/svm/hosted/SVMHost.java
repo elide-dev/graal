@@ -1314,10 +1314,11 @@ public class SVMHost extends HostVM {
         if (!buildingNativeImageRunner) {
             return false;
         }
-        // A Shenandoah runner has no Serial heap configuration. Serial-only code in that
-        // runner belongs to the image build, so resolve its folds against the active image.
-        if (NativeImageGenerator.BuilderFeature.isApplicationCollectorMethod(target) && NativeImageGenerator.BuilderFeature.isFoldImplementation(target) &&
-                        !target.getSignature().getReturnType(null).getName().equals("Lorg/graalvm/word/LocationIdentity;") && !UninterruptibleAnnotationUtils.isUninterruptible(caller)) {
+        // A Serial runner shares collector code with its target, but the target can have
+        // different metaspace and heap reservations. Keep runtime calls folded for the runner.
+        if (NativeImageGenerator.BuilderFeature.isSerialCollectorMethod(target) && NativeImageGenerator.BuilderFeature.isFoldImplementation(target) &&
+                        !target.getSignature().getReturnType(null).getName().equals("Lorg/graalvm/word/LocationIdentity;") && !UninterruptibleAnnotationUtils.isUninterruptible(caller) &&
+                        (SubstrateOptions.useShenandoahGC() || builderCalls.isHostedCaller(caller))) {
             return true;
         }
         // New option folds are application queries by default. The bootstrap capability
