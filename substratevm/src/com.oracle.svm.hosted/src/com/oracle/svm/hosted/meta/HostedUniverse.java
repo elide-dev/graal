@@ -792,4 +792,13 @@ public class HostedUniverse implements Universe {
      */
     static final Comparator<HostedField> FIELD_COMPARATOR_RELAXED = Comparator.comparing(HostedField::getJavaKind).reversed();
 
+    /*
+     * Static storage and universe iteration start from a hash map, so there is no VM field
+     * order to preserve within a kind. Break ties by the declaring type and JVM field signature.
+     */
+    static final Comparator<HostedField> FIELD_COMPARATOR = FIELD_COMPARATOR_RELAXED
+                    .thenComparing(HostedField::getDeclaringClass, TYPE_COMPARATOR)
+                    .thenComparing(HostedField::getName)
+                    .thenComparing(HostedField::getType, TYPE_COMPARATOR);
+
 }
