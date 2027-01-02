@@ -26,8 +26,7 @@ package com.oracle.svm.core.graal.nodes;
 
 import org.graalvm.word.LocationIdentity;
 
-import com.oracle.svm.shared.config.ObjectLayout;
-import com.oracle.svm.core.heap.ReferenceAccess;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory.LoadImageSingletonData;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
@@ -123,10 +122,10 @@ public class LoadImageSingletonNode extends FixedWithNextNode implements Lowerab
         if (singletonInfo.isApplicationLayerOnly()) {
             addMissingSingletonCheck(graph, tool, address);
         }
-        var tableReadStamp = SubstrateNarrowOopStamp.compressed((AbstractObjectStamp) stamp(NodeView.DEFAULT), ReferenceAccess.singleton().getCompressEncoding());
+        var tableReadStamp = SubstrateNarrowOopStamp.compressed((AbstractObjectStamp) stamp(NodeView.DEFAULT), SubstrateBackend.compilationEncoding());
         ReadNode tableRead = graph.add(new ReadNode(address, NamedLocationIdentity.FINAL_LOCATION, tableReadStamp, BarrierType.NONE, MemoryOrderMode.PLAIN));
 
-        CompressionNode uncompress = SubstrateCompressionNode.uncompress(graph(), tableRead, ReferenceAccess.singleton().getCompressEncoding());
+        CompressionNode uncompress = SubstrateCompressionNode.uncompress(graph(), tableRead, SubstrateBackend.compilationEncoding());
 
         replaceAtUsages(uncompress);
         graph.replaceFixed(this, tableRead);
@@ -141,7 +140,7 @@ public class LoadImageSingletonNode extends FixedWithNextNode implements Lowerab
         ConstantReflectionProvider constantReflection = tool.getConstantReflection();
         MetaAccessProvider metaAccess = tool.getMetaAccess();
 
-        JavaKind referenceKind = ObjectLayout.singleton().getReferenceSize() == Integer.BYTES ? JavaKind.Int : JavaKind.Long;
+        JavaKind referenceKind = SubstrateBackend.compilationLayout().getReferenceSize() == Integer.BYTES ? JavaKind.Int : JavaKind.Long;
         ReadNode rawTableRead = graph.add(new ReadNode(address, NamedLocationIdentity.FINAL_LOCATION, StampFactory.forKind(referenceKind), BarrierType.NONE, MemoryOrderMode.PLAIN));
         graph.addBeforeFixed(this, rawTableRead);
 

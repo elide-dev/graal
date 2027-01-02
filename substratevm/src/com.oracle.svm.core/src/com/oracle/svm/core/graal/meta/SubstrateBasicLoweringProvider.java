@@ -56,12 +56,12 @@ import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
-import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.core.snippets.SubstrateIsArraySnippets;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
+import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
@@ -135,6 +135,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     private final AbstractObjectStamp hubStamp;
     private final WordTypes wordTypes;
     private final ObjectLayout objectLayout;
+    private final CompressEncoding encoding;
     private long reservedHubBitsMask;
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -151,13 +152,14 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, true, vectorArchitecture);
         lowerings = new HashMap<>();
 
+        // Bind stamps and hub loads to this provider's target, even in nested compilations.
+        objectLayout = SubstrateBackend.compilationLayout();
+        encoding = SubstrateBackend.compilationEncoding();
         AbstractObjectStamp hubRefStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(hubType));
-        hubRefStamp = SubstrateNarrowOopStamp.compressed(hubRefStamp, ReferenceAccess.singleton().getCompressEncoding());
+        hubRefStamp = SubstrateNarrowOopStamp.compressed(hubRefStamp, encoding);
         hubStamp = hubRefStamp;
         dynamicHubOffsets = DynamicHubOffsets.forHostedCompilation();
         this.wordTypes = wordTypes;
-        // The runtime JIT and the hosted compiler can use different object headers.
-        objectLayout = ObjectLayout.singleton();
     }
 
     @Override
@@ -333,7 +335,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
             /* Get rid of the reserved header bits and extract the actual hub bits. */
             assert CodeUtil.isPowerOf2(reservedHubBitsMask + 1) : "only the lowest bits may be set";
             int numReservedHubBits = CodeUtil.log2(reservedHubBitsMask + 1);
-            int compressionShift = ReferenceAccess.singleton().getCompressionShift();
+            int compressionShift = encoding.getShift();
             int numAlignmentBits = CodeUtil.log2(ol.getAlignment());
             assert compressionShift <= numAlignmentBits : "compression discards bits";
 
@@ -410,11 +412,11 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
 
     @Override
     protected Stamp loadCompressedStamp(ObjectStamp stamp) {
-        return SubstrateNarrowOopStamp.compressed(stamp, ReferenceAccess.singleton().getCompressEncoding());
+        return SubstrateNarrowOopStamp.compressed(stamp, encoding);
     }
 
     @Override
     protected ValueNode newCompressionNode(CompressionOp op, ValueNode value) {
-        return new SubstrateCompressionNode(op, value, ReferenceAccess.singleton().getCompressEncoding());
+        return new SubstrateCompressionNode(op, value, encoding);
     }
 }

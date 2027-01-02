@@ -82,6 +82,10 @@ final class NativeBuilderFeatures {
     private NativeBuilderFeatures() {
     }
 
+    // Captured while registering the runner. A closed-world runner with a Truffle compiler
+    // can retain Crema and Ristretto for the application without running either itself.
+    private static final boolean RISTRETTO_TARGET = Boolean.getBoolean("svm.builder.ristrettoTarget");
+
     private static final Set<Class<?>> EXCLUDED = Set.of(
                     AttachApiFeature.class,
                     DCmdFeature.class,
@@ -130,7 +134,7 @@ final class NativeBuilderFeatures {
 
     // Required features are instantiated transitively, without automatic registration.
     static void registerDependencies() {
-        if (RuntimeClassLoading.isSupported()) {
+        if (RISTRETTO_TARGET || RuntimeClassLoading.isSupported()) {
             // These dependencies are requested by CremaFeature and InterpreterFeature, which
             // live in projects above the hosted builder in the dependency graph.
             RuntimeReflection.registerForReflectiveInstantiation(ReflectionUtil.lookupClass("com.oracle.svm.interpreter.hosted.InterpreterFeature"));
@@ -146,10 +150,10 @@ final class NativeBuilderFeatures {
 
     static boolean supports(Class<?> candidate) {
         if (candidate.getName().equals(RISTRETTO_FEATURE)) {
-            return SubstrateOptions.useRistretto();
+            return RISTRETTO_TARGET || SubstrateOptions.useRistretto();
         }
         if (candidate == RuntimeClassLoadingFeature.class || candidate.getName().equals("com.oracle.svm.interpreter.hosted.CremaFeature")) {
-            return RuntimeClassLoading.isSupported();
+            return RISTRETTO_TARGET || RuntimeClassLoading.isSupported();
         }
         if (candidate == OpenTypeWorldFeature.class) {
             return !SubstrateOptions.useClosedTypeWorldHubLayout();
@@ -162,8 +166,8 @@ final class NativeBuilderFeatures {
         // install its thread locals into the runner and violate the layout of the active heap.
         String name = factory.getName();
         return !name.startsWith("com.oracle.svm.core.gc.shenandoah.") && !name.startsWith("com.oracle.svm.core.g1.") &&
-                        (!name.startsWith("com.oracle.svm.interpreter.") || RuntimeClassLoading.isSupported()) &&
-                        (!name.startsWith("com.oracle.svm.interpreter.ristretto.") || SubstrateOptions.useRistretto());
+                        (!name.startsWith("com.oracle.svm.interpreter.") || RISTRETTO_TARGET || RuntimeClassLoading.isSupported()) &&
+                        (!name.startsWith("com.oracle.svm.interpreter.ristretto.") || RISTRETTO_TARGET || SubstrateOptions.useRistretto());
     }
 
     static void validate(Platform platform, NativeImageKind kind, boolean layered, OptionValues options) {
@@ -177,19 +181,17 @@ final class NativeBuilderFeatures {
                         "The native CE builder requires the LIR backend without code compression");
         UserError.guarantee(SubstrateOptions.ConcealedOptions.RelativeCodePointers.getValue(options) == SubstrateOptions.useRelativeCodePointers(),
                         "The application and native CE builder must use the same RelativeCodePointers setting");
-        UserError.guarantee(SubstrateOptions.ClosedTypeWorld.getValue(options) == SubstrateOptions.useClosedTypeWorld() &&
+        // Shared type-check snippets directly access hub fields. The type world can differ,
+        // but only one physical set of fields is present in the generator.
+        UserError.guarantee(SubstrateOptions.ClosedTypeWorld.getValue(options) == (!RISTRETTO_TARGET && SubstrateOptions.useClosedTypeWorld()) &&
                         SubstrateOptions.ClosedTypeWorldHubLayout.getValue(options) == SubstrateOptions.useClosedTypeWorldHubLayout(),
-                        "The application must use the native builder's type world and hub layout");
+                        "Unsupported application type world or hub layout for this native builder");
         boolean runtimeClassLoading = RuntimeClassLoading.Options.RuntimeClassLoading.getValue(options);
-        UserError.guarantee(runtimeClassLoading == RuntimeClassLoading.isSupported() && SubstrateOptions.EnableJVMCIGuest.getValue(options) == runtimeClassLoading,
-                        "The application must match the native builder's RuntimeClassLoading setting and use guest JVMCI only for Crema");
-        // Ristretto changes interpreter dispatch, deoptimization and the runtime compilation
-        // feature graph. Its folded queries must agree with the application configuration.
-        UserError.guarantee(SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options) == SubstrateOptions.useRistretto(),
-                        "The application and native CE builder must use the same GraalJITCompileAtRuntime setting");
-        UserError.guarantee(GuestImageCodeInfo.matchesEncoding(options) &&
-                        SubstrateOptions.useCompressedReferences() == !Boolean.FALSE.equals(SubstrateOptions.ConcealedOptions.UseCompressedReferences.getValue(options)),
-                        "The application must use the native builder's code metadata and reference encoding");
+        UserError.guarantee(runtimeClassLoading == (RISTRETTO_TARGET || RuntimeClassLoading.isSupported()) && SubstrateOptions.EnableJVMCIGuest.getValue(options) == runtimeClassLoading,
+                        "Unsupported application RuntimeClassLoading setting or guest JVMCI configuration");
+        UserError.guarantee(SubstrateOptions.ConcealedOptions.GraalJITCompileAtRuntime.getValue(options) == (RISTRETTO_TARGET || SubstrateOptions.useRistretto()),
+                        "Unsupported application GraalJITCompileAtRuntime setting for this native builder");
+        UserError.guarantee(GuestImageCodeInfo.matchesEncoding(options), "Unsupported application code metadata encoding");
         UserError.guarantee(ClassRegistries.respectClassLoader() == ClassRegistries.Options.ClassForNameRespectsClassLoader.getValue(options),
                         "The application must use the native builder's ClassForNameRespectsClassLoader setting for class and resource lookups");
         UserError.guarantee(!PLTGOTOptions.EnablePLTGOT.getValue(options) && !SubstrateOptions.JVMTI.getValue(options),

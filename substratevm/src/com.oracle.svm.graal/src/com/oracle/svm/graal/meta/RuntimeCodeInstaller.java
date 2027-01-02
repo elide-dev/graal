@@ -55,6 +55,7 @@ import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.core.graal.code.NativeImagePatcher;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
@@ -94,7 +95,16 @@ public class RuntimeCodeInstaller extends AbstractRuntimeCodeInstaller {
 
     /** Installs the code in the current isolate, in a single step. */
     public static void install(SharedRuntimeMethod method, CompilationResult compilation, SubstrateInstalledCode installedCode) {
-        new RuntimeCodeInstaller(method, compilation).doInstall(installedCode);
+        // Installation runs after the compiler request scope has closed. Its stack maps
+        // and virtual frames always describe the running VM, including during bootstrap.
+        if (SubstrateUtil.NATIVE_BUILDER) {
+            SubstrateBackend.withRuntimeCompilation(() -> {
+                new RuntimeCodeInstaller(method, compilation).doInstall(installedCode);
+                return null;
+            });
+        } else {
+            new RuntimeCodeInstaller(method, compilation).doInstall(installedCode);
+        }
     }
 
     protected final SharedRuntimeMethod method;

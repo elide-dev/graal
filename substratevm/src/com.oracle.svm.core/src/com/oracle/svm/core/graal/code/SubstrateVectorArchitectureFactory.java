@@ -76,7 +76,7 @@ public abstract class SubstrateVectorArchitectureFactory {
     }
 
     private static VectorArchitecture createVectorArchitecture(Architecture arch, BarrierSet barrierSet) {
-        ObjectLayout layout = ObjectLayout.singleton();
+        ObjectLayout layout = SubstrateBackend.compilationLayout();
         /*
          * Graal's vector optimizations still need a vector architecture when SIMD is disabled.
          * The architecture then reports scalar widths for memory and arithmetic operations.

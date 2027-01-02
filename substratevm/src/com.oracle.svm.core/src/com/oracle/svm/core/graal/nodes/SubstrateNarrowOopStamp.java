@@ -25,7 +25,7 @@
 package com.oracle.svm.core.graal.nodes;
 
 import com.oracle.svm.core.graal.meta.SubstrateMemoryAccessProvider;
-import com.oracle.svm.core.heap.ReferenceAccess;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.meta.CompressedNullConstant;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
@@ -44,7 +44,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 public final class SubstrateNarrowOopStamp extends NarrowOopStamp {
     public SubstrateNarrowOopStamp(ResolvedJavaType type, boolean exactType, boolean nonNull, boolean alwaysNull, boolean alwaysArray, CompressEncoding encoding) {
         super(type, exactType, nonNull, alwaysNull, alwaysArray, encoding);
-        assert getEncoding().equals(ReferenceAccess.singleton().getCompressEncoding()) : "Using a non-default encoding is not supported: reference map support is needed.";
+        assert getEncoding().equals(SubstrateBackend.compilationEncoding()) : "Using a non-default encoding is not supported: reference map support is needed.";
     }
 
     @Override

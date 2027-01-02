@@ -32,6 +32,8 @@ import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.graalvm.nativeimage.ImageSingletons;
+
 import com.oracle.graal.pointsto.infrastructure.GraphProvider;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
@@ -236,7 +238,7 @@ public class PolymorphicSignatureWrapperMethod implements ResolvedJavaMethod, Gr
      * lambda form, as the caller of these intrinsics guarantees. The boxing path follows.
      */
     private void emitDirectCallFastPath(HostedGraphKit kit, AnalysisMethod method, ValueNode receiver, List<ValueNode> args) {
-        Method reader = CremaSupport.singleton().getDirectCallEntryReader(substitutionBaseMethod.getName());
+        Method reader = ImageSingletons.lookup(CremaSupport.class).getDirectCallEntryReader(substitutionBaseMethod.getName());
         if (reader == null || (receiver == null && args.isEmpty())) {
             return;
         }

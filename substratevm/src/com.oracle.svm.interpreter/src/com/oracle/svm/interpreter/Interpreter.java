@@ -266,6 +266,8 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.util.Objects;
 
+import org.graalvm.nativeimage.ImageSingletons;
+
 import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
@@ -1281,7 +1283,8 @@ public final class Interpreter {
          */
         @Fold
         static boolean debuggerEventsSupported() {
-            return DebuggerEvents.singleton().supportsEvents();
+            // Evaluate the fold against the application registry in a native generator.
+            return ImageSingletons.lookup(DebuggerEvents.class).supportsEvents();
         }
 
         /**

@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.core.graal.nodes;
 
-import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory.ContainsImageSingletonData;
 
@@ -96,7 +96,7 @@ public class ContainsImageSingletonNode extends FixedWithNextNode implements Low
 
         AddressNode address = graph.unique(new OffsetAddressNode(baseAddress, ConstantNode.forIntegerKind(JavaKind.Long, singletonAccessInfo.offset(), graph)));
 
-        JavaKind referenceKind = ObjectLayout.singleton().getReferenceSize() == Integer.BYTES ? JavaKind.Int : JavaKind.Long;
+        JavaKind referenceKind = SubstrateBackend.compilationLayout().getReferenceSize() == Integer.BYTES ? JavaKind.Int : JavaKind.Long;
         ReadNode tableRead = graph.add(new ReadNode(address, NamedLocationIdentity.FINAL_LOCATION, StampFactory.forKind(referenceKind), BarrierType.NONE, MemoryOrderMode.PLAIN));
 
         ConstantNode missingOffset = ConstantNode.forIntegerKind(referenceKind, AccessImageSingletonFactory.MISSING_APPLICATION_LAYER_ONLY_SINGLETON_OFFSET, graph);

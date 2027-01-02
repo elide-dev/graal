@@ -148,7 +148,10 @@ public final class ClassRegistries implements ParsingContext {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public ClassRegistries(boolean runtimeClassLoading) {
-        if (runtimeClassLoading) {
+        // ClassRegistryFeature also constructs a registry in the isolated guest. Only the
+        // guest copy loads application classes. The generator's local build-time mirror
+        // contains AOT entries only, even when the application includes Crema.
+        if (runtimeClassLoading && !SubstrateUtil.NATIVE_BUILDER) {
             bootRegistry = new BootClassRegistry();
         } else {
             bootRegistry = new AOTClassRegistry(null);
@@ -607,7 +610,7 @@ public final class ClassRegistries implements ParsingContext {
         }
         return this.buildTimeRegistries.computeIfAbsent(loader, l -> {
             AbstractClassRegistry newRegistry;
-            if (config.runtimeClassLoadingSupported()) {
+            if (config.runtimeClassLoadingSupported() && !SubstrateUtil.NATIVE_BUILDER) {
                 newRegistry = new UserDefinedClassRegistry(l);
             } else {
                 newRegistry = new AOTClassRegistry(l);

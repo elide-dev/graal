@@ -1075,7 +1075,8 @@ public class SubstrateOptions {
     public static final HostedOptionKey<Boolean> ElideImageHeapIdentityHashSlots = new HostedOptionKey<>(true);
 
     public static boolean canUseOptionalIdentityHashCodes() {
-        return useCompressedReferences() && ConcealedOptions.UseCompressedReferenceShift.getValue();
+        OptionValues options = HostedOptionValues.singleton().get();
+        return !Boolean.FALSE.equals(ConcealedOptions.UseCompressedReferences.getValue(options)) && ConcealedOptions.UseCompressedReferenceShift.getValue(options);
     }
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//

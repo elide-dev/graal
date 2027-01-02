@@ -46,6 +46,7 @@ import com.oracle.svm.core.code.FrameInfoQueryResult.ValueInfo;
 import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
@@ -957,7 +958,7 @@ public class FrameInfoEncoder {
             return;
         }
 
-        ObjectLayout objectLayout = ObjectLayout.singleton();
+        ObjectLayout objectLayout = SubstrateBackend.compilationLayout();
         assert type.isArray() == LayoutEncoding.isArray(type.getLayoutEncoding()) : "deoptimization code uses layout encoding to determine if type is an array";
         if (type.isArray()) {
             /* We do not know the final length yet, so add a placeholder. */
@@ -1081,7 +1082,7 @@ public class FrameInfoEncoder {
         int countIndex = valueList.size();
         valueList.add(null);
         int written = 0;
-        ObjectLayout objectLayout = ObjectLayout.singleton();
+        ObjectLayout objectLayout = SubstrateBackend.compilationLayout();
         for (int i = 0; i < javaFields.length; i++) {
             SharedField field = javaFields[i];
             JavaKind valueKind = virtualObject.getSlotKind(i);
@@ -1154,7 +1155,7 @@ public class FrameInfoEncoder {
     private static int computeOffset(ArrayList<ValueInfo> valueInfos, int startIndex) {
         int result = 0;
         for (int i = startIndex; i < valueInfos.size(); i++) {
-            result += ObjectLayoutCompilerSupport.sizeInBytes(ObjectLayout.singleton(), valueInfos.get(i).kind);
+            result += ObjectLayoutCompilerSupport.sizeInBytes(SubstrateBackend.compilationLayout(), valueInfos.get(i).kind);
         }
         return result;
     }

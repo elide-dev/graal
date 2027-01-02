@@ -60,7 +60,6 @@ import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.CGlobalDataLoadPolicy;
-import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
@@ -93,7 +92,6 @@ import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode.Computatio
 import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode.FieldLoad;
 import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode.FieldLoadIfZero;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
-import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.SubstrateReferenceMapBuilder;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -257,7 +255,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
     public static final Register HIDDEN_ARGUMENT_REGISTER = AMD64.rax;
 
     protected static CompressEncoding getCompressEncoding() {
-        return ImageSingletons.lookup(CompressEncoding.class);
+        return SubstrateBackend.compilationEncoding();
     }
 
     public SubstrateAMD64Backend(Providers providers) {
@@ -438,7 +436,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         @Override
         public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
-            int compressionShift = ReferenceAccess.singleton().getCompressionShift();
+            int compressionShift = SubstrateBackend.compilationEncoding().getShift();
             Register computeRegister = asRegister(addressBase);
             AMD64BaseAssembler.OperandSize lastOperandSize = AMD64BaseAssembler.OperandSize.get(addressBase.getPlatformKind());
             boolean nextMemoryAccessNeedsDecompress = false;
@@ -1112,7 +1110,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         @Override
         public int getArrayLengthOffset() {
-            return ObjectLayout.singleton().getArrayLengthOffset();
+            return SubstrateBackend.compilationLayout().getArrayLengthOffset();
         }
 
         @Override
@@ -2370,7 +2368,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         @Override
         public boolean canInlineConstant(Constant c) {
-            if (SubstrateOptions.useCompressedReferences()) {
+            if (SubstrateBackend.compilationLayout().getReferenceSize() == Integer.BYTES) {
                 if (CompressedNullConstant.COMPRESSED_NULL.equals(c)) {
                     return true;
                 } else if (c instanceof CompressibleConstant) {
@@ -2429,7 +2427,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             }
 
             static void emitLoadObjectConstant(CompilationResultBuilder crb, AMD64MacroAssembler masm, Register resultReg, CompressibleConstant constant, Register baseReg, int shift) {
-                int referenceSize = ObjectLayout.singleton().getReferenceSize();
+                int referenceSize = SubstrateBackend.compilationLayout().getReferenceSize();
                 Constant inputConstant = asCompressed(constant);
                 if (masm.inlineObjects()) {
                     crb.recordInlineDataInCode(inputConstant);
@@ -2472,7 +2470,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
      */
     private static boolean shouldReserveStackFrame(SharedMethod method, FrameMap frameMap, LIR lir) {
         SubstrateAMD64FrameMap substrateFrameMap = (SubstrateAMD64FrameMap) frameMap;
-        if (!SubstrateBackend.isAOTCompilation() || !InterpreterSupport.isEnabled() || !InterpreterHostedSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
+        if (!SubstrateBackend.isAOTCompilation() || !SubstrateBackend.hasInterpreterForCompilation() || !InterpreterHostedSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
             return true;
         }
         if (substrateFrameMap.preserveFramePointer() || substrateFrameMap.needsFramePointer() || method.hasCalleeSavedRegisters()) {
@@ -2719,7 +2717,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
     private static final class SubstrateAMD64LIRKindTool extends AMD64LIRKindTool implements AMD64SimdLIRKindTool {
         @Override
         public LIRKind getNarrowOopKind() {
-            PlatformKind kind = SubstrateOptions.useCompressedReferences() ? AMD64Kind.DWORD : AMD64Kind.QWORD;
+            PlatformKind kind = SubstrateBackend.compilationLayout().getReferenceSize() == Integer.BYTES ? AMD64Kind.DWORD : AMD64Kind.QWORD;
             return LIRKind.compressedReference(kind);
         }
 
@@ -2925,7 +2923,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
     @Override
     public BasePhase<CoreProviders> newAddressLoweringPhase(CodeCacheProvider codeCache) {
-        CompressEncoding compressEncoding = ImageSingletons.lookup(CompressEncoding.class);
+        CompressEncoding compressEncoding = SubstrateBackend.compilationEncoding();
         return new AddressLoweringByNodePhase(new SubstrateAMD64AddressLowering(compressEncoding));
     }
 

@@ -141,6 +141,7 @@ public abstract class NonSnippetLowerings {
 
     final boolean verifyTypes = SubstrateOptions.VerifyTypes.getValue();
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     @SuppressWarnings("unused")
     protected NonSnippetLowerings(RuntimeConfiguration runtimeConfig, Predicate<ResolvedJavaMethod> mustNotAllocatePredicate, OptionValues options,
                     Providers providers, Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, boolean hosted) {
@@ -367,6 +368,7 @@ public abstract class NonSnippetLowerings {
         private final boolean isClosedTypeWorld;
         private final LoadMethodTool loadMethodTool;
 
+        @Platforms(Platform.HOSTED_ONLY.class)
         public InvokeLowering(RuntimeConfiguration runtimeConfig, boolean verifyTypes, KnownOffsets knownOffsets) {
             this(runtimeConfig, knownOffsets, verifyTypes ? ForeignCalls.REPORT_VERIFY_TYPES_ERROR : null, SubstrateOptions.useClosedTypeWorld(), SubstrateOptions.useClosedTypeWorldHubLayout(),
                             SubstrateOptions.useRelativeCodePointers());

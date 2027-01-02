@@ -77,6 +77,7 @@ import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.Feature.OnAnalysisExitAccess;
+import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.impl.AnnotationExtractor;
 import org.graalvm.nativeimage.impl.CConstantValueSupport;
@@ -143,6 +144,7 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.EconomyGraalConfiguration;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
+import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.graal.code.SubstratePlatformConfigurationProvider;
 import com.oracle.svm.core.graal.lir.VerifyCFunctionReferenceMapsLIRPhase;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -160,6 +162,7 @@ import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.word.SubstrateWordOperationPlugins;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
+import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -185,6 +188,10 @@ import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRefHolder;
+import com.oracle.svm.guest.staging.core.heap.GCCause;
+import com.oracle.svm.guest.staging.core.locks.VMCondition;
+import com.oracle.svm.guest.staging.core.locks.VMMutex;
+import com.oracle.svm.guest.staging.core.locks.VMSemaphore;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.option.SharedLayerRuntimeOptionsValues;
@@ -1242,6 +1249,12 @@ public class NativeImageGenerator {
                 registerEntryPoints(entryPoints);
 
                 setDefaultConfiguration();
+                if (ImageInfo.inImageRuntimeCode()) {
+                    boolean compressed = !Boolean.FALSE.equals(SubstrateOptions.ConcealedOptions.UseCompressedReferences.getValue(options));
+                    int shift = compressed && SubstrateOptions.ConcealedOptions.UseCompressedReferenceShift.getValue(options) ? 3 : 0;
+                    VMError.guarantee(SubstrateBackend.compilationLayout().getReferenceSize() == (compressed ? Integer.BYTES : Long.BYTES) &&
+                                    SubstrateBackend.compilationEncoding().getShift() == shift, "Compiler reference encoding does not match application layout");
+                }
                 GuestImageGeneratorSupport.setupObjectLayout();
 
                 SVMImageLayerSnapshotUtil imageLayerSnapshotUtil = null;
@@ -2311,6 +2324,9 @@ public class NativeImageGenerator {
             var factories = guestPluginFactories(loader);
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(BuilderFeature.class, "pluginFactories"), (_, _) -> factories);
             factories.forEach(RuntimeReflection::registerForReflectiveInstantiation);
+            // ImageHeapList allocates its backing arrays reflectively in the closed generator.
+            RuntimeReflection.register(GCCause[].class, VMCondition[].class, VMMutex[].class, VMSemaphore[].class,
+                            RuntimeOptionKey[].class, ResolvedJavaMethod[].class, java.lang.invoke.MethodType[].class, com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunk[].class);
             // GuestFeatureDispatchFeature passes these access objects to VMAccess host proxies.
             // The proxy binds public methods on each concrete class, including inherited methods
             // such as QueryReachabilityAccess.isReachable on the after-analysis access object.
@@ -2459,15 +2475,26 @@ public class NativeImageGenerator {
         static final class BuilderCalls implements NodePlugin {
             private final ImageClassLoader loader;
             private final ResolvedJavaType featureType;
+            private final ResolvedJavaType transformerType;
+            private final ResolvedJavaType jvmciTransformerType;
 
             BuilderCalls(ImageClassLoader loader) {
                 this.loader = loader;
-                this.featureType = GuestAccess.get().lookupType(Feature.class);
+                var guest = GuestAccess.get();
+                this.featureType = guest.lookupType(Feature.class);
+                this.transformerType = guest.lookupType(FieldValueTransformer.class);
+                this.jvmciTransformerType = guest.lookupType(JVMCIFieldValueTransformer.class);
             }
 
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod target, ValueNode[] args) {
                 String name = target.getName();
+                // ReferenceAccess always describes the running heap. Reading it from shared
+                // code generation silently bakes the generator's compression shift into AOT code.
+                if (args.length == 0 && name.equals("singleton") && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(ReferenceAccess.class))) {
+                    VMError.guarantee(!b.getMethod().getDeclaringClass().getName().startsWith("Lcom/oracle/svm/core/graal/"),
+                                    "Shared compiler %s must use SubstrateBackend.compilationEncoding() instead of ReferenceAccess.singleton()", b.getMethod());
+                }
                 // Hosted layout and code emission must use the target heap even when the
                 // generator itself runs a different collector. Keep runtime heap folds intact.
                 if (args.length == 0 && name.equals("singleton") && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(ObjectLayout.class)) && isHostedCaller(b)) {
@@ -2527,18 +2554,29 @@ public class NativeImageGenerator {
             }
 
             private boolean isHostedCaller(GraphBuilderContext b) {
-                return isHostedCaller(loader, featureType, b.getMethod());
+                return isHostedCaller(b.getMethod());
             }
 
-            static boolean isHostedCaller(ImageClassLoader loader, ResolvedJavaType featureType, ResolvedJavaMethod caller) {
+            boolean isHostedCaller(ResolvedJavaMethod caller) {
                 var owner = OriginalClassProvider.getOriginalType(caller.getDeclaringClass());
                 // Classify the caller at the invoke, including inlined compiler callbacks. Some
                 // builder packages (such as JNI) have no package-level @Platforms annotation.
                 String name = owner.toClassName();
-                return name.startsWith("com.oracle.svm.hosted.") || featureType.isAssignableFrom(owner) || name.equals(FeatureHandlerBase.class.getName()) ||
+                return name.startsWith("com.oracle.svm.hosted.") || name.startsWith("com.oracle.svm.graal.hosted.") || name.startsWith("com.oracle.svm.interpreter.hosted.") ||
+                                // Hosted callback contracts apply to their implementations, even in runtime packages.
+                                featureType.isAssignableFrom(owner) || transformerType.isAssignableFrom(owner) || jvmciTransformerType.isAssignableFrom(owner) ||
+                                name.equals(FeatureHandlerBase.class.getName()) || name.equals(InterpreterHostedSupport.class.getName()) ||
                                 loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED ||
-                                isFoldImplementation(caller) ||
+                                isHostedOptionValidator(caller) || isFoldImplementation(caller) ||
                                 loader.isPlatformSupported(OriginalMethodProvider.getOriginalMethod(caller), loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
+            }
+
+            // A HostedOptionKey validator reads a set of options. The supplied key and all
+            // other keys it reads must come from the same parse, including constant keys.
+            private static boolean isHostedOptionValidator(ResolvedJavaMethod caller) {
+                var signature = caller.getSignature();
+                return signature.getParameterCount(false) == 1 && signature.getReturnKind() == JavaKind.Void &&
+                                signature.getParameterType(0, null).getName().equals(HostedOptionKey.class.descriptorString());
             }
 
             static int get(Class<? extends PointerBase> type) {

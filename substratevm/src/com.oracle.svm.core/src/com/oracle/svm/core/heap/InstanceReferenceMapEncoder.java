@@ -34,6 +34,7 @@ import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder.InstanceReferenceMap;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.shared.config.ObjectLayout;
 
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
@@ -68,13 +69,19 @@ public class InstanceReferenceMapEncoder extends ReferenceMapEncoder {
         assert ReferenceMapIndex.EMPTY_REFERENCE_MAP == writeBuffer.getBytesWritten();
         writeBuffer.putS4(0);
 
+        int referenceSize = SubstrateBackend.compilationLayout().getReferenceSize();
         for (Map.Entry<ReferenceMapEncoder.Input, Long> entry : sortedEntries) {
             ReferenceMapEncoder.Input map = entry.getKey();
-            encodings.put(map, encode(writeBuffer, map.getOffsets()));
+            encodings.put(map, encode(writeBuffer, map.getOffsets(), referenceSize));
         }
     }
 
     public static long encode(UnsafeArrayTypeWriter writeBuffer, ReferenceMapEncoder.OffsetIterator offsets) {
+        // Class definition in the running VM may happen before the application registry exists.
+        return encode(writeBuffer, offsets, ObjectLayout.singleton().getReferenceSize());
+    }
+
+    private static long encode(UnsafeArrayTypeWriter writeBuffer, ReferenceMapEncoder.OffsetIterator offsets, int referenceSize) {
         long startIndex = writeBuffer.getBytesWritten();
         // make room for the number of entries that we need to patch at the end
         writeBuffer.putS4(-1);
@@ -84,7 +91,6 @@ public class InstanceReferenceMapEncoder extends ReferenceMapEncoder {
         int offset = 0;
 
         if (offsets.hasNext()) {
-            int referenceSize = ObjectLayout.singleton().getReferenceSize();
             boolean compressed = offsets.isNextCompressed();
             int nextAdjacentOffset = 0;
             do {

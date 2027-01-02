@@ -49,6 +49,7 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.meta.GuestFold;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.guest.staging.util.PreallocatedExceptions;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.shared.util.VMError;
 
 /**
@@ -195,10 +196,14 @@ public abstract class AbstractMetaspace implements Metaspace {
         throw OUT_OF_METASPACE;
     }
 
+    // Both callbacks can be reachable in a generator that registers them for the target
+    // but has no metaspace of its own. Fold the check in the VM executing each callback.
     private static final class MetaspaceTearDownHook implements RuntimeSupport.Hook {
         @Override
         public void execute(boolean isFirstIsolate) {
-            AbstractMetaspace.singleton().printMetaspaceInfo(Log.log());
+            if (RuntimeClassLoading.isSupported()) {
+                AbstractMetaspace.singleton().printMetaspaceInfo(Log.log());
+            }
         }
     }
 
@@ -211,7 +216,9 @@ public abstract class AbstractMetaspace implements Metaspace {
         @Override
         @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while printing diagnostics.")
         public void printDiagnostics(Log log, ErrorContext context, int maxDiagnosticLevel, int invocationCount) {
-            AbstractMetaspace.singleton().printAllocationStatistics(log);
+            if (RuntimeClassLoading.isSupported()) {
+                AbstractMetaspace.singleton().printAllocationStatistics(log);
+            }
         }
     }
 }

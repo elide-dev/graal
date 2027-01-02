@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 
-import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.core.common.util.TypeWriter;
 
@@ -61,7 +61,7 @@ public class CodeReferenceMapEncoder extends ReferenceMapEncoder {
      * @return The index into the final bytes.
      */
     private long encode(ReferenceMapEncoder.OffsetIterator offsets) {
-        int compressedSize = ObjectLayout.singleton().getReferenceSize();
+        int compressedSize = SubstrateBackend.compilationLayout().getReferenceSize();
         int uncompressedSize = FrameAccess.uncompressedReferenceSize();
 
         long startIndex = writeBuffer.getBytesWritten();

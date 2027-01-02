@@ -58,6 +58,7 @@ import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.struct.OffsetOf;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.deopt.DeoptReturnStack;
@@ -69,7 +70,6 @@ import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.core.graal.meta.InterpreterExecutionOffsets;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
 import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.interpreter.InterpreterEnterStub;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallPlan;
 import com.oracle.svm.core.interpreter.InterpreterJNIUpcallStub;
@@ -129,7 +129,7 @@ public class AMD64InterpreterStubs {
         }
 
         private static AMD64BaseAssembler.OperandSize referenceOperandSize() {
-            int refSize = ObjectLayout.singleton().getReferenceSize();
+            int refSize = SubstrateBackend.compilationLayout().getReferenceSize();
             return refSize == Integer.BYTES ? AMD64BaseAssembler.OperandSize.DWORD : AMD64BaseAssembler.OperandSize.QWORD;
         }
 
@@ -152,9 +152,9 @@ public class AMD64InterpreterStubs {
          * See {@code SubstrateBasicLoweringProvider#createReadHub}.
          */
         private static void loadHub(AMD64MacroAssembler masm, Register obj, Register hub, Register scratch2) {
-            ObjectLayout ol = ObjectLayout.singleton();
+            ObjectLayout ol = SubstrateBackend.compilationLayout();
             long reservedHubBitsMask = Heap.getHeap().getObjectHeader().getReservedHubBitsMask();
-            int compressionShift = ReferenceAccess.singleton().getCompressionShift();
+            int compressionShift = SubstrateBackend.compilationEncoding().getShift();
             int alignmentBits = CodeUtil.log2(ol.getAlignment());
 
             AMD64Assembler.AMD64RMOp.MOV.emit(masm, ol.getHubSize() == Integer.BYTES ? AMD64BaseAssembler.OperandSize.DWORD : AMD64BaseAssembler.OperandSize.QWORD,
@@ -214,7 +214,7 @@ public class AMD64InterpreterStubs {
         private static void emitInstalledCodeFastPath(AMD64MacroAssembler masm, Register interpreterMethod, boolean compressedInterpreterMethod, Register scratch) {
             Label slowPath = new Label();
 
-            int compressionShift = ReferenceAccess.singleton().getCompressionShift();
+            int compressionShift = SubstrateBackend.compilationEncoding().getShift();
             InterpreterExecutionOffsets executionOffsets = InterpreterExecutionOffsets.singleton();
 
             /*
@@ -239,8 +239,8 @@ public class AMD64InterpreterStubs {
          * back to the slow path.
          */
         private static void emitVTableInstalledCodeFastPath(AMD64MacroAssembler masm, Register receiver, Register vtableIndex, Register scratch1, Register scratch2) {
-            ObjectLayout ol = ObjectLayout.singleton();
-            int compressionShift = ReferenceAccess.singleton().getCompressionShift();
+            ObjectLayout ol = SubstrateBackend.compilationLayout();
+            int compressionShift = SubstrateBackend.compilationEncoding().getShift();
 
             DynamicHubOffsets hubOffsets = DynamicHubOffsets.singleton();
             InterpreterExecutionOffsets executionOffsets = InterpreterExecutionOffsets.singleton();

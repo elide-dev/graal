@@ -31,6 +31,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.random.RandomGenerator;
 
+import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
@@ -45,12 +46,15 @@ import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.nodes.CFunctionPrologueDataNode;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
+import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.alloc.RegisterAllocationConfig;
 import jdk.graal.compiler.core.target.Backend;
 import jdk.graal.compiler.lir.LIRFrameState;
@@ -214,6 +218,35 @@ public abstract class SubstrateBackend extends Backend {
      */
     public static boolean isAOTCompilation() {
         return SubstrateUtil.HOSTED || (SubstrateUtil.NATIVE_BUILDER && !RUNTIME_COMPILATION.isBound());
+    }
+
+    // The native compiler also services its own Truffle runtime. Only application compilation
+    // can consult the hosted registry. Runtime compilation must retain the runner's constants.
+    public static boolean hasInterpreterForCompilation() {
+        return SubstrateUtil.NATIVE_BUILDER && isAOTCompilation() ? applicationHasInterpreter() : InterpreterSupport.isEnabled();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static boolean applicationHasInterpreter() {
+        return ImageSingletons.contains(InterpreterSupport.class);
+    }
+
+    public static ObjectLayout compilationLayout() {
+        return SubstrateUtil.NATIVE_BUILDER && isAOTCompilation() ? applicationLayout() : ObjectLayout.singleton();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static ObjectLayout applicationLayout() {
+        return ImageSingletons.lookup(ObjectLayout.class);
+    }
+
+    public static CompressEncoding compilationEncoding() {
+        return SubstrateUtil.NATIVE_BUILDER && isAOTCompilation() ? applicationEncoding() : ImageSingletons.lookup(CompressEncoding.class);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static CompressEncoding applicationEncoding() {
+        return ImageSingletons.lookup(CompressEncoding.class);
     }
 
     /** For runtime compilations, emit only indirect calls to avoid additional patching. */

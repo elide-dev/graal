@@ -289,6 +289,7 @@ public class SVMHost extends HostVM {
 
     private final ResolvedJavaType optionKeyType;
     private final ResolvedJavaType featureType;
+    private final NativeImageGenerator.BuilderFeature.BuilderCalls builderCalls;
 
     private final Boolean optionAllowUnsafeAllocationOfAllInstantiatedTypes = SubstrateOptions.AllowUnsafeAllocationOfAllInstantiatedTypes.getValue();
     private final boolean isClosedTypeWorld = SubstrateOptions.useClosedTypeWorld();
@@ -360,6 +361,7 @@ public class SVMHost extends HostVM {
 
         optionKeyType = lookupOriginalType(OptionKey.class);
         featureType = lookupOriginalType(Feature.class);
+        builderCalls = buildingNativeImageRunner ? new NativeImageGenerator.BuilderFeature.BuilderCalls(loader) : null;
 
         verifyNamingConventions = SubstrateOptions.VerifyNamingConventions.getValue();
 
@@ -1318,15 +1320,22 @@ public class SVMHost extends HostVM {
                         !target.getSignature().getReturnType(null).getName().equals("Lorg/graalvm/word/LocationIdentity;") && !UninterruptibleAnnotationUtils.isUninterruptible(caller)) {
             return true;
         }
-        if ((target.getName().equals("useSerialGC") || target.getName().equals("useEpsilonGC") || target.getName().equals("useShenandoahGC")) &&
-                        OriginalClassProvider.getOriginalType(target.getDeclaringClass()).equals(lookupOriginalType(SubstrateOptions.class))) {
-            return NativeImageGenerator.BuilderFeature.BuilderCalls.isHostedCaller(loader, featureType, caller);
+        // New option folds are application queries by default. The bootstrap capability
+        // check and the physical hub layout are fixed when the generator is compiled.
+        if (target.getSignature().getParameterCount(false) == 0) {
+            var owner = OriginalClassProvider.getOriginalType(target.getDeclaringClass());
+            if ((owner.equals(lookupOriginalType(SubstrateOptions.class)) || owner.equals(lookupOriginalType(RuntimeClassLoading.class)) ||
+                            owner.equals(lookupOriginalType(InterpreterSupport.class))) && NativeImageGenerator.BuilderFeature.isFoldImplementation(target)) {
+                return !target.getName().equals("useClosedTypeWorldHubLayout") &&
+                                !OriginalClassProvider.getOriginalType(caller.getDeclaringClass()).equals(lookupOriginalType(NativeBuilderFeatures.class)) &&
+                                builderCalls.isHostedCaller(caller);
+            }
         }
         // Runtime compilation can enable additional CPU features on the runner's architecture.
         // Hosted code must use the target selected for this image, including its register set.
         if (target.getName().equals("singleton") || target.getName().equals("getArchitecture")) {
             return OriginalClassProvider.getOriginalType(target.getDeclaringClass()).equals(lookupOriginalType(SubstrateTarget.class)) &&
-                            NativeImageGenerator.BuilderFeature.BuilderCalls.isHostedCaller(loader, featureType, caller);
+                            builderCalls.isHostedCaller(caller);
         }
         if (!(target.getName().equals("isEnabled") || target.getName().equals("enabled"))) {
             return false;
@@ -1339,7 +1348,7 @@ public class SVMHost extends HostVM {
         var owner = OriginalClassProvider.getOriginalType(target.getDeclaringClass());
         return (owner.equals(lookupOriginalType(RuntimeCompilation.class)) || owner.equals(lookupOriginalType(RuntimeCodeInstallation.class)) ||
                         owner.equals(lookupOriginalType(DeoptimizationSupport.class))) &&
-                        NativeImageGenerator.BuilderFeature.BuilderCalls.isHostedCaller(loader, featureType, caller);
+                        builderCalls.isHostedCaller(caller);
     }
 
     /**

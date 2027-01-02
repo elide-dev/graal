@@ -26,8 +26,7 @@ package com.oracle.svm.core.graal.amd64;
 
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
-import com.oracle.svm.core.interpreter.InterpreterSupport;
-import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 
 import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.core.amd64.AMD64AddressNode;
@@ -82,7 +81,7 @@ public class SubstrateAMD64AddressLowering extends AMD64CompressAddressLowering 
     }
 
     private static boolean isUncompressedValueAvailableInHandler(CompressionNode compression) {
-        if (!SubstrateUtil.HOSTED || !InterpreterSupport.isEnabled() || compression.graph().method() == null ||
+        if (!SubstrateBackend.isAOTCompilation() || !SubstrateBackend.hasInterpreterForCompilation() || compression.graph().method() == null ||
                         !InterpreterHostedSupport.singleton().isInterpreterBytecodeHandlerStub(compression.graph().method())) {
             return false;
         }

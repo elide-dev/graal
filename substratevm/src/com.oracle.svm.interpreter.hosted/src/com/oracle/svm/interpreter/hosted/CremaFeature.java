@@ -357,11 +357,11 @@ public class CremaFeature implements InternalFeature {
 
         InterpreterFeature.prepareSignatures();
 
-        accessImpl.registerAsImmutable(CremaSupport.singleton());
-        CremaSupport.singleton().setEnterDirectInterpreterStubEntryPoint(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterDirectInterpreterStub)));
+        accessImpl.registerAsImmutable(ImageSingletons.lookup(CremaSupport.class));
+        ImageSingletons.lookup(CremaSupport.class).setEnterDirectInterpreterStubEntryPoint(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterDirectInterpreterStub)));
         if (InterpreterForeignFunctionsSupport.isAvailable()) {
-            accessImpl.registerAsImmutable(InterpreterForeignFunctionsSupport.singleton());
-            InterpreterForeignFunctionsSupport.singleton().setUpcallStubPointer(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterForFFMUpcall)));
+            accessImpl.registerAsImmutable(ImageSingletons.lookup(InterpreterForeignFunctionsSupport.class));
+            ImageSingletons.lookup(InterpreterForeignFunctionsSupport.class).setUpcallStubPointer(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterForFFMUpcall)));
         }
     }
 

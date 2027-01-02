@@ -30,7 +30,6 @@ import java.nio.ByteBuffer;
 
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 
 import jdk.graal.compiler.code.DataSection.Data;
@@ -52,7 +51,7 @@ public class SubstrateDataBuilder extends DataBuilder {
             return new ObjectData(vmConstant);
         } else if (JavaConstant.isNull(constant)) {
             if (SubstrateObjectConstant.isCompressed((JavaConstant) constant)) {
-                size = ObjectLayout.singleton().getReferenceSize();
+                size = SubstrateBackend.compilationLayout().getReferenceSize();
             } else {
                 size = FrameAccess.uncompressedReferenceSize();
             }
@@ -69,7 +68,11 @@ public class SubstrateDataBuilder extends DataBuilder {
         private final VMConstant constant;
 
         protected ObjectData(VMConstant constant) {
-            super(ObjectLayout.singleton().getReferenceSize(), ObjectLayout.singleton().getReferenceSize());
+            this(constant, SubstrateBackend.compilationLayout().getReferenceSize());
+        }
+
+        private ObjectData(VMConstant constant, int referenceSize) {
+            super(referenceSize, referenceSize);
             assert ((CompressibleConstant) constant).isCompressed() : "Constant object references in compiled code must be compressed (base-relative)";
             this.constant = constant;
         }

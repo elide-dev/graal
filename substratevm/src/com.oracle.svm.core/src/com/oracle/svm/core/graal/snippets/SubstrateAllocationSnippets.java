@@ -150,6 +150,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets<AllocationCo
 
     private static final SubstrateForeignCallDescriptor GET_OR_CREATE_ARRAY_HUB = SnippetRuntime.findForeignCall(AllocationRuntimeCalls.class, "getOrCreateArrayHub", NO_SIDE_EFFECT);
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     public static void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(UNCONDITIONAL_FOREIGN_CALLS);
         if (RuntimeClassLoading.isSupported()) {
@@ -791,6 +792,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets<AllocationCo
             return info;
         }
 
+        @Platforms(Platform.HOSTED_ONLY.class)
         private static Object[] getDynamicArrayAllocationLocations(Providers providers) {
             if (!RuntimeClassLoading.isSupported()) {
                 return ALLOCATION_LOCATIONS;
