@@ -16,8 +16,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[3]
-RULES_MX = "21d0a9f765bdd6e7c527cbce4df5d63dda69156d"
-SHA256 = "69838e04363e792c8356d558f3ede2fba3daaacf73d86fe8d814a908ccf050bc"
+RULES_MX = "fada1193daca778b5ad2dfcfec969528934c56af"
+SHA256 = "7caff333abd800ce2a43397b6d07cf0c40b53e141358984fc04ffb8179ef74ff"
 
 
 def workspace(cache, source):
@@ -202,13 +202,33 @@ def main(args):
             ])
             if os.getenv("CI"):
                 options.append("build --config=ci")
+        # The release branch has its own GC source list. Restore the archive
+        # overlay before another command can reuse this workspace without the checkout.
+        labs = os.getenv("RULES_MX_SUITE_LABS_OPENJDK")
+        overlay = work / "labs_openjdk/substratevm-gcs.patch"
+        original = None
+        if labs:
+            labs = Path(labs).resolve(strict=True)
+            options.append(f"common --repo_env=RULES_MX_SUITE_LABS_OPENJDK={shlex.quote(labs.as_posix())}")
+            original = overlay.read_bytes()
         try:
             rc.write_text("\n".join(options) + "\n")
+            if labs:
+                # Match the outer Bazel invocation. A second remote header from
+                # the home rc can invalidate BuildBuddy authentication.
+                driver = Path(temp) / "bazel"
+                driver.write_text(f'#!/bin/sh\nexec {shlex.quote(bazel)} --nohome_rc "$@"\n')
+                driver.chmod(0o700)
+                subprocess.run([sys.executable, work / "tools/generate-suite", "labs_openjdk", labs],
+                               cwd=work, stdout=sys.stderr, check=True,
+                               env={**os.environ, "RULES_MX_GRAPH_BAZEL": str(driver)})
             refresh_pins(work, source, peers)
             outer = ROOT / "ci/elide/target.bazelrc"
             return subprocess.call([bazel, "--nohome_rc", f"--bazelrc={outer}", *args], cwd=work)
         finally:
             rc.unlink(missing_ok=True)
+            if original is not None:
+                overlay.write_bytes(original)
 
 
 if __name__ == "__main__":

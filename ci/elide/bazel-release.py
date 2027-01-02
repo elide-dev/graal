@@ -126,7 +126,7 @@ def main():
     if args.platform != "windows-amd64":
         # Use the same HotSpot sources that supply the published GC archives.
         labs = Path(os.environ.get("RULES_MX_SUITE_LABS_OPENJDK", ROOT.parent / "labs-openjdk"))
-        flags.append("--repo_env=RULES_MX_SUITE_LABS_OPENJDK=" + str(labs.resolve(strict=True)))
+        os.environ["RULES_MX_SUITE_LABS_OPENJDK"] = str(labs.resolve(strict=True))
         tests.append("//graal:graalvm_jdwp_release_test")
     bazel("test", "-c", "opt", "--config=source-native-image", *flags, *tests)
 
