@@ -48,6 +48,10 @@ class ForkJoinPoolFeature implements InternalFeature {
         var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
         GuestAccess guest = GuestAccess.get();
         JavaConstant commonPool = guest.invokeStatic(guest.lookupMethod(guest.lookupType(ForkJoinPool.class), "commonPool"));
+        if (guest.isFullyIsolated()) {
+            // Cache the comparison key's guest type before registering the heap-wide replacer.
+            guest.getProviders().getMetaAccess().lookupJavaType(commonPool);
+        }
         CrossLayerConstantRegistry registry = CrossLayerConstantRegistry.singletonOrNull();
         if (ImageLayerBuildingSupport.buildingExtensionLayer() && registry.constantExists(KEY_NAME)) {
             accessImpl.registerJVMCIObjectToConstantReplacer(source -> commonPool.equals(source) ? (ImageHeapConstant) registry.getConstant(KEY_NAME) : null);

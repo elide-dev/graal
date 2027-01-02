@@ -598,14 +598,14 @@ public abstract class NativeImageCodeCache {
         ReflectionHostedSupport reflectionSupport = ImageSingletons.lookup(ReflectionHostedSupport.class);
 
         Map<ResolvedJavaType, Set<ResolvedJavaType>> innerClasses = reflectionSupport.getReflectionInnerClasses();
-        for (HostedType type : hUniverse.getTypes()) {
-            if (type.getWrapped().isReachable() && reflectionSupport.hasHeapDynamicHub(type.getWrapped())) {
-                ResolvedJavaType[] typeInnerClasses = innerClasses.getOrDefault(OriginalClassProvider.getOriginalType(type), Collections.emptySet()).toArray(new ResolvedJavaType[0]);
-                // ReflectionDataBuilder collects nested classes in sets. Encode them in binary name order.
-                Arrays.sort(typeInnerClasses, Comparator.comparing(ResolvedJavaType::getName));
-                runtimeMetadataEncoder.addClassMetadata(type, typeInnerClasses);
-            }
-        }
+        List<HostedType> metadataTypes = hUniverse.getTypes().stream()
+                        .filter(type -> type.getWrapped().isReachable() && reflectionSupport.hasHeapDynamicHub(type.getWrapped())).toList();
+        runtimeMetadataEncoder.addClassesMetadata(metadataTypes, type -> {
+            ResolvedJavaType[] typeInnerClasses = innerClasses.getOrDefault(OriginalClassProvider.getOriginalType(type), Collections.emptySet()).toArray(new ResolvedJavaType[0]);
+            // ReflectionDataBuilder collects nested classes in sets. Encode them in binary name order.
+            Arrays.sort(typeInnerClasses, Comparator.comparing(ResolvedJavaType::getName));
+            return typeInnerClasses;
+        });
 
         reflectionSupport.getClassLookupErrors().forEach((clazz, error) -> {
             HostedType type = hUniverse.lookup(clazz);
@@ -1192,6 +1192,12 @@ public abstract class NativeImageCodeCache {
     }
 
     public interface RuntimeMetadataEncoder {
+        default void addClassesMetadata(List<HostedType> types, Function<HostedType, ResolvedJavaType[]> innerClasses) {
+            for (HostedType type : types) {
+                addClassMetadata(type, innerClasses.apply(type));
+            }
+        }
+
         void addClassMetadata(HostedType type, ResolvedJavaType[] reflectionClasses);
 
         void addReflectionFieldMetadata(HostedField sharedField, ConditionalRuntimeValue<ResolvedJavaField> reflectField);

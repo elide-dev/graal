@@ -130,6 +130,9 @@ final class GuestInterpreterMetadata {
             }
         }
 
+        // VTableHolder is an AbstractList over exactly this array, including the interface
+        // dispatch tail. Avoid a guest-to-host Consumer invocation for every slot.
+        var entriesField = JVMCIReflectionUtil.getUniqueDeclaredField(guest.lookupType(InterpreterResolvedObjectType.VTableHolder.class), "vtable");
         var setVtable = guest.lookupMethod(objectType, "setVtable", InterpreterResolvedJavaMethod[].class, int.class);
         for (HostedType type : access.getUniverse().getTypes()) {
             JavaConstant holder = types.get(type.getWrapped());
@@ -143,7 +146,7 @@ final class GuestInterpreterMetadata {
                 entries[i] = methods.getOrDefault(table[i].getWrapped(), JavaConstant.NULL_POINTER);
             }
             guest.invoke(setVtable, holder, guest.asArrayConstant(methodType, entries), JavaConstant.forInt(type.getInterpreterClassVTableLength()));
-            access.getHeapScanner().rescanFieldConstant(holder, vtableHolderField, reason);
+            access.getHeapScanner().rescanArrayBackedListField(holder, vtableHolderField, entriesField, reason);
         }
 
         var prepare = guest.lookupMethod(guest.lookupType(InterpreterSupport.class), "prepareSignature", ResolvedJavaMethod.class);

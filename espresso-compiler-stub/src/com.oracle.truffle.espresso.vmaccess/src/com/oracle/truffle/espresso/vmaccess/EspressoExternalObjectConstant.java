@@ -121,6 +121,13 @@ final class EspressoExternalObjectConstant implements JavaConstant {
             return false;
         }
         EspressoExternalObjectConstant that = (EspressoExternalObjectConstant) o;
+        // Never assign a hash for an equality check. An unknown hash or a collision
+        // still requires the ordinary identity check.
+        int hash = identityHash;
+        int otherHash = that.identityHash;
+        if (hash != 0 && otherHash != 0 && hash != otherHash) {
+            return false;
+        }
         // Different guest classes cannot denote the same object. In particular, most heap
         // constants can skip polyglot identity checks against the standard streams.
         EspressoResolvedObjectType left = type;

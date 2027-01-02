@@ -135,6 +135,11 @@ public abstract class OffsetLoadTypeFlow extends TypeFlow<BytecodePosition> {
                 /* Add the indexed load flow as a use to the elements flow. */
                 TypeFlow<?> elementsFlow = object.getArrayElementsFlow(bb, false);
                 elementsFlow.addUse(bb, this);
+                // All remaining eligible receivers would add this exact edge. Retry on
+                // subsequent updates so saturation and newly enabled flows are still observed.
+                if (bb.analysisPolicy().hasSingleArrayElementsStore()) {
+                    break;
+                }
             }
         }
 

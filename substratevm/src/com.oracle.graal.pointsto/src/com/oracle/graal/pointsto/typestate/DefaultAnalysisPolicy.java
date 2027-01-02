@@ -197,6 +197,11 @@ public class DefaultAnalysisPolicy extends AnalysisPolicy {
     }
 
     @Override
+    public boolean hasSingleArrayElementsStore() {
+        return aliasArrayTypeFlows;
+    }
+
+    @Override
     public ArrayElementsTypeStore createArrayElementsTypeStore(AnalysisObject object, AnalysisUniverse universe) {
         assert object.isContextInsensitiveObject() : "Object should be context insensitive: " + object;
         if (object.type().isArray()) {

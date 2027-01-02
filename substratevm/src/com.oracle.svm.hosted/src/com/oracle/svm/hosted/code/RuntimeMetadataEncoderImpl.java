@@ -69,7 +69,9 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
@@ -332,17 +334,68 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         return orderedElements;
     }
 
+    private record ClassQueries(JavaConstant javaClass, int enabledQueries, ResolvedJavaType[] nestMembers, int accessFlags, InvocationException failure) {
+    }
+
+    private ClassQueries queryClass(HostedType type) {
+        JavaConstant javaClass = JVMCIReflectionUtil.asReflectionConstant(guest, type);
+        int enabled = dataBuilder.getEnabledReflectionQueries(type.getWrapped());
+        try {
+            ResolvedJavaType[] members = (enabled & ALL_NEST_MEMBERS_FLAG) != 0 ? guest.getNestMembers(type) : null;
+            int flags = guest.invokeStatic(accessors.getClassAccessFlags, javaClass).asInt();
+            return new ClassQueries(javaClass, enabled, members, flags, null);
+        } catch (InvocationException failure) {
+            // Propagate guest failures in hosted type order, regardless of worker completion order.
+            return new ClassQueries(javaClass, enabled, null, 0, failure);
+        }
+    }
+
+    @Override
+    public void addClassesMetadata(List<HostedType> types, Function<HostedType, ResolvedJavaType[]> innerClasses) {
+        if (!guest.isFullyIsolated()) {
+            RuntimeMetadataEncoder.super.addClassesMetadata(types, innerClasses);
+            return;
+        }
+        // Only read guest data in parallel. Filtering can resolve analysis types, and the encoders
+        // assign indexes on first use. Keep both on the publishing thread in hosted type order.
+        final int batchSize = 1024;
+        final int chunkSize = 32;
+        for (int start = 0; start < types.size(); start += batchSize) {
+            List<HostedType> batch = types.subList(start, Math.min(start + batchSize, types.size()));
+            ClassQueries[] queries = new ClassQueries[batch.size()];
+            IntStream.range(0, Math.ceilDiv(batch.size(), chunkSize)).parallel().forEach(chunk -> {
+                try (var _ = guest.enterGuestScope()) {
+                    int end = Math.min((chunk + 1) * chunkSize, batch.size());
+                    for (int i = chunk * chunkSize; i < end; i++) {
+                        queries[i] = queryClass(batch.get(i));
+                    }
+                }
+            });
+            for (int i = 0; i < batch.size(); i++) {
+                HostedType type = batch.get(i);
+                addClassMetadata(type, innerClasses.apply(type), queries[i]);
+            }
+        }
+    }
+
     @Override
     public void addClassMetadata(HostedType type, ResolvedJavaType[] innerClasses) {
+        addClassMetadata(type, innerClasses, null);
+    }
+
+    private void addClassMetadata(HostedType type, ResolvedJavaType[] innerClasses, ClassQueries queries) {
         AnalysisType analysisType = type.getWrapped();
-        JavaConstant javaClass = JVMCIReflectionUtil.asReflectionConstant(guest, type);
+        JavaConstant javaClass = queries == null ? JVMCIReflectionUtil.asReflectionConstant(guest, type) : queries.javaClass();
         Object enclosingMethodInfo = getEnclosingMethodInfo(javaClass, type);
         RecordComponentMetadata[] recordComponents = getRecordComponents(type);
-        int enabledQueries = dataBuilder.getEnabledReflectionQueries(analysisType);
+        int enabledQueries = queries == null ? dataBuilder.getEnabledReflectionQueries(analysisType) : queries.enabledQueries();
         ResolvedJavaType[] permittedSubclasses = getPermittedSubclasses(type, enabledQueries);
-        ResolvedJavaType[] nestMembers = getNestMembers(type, enabledQueries);
+        if (queries != null && queries.failure() != null) {
+            throw queries.failure();
+        }
+        ResolvedJavaType[] nestMembers = queries == null ? getNestMembers(type, enabledQueries) : filterDeletedTypes(queries.nestMembers());
         JavaConstant[] signerConstants = getSigners(javaClass, enabledQueries);
-        int classAccessFlags = guest.invokeStatic(accessors.getClassAccessFlags, javaClass).asInt() & CLASS_ACCESS_FLAGS_MASK;
+        int classAccessFlags = (queries == null ? guest.invokeStatic(accessors.getClassAccessFlags, javaClass).asInt() : queries.accessFlags()) & CLASS_ACCESS_FLAGS_MASK;
         VMError.guarantee((classAccessFlags & enabledQueries) == 0);
         int flags = classAccessFlags | enabledQueries;
         RuntimeDynamicAccessMetadata dynamicAccess = dataBuilder.getTypeMetadata(analysisType);

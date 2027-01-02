@@ -65,6 +65,16 @@ public class SystemInOutErrFeature implements InternalFeature {
         var langAccessType = guest.lookupType(JavaLangAccess.class);
         hostedInitialIn = guest.invoke(guest.lookupMethod(langAccessType, "initialSystemIn"), langAccess);
         hostedInitialErr = guest.invoke(guest.lookupMethod(langAccessType, "initialSystemErr"), langAccess);
+        if (guest.isFullyIsolated()) {
+            // Prime the fixed comparison keys once. Espresso can then reject known type
+            // mismatches without requesting a mirror or identity hash for every heap edge.
+            var metaAccess = guest.getProviders().getMetaAccess();
+            metaAccess.lookupJavaType(hostedIn);
+            metaAccess.lookupJavaType(hostedOut);
+            metaAccess.lookupJavaType(hostedErr);
+            metaAccess.lookupJavaType(hostedInitialIn);
+            metaAccess.lookupJavaType(hostedInitialErr);
+        }
     }
 
     private final ResolvedJavaType streamSupport = GuestAccess.get().lookupType(SystemInOutErrSupport.class);

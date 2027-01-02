@@ -789,15 +789,25 @@ public abstract class ImageHeapScanner {
      * {@code OriginalFieldProvider.getOriginalField()} when adapting a field from another layer.
      */
     public void rescanField(Object receiver, ResolvedJavaField field, ScanReason reason) {
-        rescanField(field, () -> asConstant(receiver), reason);
+        rescanField(field, () -> asConstant(receiver), reason, null);
     }
 
     /** Rescan an instance field whose receiver already belongs to the guest. */
     public void rescanFieldConstant(JavaConstant receiver, ResolvedJavaField field, ScanReason reason) {
-        rescanField(field, () -> receiver, reason);
+        rescanField(field, () -> receiver, reason, null);
     }
 
-    private void rescanField(ResolvedJavaField field, Supplier<JavaConstant> receiverSupplier, ScanReason reason) {
+    /**
+     * Rescan a guest list whose complete iteration order is the contents of a stable reference
+     * array. The list must expose every slot, including nulls, with no offset or unused capacity.
+     * Read the backing field from the actual replacement when the rescan executes.
+     */
+    public void rescanArrayBackedListField(JavaConstant receiver, ResolvedJavaField field, ResolvedJavaField elementsField, ScanReason reason) {
+        AnalysisError.guarantee(GuestAccess.get().owns(elementsField), "Expected the original guest array field");
+        rescanField(field, () -> receiver, reason, elementsField);
+    }
+
+    private void rescanField(ResolvedJavaField field, Supplier<JavaConstant> receiverSupplier, ScanReason reason, ResolvedJavaField elementsField) {
         maybeRunInExecutor(unused -> {
             AnalysisField analysisField = lookupAnalysisField(field);
             AnalysisType type = analysisField.getType();
@@ -841,7 +851,7 @@ public abstract class ImageHeapScanner {
                         if (analysisField.isRead() || analysisField.isFolded()) {
                             JavaConstant constant = fieldTask.ensureDone();
                             ensureReaderInstalled(constant);
-                            rescanCollectionElements(constant, reason);
+                            rescanCollectionElements(constant, reason, elementsField);
                         }
                     }
                 }
@@ -961,6 +971,10 @@ public abstract class ImageHeapScanner {
     }
 
     private void rescanCollectionElements(JavaConstant constant, ScanReason reason) {
+        rescanCollectionElements(constant, reason, null);
+    }
+
+    private void rescanCollectionElements(JavaConstant constant, ScanReason reason, ResolvedJavaField elementsField) {
         JavaConstant hostedConstant = constant instanceof ImageHeapConstant imageHeapConstant ? imageHeapConstant.getHostedObject() : constant;
         if (hostedConstant == null || !isNonNullObjectConstant(hostedConstant)) {
             return;
@@ -973,6 +987,13 @@ public abstract class ImageHeapScanner {
                 GuestCollectionHelper.forEachArrayElement(hostedConstant, scanElement);
             }
         } else if (access.elements.java_util_Collection.isAssignableFrom(collectionType)) {
+            if (elementsField != null && collectionType.equals(elementsField.getDeclaringClass())) {
+                JavaConstant elements = access.getProviders().getConstantReflection().readFieldValue(elementsField, hostedConstant);
+                if (elements != null && !elements.isNull()) {
+                    GuestCollectionHelper.forEachArrayElement(elements, scanElement);
+                    return;
+                }
+            }
             GuestCollectionHelper.forEachCollectionElement(hostedConstant, scanElement);
         } else if (access.elements.java_util_Map.isAssignableFrom(collectionType)) {
             GuestCollectionHelper.forEachMapEntry(hostedConstant, (key, value) -> {

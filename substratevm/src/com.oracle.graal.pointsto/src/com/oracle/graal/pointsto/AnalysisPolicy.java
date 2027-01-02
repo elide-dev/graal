@@ -107,6 +107,14 @@ public abstract class AnalysisPolicy {
         return aliasArrayTypeFlows;
     }
 
+    /**
+     * Whether every non-empty reference array shares one initialized elements store. Aliasing
+     * alone does not imply this for policies that distinguish receiver contexts or dimensions.
+     */
+    public boolean hasSingleArrayElementsStore() {
+        return false;
+    }
+
     public boolean relaxTypeFlowConstraints() {
         return relaxTypeFlowConstraints;
     }

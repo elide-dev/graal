@@ -139,6 +139,11 @@ public abstract class OffsetStoreTypeFlow extends TypeFlow<BytecodePosition> {
                 /* Add the elements flow as a use to the value flow. */
                 TypeFlow<?> elementsFlow = object.getArrayElementsFlow(bb, true);
                 this.addUse(bb, elementsFlow);
+                // All remaining eligible receivers would add this exact edge. Retry on
+                // subsequent updates so saturation and newly enabled flows are still observed.
+                if (bb.analysisPolicy().hasSingleArrayElementsStore()) {
+                    break;
+                }
             }
         }
 
