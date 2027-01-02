@@ -25,9 +25,10 @@ def main(home, image, work, results):
         "svm/builder/espresso_svm.jar", "svm/builder/graal_options.jar", "truffle/truffle-compiler.jar",
     ]
     module_path = os.pathsep.join(str(home / "lib" / jar) for jar in modules)
+    # Shenandoah requests huge pages only for the initial heap. This build fills the entire heap during analysis.
     args = generator_args(run, home / "bin/native-image", [
         "-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "--parallelism=16", "-march=haswell",
-        "--module-path", module_path, "-J-Xmx64g", "-J-Xms20g", "--color=never", *options,
+        "--module-path", module_path, "-J-Xmx64g", "-J-Xms64g", "--color=never", *options,
     ])
     guest = work / "jdk"
     copy_without_hotspot(home, guest)
@@ -42,7 +43,8 @@ def main(home, image, work, results):
             _, status, usage = os.wait4(child.pid, 0)
             child.returncode = os.waitstatus_to_exitcode(status)
         metrics = dict(wall_seconds=time.monotonic() - start, user_seconds=usage.ru_utime,
-                       system_seconds=usage.ru_stime, peak_rss_kib=usage.ru_maxrss, exit_code=child.returncode)
+                       system_seconds=usage.ru_stime, peak_rss_kib=usage.ru_maxrss,
+                       minor_page_faults=usage.ru_minflt, major_page_faults=usage.ru_majflt, exit_code=child.returncode)
         report = json.dumps(metrics, sort_keys=True)
         print("Terminus njavac", report, flush=True)
         (results / "njavac.json").write_text(report + "\n")
@@ -52,7 +54,9 @@ def main(home, image, work, results):
     # Override the two placeholder modules in the source JDK only in Espresso.
     upgrade = os.pathsep.join(str(guest / "lib/jvmci" / jar) for jar in ("graal.jar", "graal-management.jar"))
     engine_options = (f"-Dpolyglot.java.Properties.jdk.module.upgrade.path={upgrade}",
-                      "-XX:ShenandoahGCHeuristics=static", "-XX:+PrintGC")
+                      "-XX:ShenandoahGCHeuristics=static", "-XX:+ShenandoahInitialHeapTHP", "-XX:+PrintGC",
+                      # Limit Truffle's competition with the 16 analysis and compilation workers in this process.
+                      "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3")
     try:
         generate_with_jit(measure, home, guest, args, work, engine_options=engine_options)
     finally:

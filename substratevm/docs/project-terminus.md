@@ -330,8 +330,11 @@ Repeat the last command to measure another run with the same builder.
 
 The driver expands the command line before measurement.
 The timed process uses the native builder and a copy of the JDK without the Java launchers and HotSpot.
+The benchmark fixes the builder heap at 64 GiB so Shenandoah can [request transparent huge pages](../../docs/reference-manual/native-image/MemoryManagement.md#requesting-transparent-huge-pages-on-linux) for the whole mutable heap.
+Linux decides which pages to back with huge pages.
+The builder uses Truffle latency mode with three compiler threads to limit first-tier compilation work and skip second-tier compilation during image generation.
 The builder compiles `njavac` with `-Ob`, Serial GC, run-time class loading, and Ristretto.
-The test records elapsed time, user and system CPU time, and peak resident memory in _njavac.json_ in the Bazel test outputs.
+The test records elapsed time, user and system CPU time, peak resident memory, and minor and major page faults in _njavac.json_ in the Bazel test outputs.
 It also saves the Truffle compilation trace.
 After measurement, the test uses the full JDK to package an annotation processor, checks that the generated compiler discovers it and installs Ristretto code, and runs the compiled client.
 
