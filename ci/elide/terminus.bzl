@@ -45,14 +45,18 @@ def _builder_impl(ctx):
     if len(provider) != 1:
         fail("Expected exactly one Espresso VMAccess provider")
     args = ctx.actions.args()
-    args.add_all([ctx.file.home.path, ctx.file.gc, provider[0], output.path])
+    inputs = [ctx.file.home, provider[0]]
+    args.add_all([ctx.file.home.path, provider[0], output.path])
+    if ctx.file.gc:
+        inputs.append(ctx.file.gc)
+        args.add(ctx.file.gc)
     ctx.actions.run(
         executable = ctx.executable.bootstrap,
-        inputs = [ctx.file.home, ctx.file.gc, provider[0]],
+        inputs = inputs,
         outputs = [output],
         arguments = [args],
         mnemonic = "TerminusBootstrap",
-        progress_message = "AOT compiling the Terminus CE builder with Shenandoah and Ristretto",
+        progress_message = "AOT compiling the Terminus CE builder with %s for Ristretto" % ("Shenandoah" if ctx.file.gc else "Serial"),
         execution_requirements = {"no-remote": "1"},
         env = {"PATH": "/usr/bin:/bin"},
     )
@@ -63,7 +67,7 @@ terminus_builder = rule(
     attrs = {
         "bootstrap": attr.label(executable = True, cfg = "exec", mandatory = True),
         "home": attr.label(allow_single_file = True, mandatory = True),
-        "gc": attr.label(allow_single_file = True, mandatory = True),
+        "gc": attr.label(allow_single_file = True),
         "provider": attr.label(mandatory = True),
     },
 )

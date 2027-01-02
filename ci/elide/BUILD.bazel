@@ -57,6 +57,15 @@ terminus_builder(
     target_compatible_with = _LINUX_AMD64,
 )
 
+terminus_builder(
+    name = "terminus_builder_serial",
+    bootstrap = ":bootstrap_terminus",
+    home = ":terminus_jdk",
+    provider = "//espresso-compiler-stub:vmaccess_provider_sources",
+    tags = ["manual"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
 py_library(
     name = "terminus_probe",
     srcs = [

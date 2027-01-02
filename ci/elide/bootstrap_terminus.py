@@ -9,7 +9,7 @@ import tempfile
 from terminus_builder import build_runner, generator_args
 
 
-def main(home, gc, provider, output):
+def main(home, provider, output, gc=None):
     driver = home / "bin/native-image"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -19,8 +19,9 @@ def main(home, gc, provider, output):
 
         # Request the Espresso module path without binding the runner to a particular workload.
         args = generator_args(run, driver, ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "com.sun.tools.javac.Main"])
-        options = ("--gc=shenandoah", "-H:+UseCompressedReferences", "-H:+UseCompressedReferenceShift", f"-H:CLibraryPath={gc.parent}",
-                   "-H:ShenandoahGCMode=adaptive-svm", "-H:+ReportExceptionStackTraces", "-H:-DeleteLocalSymbols", "-H:+PreserveFramePointer",
+        collector = ("--gc=shenandoah", f"-H:CLibraryPath={gc.parent}", "-H:ShenandoahGCMode=adaptive-svm") if gc else ("--gc=serial",)
+        options = (*collector, "-H:+UseCompressedReferences", "-H:+UseCompressedReferenceShift",
+                   "-H:+ReportExceptionStackTraces", "-H:-DeleteLocalSymbols", "-H:+PreserveFramePointer",
                    "-H:+IncludeNodeSourcePositions", "-H:+RuntimeDebugInfo", "-H:RuntimeDebugInfoFormat=perfmap",
                    # Keep the fields used by the target's open-world snippets in the runner's hubs.
                    "-J-Dsvm.builder.ristrettoTarget=true", "-H:+ClosedTypeWorld", "-H:-ClosedTypeWorldHubLayout",
