@@ -318,9 +318,11 @@ Use a dedicated machine with 16 CPUs and enough memory for the 64 GiB generator 
 ```shell
 unset MX_ALT_OUTPUT_ROOT
 bazelisk test @graal//ci/elide:terminus_test
-bazelisk build @graal//ci/elide:terminus_builder
+bazelisk build --config=download @graal//ci/elide:terminus_builder
 bazelisk test --nocache_test_results --test_output=streamed @graal//ci/elide:njavac
 ```
+
+If you use remote execution, you can keep JAR and JDK assembly on the bootstrap machine by passing `--strategy=MxJar=local --strategy=MxArchiveLayout=local --strategy=SvmAssembly=local --strategy=TerminusHome=local` to both the build and the benchmark.
 
 The first build uses the JDK-based Native Image driver to compile the builder with `-O3`, Shenandoah, uncompressed references, Truffle compilation, and Ristretto.
 Bazel keeps the executable and its resources together.
@@ -328,6 +330,7 @@ Repeat the last command to measure another run with the same builder.
 
 The driver expands the command line before measurement.
 The timed process uses the native builder and a copy of the JDK without the Java launchers and HotSpot.
+The builder compiles `njavac` with `-Ob`, Serial GC, run-time class loading, and Ristretto.
 The test records elapsed time, user and system CPU time, and peak resident memory in _njavac.json_ in the Bazel test outputs.
 It also saves the Truffle compilation trace.
 After measurement, the test uses the full JDK to package an annotation processor, checks that the generated compiler discovers it and installs Ristretto code, and runs the compiled client.
