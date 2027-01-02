@@ -59,13 +59,12 @@ It builds a standalone Shenandoah executable, checks that GraalJS reached tier 2
 
 ## Build and Validation
 
-Run the build from a workspace containing matching _graal/_ and _graalpython/_ checkouts:
+Install Bazelisk and run the build from a workspace containing matching _graal/_ and _graalpython/_ checkouts.
+Bazel downloads the pinned compiler and sanitizer add-on.
+The following command builds and tests the ASan archive.
 
 ```shell
-export MX=/path/to/mx/mx
-export JAVA_HOME=/path/to/labsjdk
-export ELIDE_TOOLCHAIN_HOME=/path/to/elide-toolchain
-./graal/ci/elide/build-sanitizer-natives.sh 25.6.0-dev asan "$PWD/sanitizer-out"
+./graal/ci/elide/build-sanitizer-natives.sh 25.7.0-dev asan "$PWD/sanitizer-out"
 ```
 
 Each sanitizer uses separate build output and CMake caches.
