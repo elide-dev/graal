@@ -63,6 +63,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -259,9 +260,29 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
         assert oldData == null;
     }
 
+    /*
+     * HotSpot can enumerate executables in different orders across builds. Sort a private
+     * copy because the arrays from Class are shared with other reflection clients. The
+     * existing bridge partition in sortElements still applies after ordering.
+     */
+    private static int compareExecutables(Executable left, Executable right) {
+        int result = left.getName().compareTo(right.getName());
+        if (result == 0) {
+            result = Arrays.compare(left.getParameterTypes(), right.getParameterTypes(), Comparator.comparing(Class::getName));
+        }
+        if (result == 0 && left instanceof Method a && right instanceof Method b) {
+            result = a.getReturnType().getName().compareTo(b.getReturnType().getName());
+        }
+        return result;
+    }
+
     private MethodMetadata[] getMethods(HostedType declaringType) {
         Method[] jdkMethods = accessors.getDeclaredMethods(declaringType.getJavaClass());
         Map<Object, MethodMetadata> methodMetadata = methodData.getOrDefault(declaringType, Collections.emptyMap());
+        if (methodMetadata.size() > 1) {
+            jdkMethods = jdkMethods.clone();
+            Arrays.sort(jdkMethods, RuntimeMetadataEncoderImpl::compareExecutables);
+        }
         return sortElements(jdkMethods, methodMetadata).toArray(new MethodMetadata[0]);
     }
 
@@ -277,6 +298,10 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     private ConstructorMetadata[] getConstructors(HostedType declaringType) {
         Constructor<?>[] jdkConstructors = accessors.getDeclaredConstructors(declaringType.getJavaClass());
         Map<Object, ConstructorMetadata> constructorMetadata = constructorData.getOrDefault(declaringType, Collections.emptyMap());
+        if (constructorMetadata.size() > 1) {
+            jdkConstructors = jdkConstructors.clone();
+            Arrays.sort(jdkConstructors, RuntimeMetadataEncoderImpl::compareExecutables);
+        }
         return sortElements(jdkConstructors, constructorMetadata).toArray(new ConstructorMetadata[0]);
     }
 
