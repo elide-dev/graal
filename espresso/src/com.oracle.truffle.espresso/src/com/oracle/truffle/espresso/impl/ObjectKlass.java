@@ -234,11 +234,13 @@ public final class ObjectKlass extends Klass implements AttributedElement {
         }
         this.noConcreteSubclassesAssumption = getContext().getClassHierarchyOracle().createAssumptionForNewKlass(this);
         this.implementor = getContext().getClassHierarchyOracle().initializeImplementorForNewKlass(this);
-        getContext().getClassHierarchyOracle().registerNewKlassVersion(klassVersion);
         this.initState = LOADED;
         if (getMeta().java_lang_Class != null) {
             initializeGuestClassMirror();
         }
+        // Registration publishes this class as a possible single implementor to concurrent
+        // JVMCI readers. They can immediately request the identity hash of its Class mirror.
+        getContext().getClassHierarchyOracle().registerNewKlassVersion(klassVersion);
     }
 
     private static boolean isEnumValuesField(LinkedField lkStaticFields) {
