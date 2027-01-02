@@ -261,7 +261,8 @@ public class ModuleLayerFeature implements InternalFeature {
             AnalysisType futureType = access.getMetaAccess().lookupJavaType(HashMap.class);
             access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleOpenPackagesField, new LayerPackagesTransformer(PackageType.OPENED, futureType));
             access.registerFieldValueTransformer(moduleLayerFeatureUtils.moduleExportedPackagesField, new LayerPackagesTransformer(PackageType.EXPORTED, futureType));
-        } else {
+        } else if (isolated == null) {
+            // IsolatedModuleLayer materializes the configuration in the guest VM.
             // The JDK stores the same local modules in two independently hashed tables.
             var indexes = new ConcurrentHashMap<Configuration, ModuleNameMap>();
             access.registerFieldValueTransformer(ReflectionUtil.lookupField(Configuration.class, "nameToModule"),
