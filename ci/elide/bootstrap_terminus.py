@@ -19,7 +19,10 @@ def main(home, provider, output, gc=None):
 
         # Request the Espresso module path without binding the runner to a particular workload.
         args = generator_args(run, driver, ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "com.sun.tools.javac.Main"])
-        collector = ("--gc=shenandoah", f"-H:CLibraryPath={gc.parent}", "-H:ShenandoahGCMode=adaptive-svm") if gc else ("--gc=serial",)
+        collector = ("--gc=serial",)
+        if gc:
+            collector = ("--gc=shenandoah", f"-H:CLibraryPath={gc.parent}",
+                         "-H:ShenandoahGCMode=adaptive-svm", "-H:+ShenandoahImageHeapSlotMap")
         options = (*collector, "-H:+UseCompressedReferences", "-H:+UseCompressedReferenceShift",
                    "-H:+ReportExceptionStackTraces", "-H:-DeleteLocalSymbols", "-H:+PreserveFramePointer",
                    "-H:+IncludeNodeSourcePositions", "-H:+RuntimeDebugInfo", "-H:RuntimeDebugInfoFormat=perfmap",

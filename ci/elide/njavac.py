@@ -61,6 +61,8 @@ def main(home, image, work, results):
                       # Reuse low regions. Leave room above the active target for unusually
                       # large live sets without fixing the committed heap at its maximum.
                       "-XX:ShenandoahActiveHeapTarget=8g", "-XX:+ShenandoahPreferLowRegions",
+                      # Avoid tracing the live heap to trim memory during short gaps between build phases.
+                      "-XX:ShenandoahUncommitDelay=30000", "-XX:+ShenandoahImageHeapPageFilter",
                       "-Dsvm.diagnostics.traceHostedSuites=true",
                       # Limit Truffle's competition with the 16 analysis and compilation workers in this process.
                       "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3",

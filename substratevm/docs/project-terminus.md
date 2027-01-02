@@ -324,14 +324,18 @@ bazelisk test --nocache_test_results --test_output=streamed @graal//ci/elide:nja
 
 If you use remote execution, you can keep JAR and JDK assembly on the bootstrap machine by passing `--strategy=MxJar=local --strategy=MxArchiveLayout=local --strategy=SvmAssembly=local --strategy=TerminusHome=local` to both the build and the benchmark.
 
-The first build uses the JDK-based Native Image driver to compile the builder with `-O3`, Shenandoah, uncompressed references, Truffle compilation, and Ristretto.
+The first build uses the JDK-based Native Image driver to compile the builder with `-O3`, compressed references, and Truffle compilation.
+The builder uses Shenandoah in [`adaptive-svm` mode](../../docs/reference-manual/native-image/MemoryManagement.md#limiting-the-active-heap) with an image heap reference map.
+Ristretto runs in the generated compiler.
 Bazel keeps the executable and its resources together.
 Repeat the last command to measure another run with the same builder.
 
 The driver expands the command line before measurement.
 The timed process uses the native builder and a copy of the JDK without the Java launchers and HotSpot.
-The benchmark fixes the builder heap at 64 GiB so Shenandoah can [request transparent huge pages](../../docs/reference-manual/native-image/MemoryManagement.md#requesting-transparent-huge-pages-on-linux) for the whole mutable heap.
-Linux decides which pages to back with huge pages.
+The benchmark starts the builder with a 2 GiB heap, an 8 GiB active heap target, and a 16 GiB maximum.
+It requests [image heap page filtering](../../docs/reference-manual/native-image/MemoryManagement.md#filtering-image-heap-pages-on-linux) and waits 30 seconds before trimming idle regions to avoid collections during short gaps between build phases.
+Scheduled stop-the-world collections appear as `Pause Adaptive GC` in the builder log.
+Earlier collector builds reported these as `Pause Degenerated GC (Outside of Cycle)` even when allocation succeeded.
 The builder uses Truffle latency mode with three compiler threads to limit first-tier compilation work and skip second-tier compilation during image generation.
 The builder compiles `njavac` with `-Ob`, Serial GC, run-time class loading, and Ristretto.
 The test records elapsed time, user and system CPU time, peak resident memory, and minor and major page faults in _njavac.json_ in the Bazel test outputs.
