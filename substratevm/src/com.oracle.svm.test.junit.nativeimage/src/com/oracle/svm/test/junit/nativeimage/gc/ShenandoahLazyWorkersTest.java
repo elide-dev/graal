@@ -122,6 +122,18 @@ public class ShenandoahLazyWorkersTest {
     }
 
     @Test
+    public void disabledGCLeavesThreadsDeferred() throws Exception {
+        Assume.assumeTrue(Platform.includedIn(Platform.LINUX.class) && ShenandoahOptions.deferServiceThreads() && ShenandoahOptions.isAdaptiveSVM());
+        if (GCTestSupport.runInChild(getClass(), "disabledGCLeavesThreadsDeferred", "-Xmx256m", "-XX:ShenandoahCollectionPolicy=off")) {
+            assertServiceThreads(0);
+            System.gc();
+            assertServiceThreads(0);
+            Assert.assertEquals(0, countThreads(CONTROLLER));
+            Assert.assertEquals(0, collectionCount());
+        }
+    }
+
+    @Test
     public void deferredServiceThreads() throws Exception {
         Assume.assumeTrue(ShenandoahOptions.deferServiceThreads());
         if (freshIsolate("deferredServiceThreads")) {
