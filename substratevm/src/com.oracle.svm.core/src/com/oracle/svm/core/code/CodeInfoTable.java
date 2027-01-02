@@ -217,18 +217,24 @@ public class CodeInfoTable {
     }
 
     public static void invalidateInstalledCode(SubstrateInstalledCode installedCode) {
+        tryInvalidateInstalledCode(installedCode);
+    }
+
+    /** Returns true only to the caller whose safepoint operation actually invalidated the code. */
+    public static boolean tryInvalidateInstalledCode(SubstrateInstalledCode installedCode) {
         InvalidateInstalledCodeOperation vmOp = new InvalidateInstalledCodeOperation(installedCode);
         vmOp.enqueue();
+        return vmOp.invalidated;
     }
 
     @Uninterruptible(reason = "Must prevent the GC from freeing the CodeInfo object.")
-    private static void invalidateInstalledCodeAtSafepoint(SubstrateInstalledCode installedCode, CodePointer codePointer) {
+    private static boolean invalidateInstalledCodeAtSafepoint(SubstrateInstalledCode installedCode, CodePointer codePointer) {
         /*
          * Don't try to invalidate the code if it was already invalidated earlier. It is essential
          * that we do this check in uninterruptible code because the GC can invalidate code as well.
          */
         if (!installedCode.isAlive()) {
-            return;
+            return false;
         }
 
         /*
@@ -242,7 +248,8 @@ public class CodeInfoTable {
             assert tether != null : "Invalidation can't be triggered before the code was fully installed.";
             CodeInfo info = CodeInfoAccess.convert(untetheredInfo, tether);
             // Multiple threads could trigger this method - only the first one must do something.
-            if (CodeInfoAccess.isAlive(info)) {
+            boolean alive = CodeInfoAccess.isAlive(info);
+            if (alive) {
                 invalidateCodeAtSafepoint0(info);
             }
             // If lazy deoptimization is enabled, the CodeInfo will not be removed immediately.
@@ -251,6 +258,7 @@ public class CodeInfoTable {
             } else {
                 assert CodeInfoAccess.getState(info) == CodeInfo.STATE_REMOVED_FROM_CODE_CACHE;
             }
+            return alive;
         } finally {
             CodeInfoAccess.releaseTether(untetheredInfo, tether);
         }
@@ -307,6 +315,7 @@ public class CodeInfoTable {
 
     private static class InvalidateInstalledCodeOperation extends JavaVMOperation {
         private final SubstrateInstalledCode installedCode;
+        private boolean invalidated;
 
         InvalidateInstalledCodeOperation(SubstrateInstalledCode installedCode) {
             super(VMOperationInfos.get(InvalidateInstalledCodeOperation.class, "Invalidate code", SystemEffect.SAFEPOINT));
@@ -317,7 +326,7 @@ public class CodeInfoTable {
         protected void operate() {
             counters().invalidateInstalledCodeCount.inc();
             CodePointer codePointer = Word.pointer(installedCode.getAddress());
-            invalidateInstalledCodeAtSafepoint(installedCode, codePointer);
+            invalidated = invalidateInstalledCodeAtSafepoint(installedCode, codePointer);
         }
     }
 }

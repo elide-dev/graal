@@ -93,6 +93,11 @@ public interface SubstrateInstalledCode {
      */
     void invalidate();
 
+    /** Invalidate after a deoptimization, preserving its reason for implementations that trace it. */
+    default void invalidate(DeoptimizationReason reason) {
+        invalidate();
+    }
+
     /**
      * Indicates whether the code associated with this method should be subject to profiling again
      * after invalidation.

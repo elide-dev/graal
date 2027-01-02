@@ -97,10 +97,18 @@ public final class SubstrateOptimizedCallTargetInstalledCode extends InstalledCo
 
     @Override
     public void invalidate() {
-        CodeInfoTable.invalidateInstalledCode(this); // calls clearAddress
-        SubstrateOptimizedCallTarget callTarget = callTargetRef.get();
-        if (callTarget != null) {
-            callTarget.onInvalidate(null, null, true);
+        invalidate(DeoptimizationReason.None);
+    }
+
+    @Override
+    public void invalidate(DeoptimizationReason reason) {
+        // Several threads can deoptimize the same installation. A stale notification can
+        // cancel the compilation already queued by the first thread.
+        if (isAlive() && CodeInfoTable.tryInvalidateInstalledCode(this)) {
+            SubstrateOptimizedCallTarget callTarget = callTargetRef.get();
+            if (callTarget != null) {
+                callTarget.onInvalidate(null, reason.name(), true);
+            }
         }
     }
 
@@ -108,8 +116,7 @@ public final class SubstrateOptimizedCallTargetInstalledCode extends InstalledCo
     public void onAssumptionInvalidated(Object source, CharSequence reason) {
         boolean wasActive = false;
         if (isAlive()) {
-            CodeInfoTable.invalidateInstalledCode(this); // calls clearAddress
-            wasActive = true;
+            wasActive = CodeInfoTable.tryInvalidateInstalledCode(this);
         } else {
             assert !isValid() : "Cannot be valid but not alive";
         }

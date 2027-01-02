@@ -986,7 +986,7 @@ public final class Deoptimizer {
         if (reprofile) {
             installedCode.reprofile();
         }
-        installedCode.invalidate();
+        installedCode.invalidate(nonNullReason);
         if (imageCode) {
             /*
              * Image code is never removed, so invalidating the code that owns it need not have
