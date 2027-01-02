@@ -19,11 +19,14 @@ def main(home, gc, provider, output):
 
         # Request the Espresso module path without binding the runner to a particular workload.
         args = generator_args(run, driver, ["-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "com.sun.tools.javac.Main"])
-        options = ("--gc=shenandoah", "-H:-UseCompressedReferences", f"-H:CLibraryPath={gc.parent}",
-                   "-H:ShenandoahGCMode=adaptive-svm", "-H:-DeleteLocalSymbols", "-H:+PreserveFramePointer",
+        options = ("--gc=shenandoah", "-H:+UseCompressedReferences", "-H:+UseCompressedReferenceShift", f"-H:CLibraryPath={gc.parent}",
+                   "-H:ShenandoahGCMode=adaptive-svm", "-H:+ReportExceptionStackTraces", "-H:-DeleteLocalSymbols", "-H:+PreserveFramePointer",
                    "-H:+IncludeNodeSourcePositions", "-H:+RuntimeDebugInfo", "-H:RuntimeDebugInfoFormat=perfmap",
+                   # Keep the fields used by the target's open-world snippets in the runner's hubs.
+                   "-J-Dsvm.builder.ristrettoTarget=true", "-H:+ClosedTypeWorld", "-H:-ClosedTypeWorldHubLayout",
+                   "-H:+ClassForNameRespectsClassLoader",
                    "-J-Xmx48g", "--parallelism=16", "-march=haswell")
-        build_runner(run, driver, args, work, runtime_class_loading=True, truffle_jit=True, ristretto=True,
+        build_runner(run, driver, args, work, runtime_class_loading=False, truffle_jit=True, ristretto=False,
                      provider=provider, optimization="-O3", builder_options=options)
         output.mkdir(exist_ok=True)
         shutil.move(work / "builder", output / "builder")

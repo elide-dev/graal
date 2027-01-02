@@ -18,17 +18,19 @@ def main(home, image, work, results):
         return subprocess.run(cmd, cwd=work, text=True, check=True, **kwargs)
 
     options = javac_options(ristretto=True)
-    options.insert(options.index("-H:+UnlockExperimentalVMOptions") + 1, "-H:-UseCompressedReferences")
+    unlock = options.index("-H:+UnlockExperimentalVMOptions") + 1
+    options[unlock:unlock] = ["-H:-UseCompressedReferences", "-H:+ReportExceptionStackTraces"]
     # The source JDK ships the SDK beside the JDK modules, outside lib/modules.
     modules = [
-        "jvmci/word.jar", "jvmci/collections.jar", "jvmci/nativeimage.jar",
+        "jvmci/word.jar", "jvmci/collections.jar",
         "svm/builder/espresso_svm.jar", "svm/builder/graal_options.jar", "truffle/truffle-compiler.jar",
     ]
-    module_path = os.pathsep.join(str(home / "lib" / jar) for jar in modules)
-    # Shenandoah requests huge pages only for the initial heap. This build fills the entire heap during analysis.
+    # Keep the support JARs private to the isolated VM. Let Shenandoah grow with demand.
     args = generator_args(run, home / "bin/native-image", [
         "-Dorg.graalvm.nativeimage.vmaccess.name=espresso", "--parallelism=16", "-march=haswell",
-        "--module-path", module_path, "-J-Xmx64g", "-J-Xms64g", "--color=never", *options,
+        # The SDK contributes C type annotations and must be scanned as an image module.
+        "--module-path", str(home / "lib/jvmci/nativeimage.jar"),
+        "-J-Xmx16g", "-J-Xms2g", "--color=never", *options,
     ])
     guest = work / "jdk"
     copy_without_hotspot(home, guest)
@@ -53,8 +55,13 @@ def main(home, image, work, results):
 
     # Override the two placeholder modules in the source JDK only in Espresso.
     upgrade = os.pathsep.join(str(guest / "lib/jvmci" / jar) for jar in ("graal.jar", "graal-management.jar"))
+    support = os.pathsep.join(str(guest / "lib" / jar) for jar in modules)
     engine_options = (f"-Dpolyglot.java.Properties.jdk.module.upgrade.path={upgrade}",
-                      "-XX:ShenandoahGCHeuristics=static", "-XX:+ShenandoahInitialHeapTHP", "-XX:+PrintGC",
+                      f"-Dsvm.modulesupport.guestSupportPath={support}", "-XX:+PrintGC",
+                      # Reuse low regions. Leave room above the active target for unusually
+                      # large live sets without fixing the committed heap at its maximum.
+                      "-XX:ShenandoahActiveHeapTarget=8g", "-XX:+ShenandoahPreferLowRegions",
+                      "-Dsvm.diagnostics.traceHostedSuites=true",
                       # Limit Truffle's competition with the 16 analysis and compilation workers in this process.
                       "-Dpolyglot.engine.Mode=latency", "-Dpolyglot.engine.CompilerThreads=3",
                       # Allow repeatedly invalidated guest methods to collect a fresh profile.

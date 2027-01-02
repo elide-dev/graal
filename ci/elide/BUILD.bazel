@@ -1,4 +1,5 @@
 load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 load(":terminus.bzl", "terminus_builder", "terminus_home")
 
@@ -49,18 +50,22 @@ py_binary(
 terminus_builder(
     name = "terminus_builder",
     bootstrap = ":bootstrap_terminus",
-    gc = "@labs_openjdk//:hotspot/libshenandoahgc-ur.a",
+    gc = "@labs_openjdk//:hotspot/libshenandoahgc-cr.a",
     home = ":terminus_jdk",
     provider = "//espresso-compiler-stub:vmaccess_provider_sources",
     tags = ["manual"],
     target_compatible_with = _LINUX_AMD64,
 )
 
-_PROBE = [
-    "terminus_builder.py",
-    "terminus_javac.py",
-    "terminus_jdk.py",
-]
+py_library(
+    name = "terminus_probe",
+    srcs = [
+        "terminus_builder.py",
+        "terminus_javac.py",
+        "terminus_jdk.py",
+    ],
+    imports = ["."],
+)
 
 py_test(
     name = "terminus_test",
@@ -68,15 +73,16 @@ py_test(
     srcs = [
         "pack_terminus.py",
         "test-terminus-builder.py",
-    ] + _PROBE,
+    ],
     imports = ["."],
     main = "test-terminus-builder.py",
+    deps = [":terminus_probe"],
 )
 
 py_test(
     name = "njavac",
     size = "enormous",
-    srcs = ["njavac.py"] + _PROBE,
+    srcs = ["njavac.py"],
     args = [
         "$(rootpath :terminus_jdk)",
         "$(rootpath :terminus_builder)",
@@ -94,4 +100,5 @@ py_test(
         "no-remote",
     ],
     target_compatible_with = _LINUX_AMD64,
+    deps = [":terminus_probe"],
 )
