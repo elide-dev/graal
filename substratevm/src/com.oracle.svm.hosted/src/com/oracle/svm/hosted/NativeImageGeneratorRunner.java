@@ -105,6 +105,7 @@ import jdk.vm.ci.runtime.JVMCI;
 
 public class NativeImageGeneratorRunner {
 
+    static final String GUEST_SUPPORT_PATH = "svm.modulesupport.guestSupportPath";
     public static final String NATIVE_IMAGE_MODULE_PREFIX = "org.graalvm.nativeimage.";
     public static final String IMAGE_BUILDER_ARG_FILE_OPTION = SharedConstants.IMAGE_BUILDER_ARG_FILE_OPTION;
 
@@ -369,6 +370,13 @@ public class NativeImageGeneratorRunner {
             Path snippets = guestSnippetPath();
             runtimeBytecodes = ModuleFinder.of(snippets).find(module.getName()).orElseThrow(
                             () -> UserError.abort("Missing module %s in Native Image runtime bytecodes at %s", module.getName(), snippets));
+            // The source JDK ships some dependencies of the upgraded compiler and snippets
+            // outside lib/modules. Resolve them in the isolated VM without making them image
+            // roots or letting them participate in application service and feature discovery.
+            String supportPath = System.getProperty(GUEST_SUPPORT_PATH);
+            if (supportPath != null && !supportPath.isEmpty()) {
+                vmModulePath.addAll(List.of(supportPath.split(File.pathSeparator)));
+            }
             vmModulePath.addFirst(snippets.toString());
             builder.addModule(module.getName());
             if (!jvmciGuestEnabled) {

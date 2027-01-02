@@ -589,13 +589,18 @@ public class ModuleLayerFeature implements InternalFeature {
         }
     }
 
+    private ModuleFinder upgradeModuleFinder() {
+        // The guest can replace JDK placeholder modules with different requires directives.
+        return NativeImageClassLoaderSupport.finderFor(isolated == null ? "jdk.module.upgrade.path" : "polyglot.java.Properties.jdk.module.upgrade.path");
+    }
+
     /**
      * This method is a custom version of jdk.internal.module.ModuleBootstrap#boot2() used to
      * compute the root module set that should be seen at image runtime. It reuses the same methods
      * as the original (via reflective invokes).
      */
     private Set<String> calculateRootModules(Collection<String> addModules) {
-        ModuleFinder upgradeModulePath = NativeImageClassLoaderSupport.finderFor("jdk.module.upgrade.path");
+        ModuleFinder upgradeModulePath = upgradeModuleFinder();
         ModuleFinder appModulePath = moduleLayerFeatureUtils.getAppModuleFinder();
         String mainModule = ModuleLayerFeatureUtils.getMainModuleName();
         Set<String> limitModules = HostedModuleSupport.parseModuleSetModifierProperty(HostedModuleSupport.PROPERTY_IMAGE_EXPLICITLY_LIMITED_MODULES);
@@ -620,7 +625,8 @@ public class ModuleLayerFeature implements InternalFeature {
         /*
          * We need to include module roots required for Native Image to work at runtime.
          */
-        ModuleFinder builderModuleFinder = isolated == null ? NativeImageClassLoaderSupport.finderFor("jdk.module.path") : null;
+        // Resolve transitive guest dependencies without adding support modules as application roots.
+        ModuleFinder builderModuleFinder = NativeImageClassLoaderSupport.finderFor(isolated == null ? "jdk.module.path" : NativeImageGeneratorRunner.GUEST_SUPPORT_PATH);
         if (builderModuleFinder != null) {
             systemModuleFinder = ModuleFinder.compose(systemModuleFinder, builderModuleFinder);
         }
@@ -781,6 +787,16 @@ public class ModuleLayerFeature implements InternalFeature {
         NativeImageClassLoaderSupport classLoaderSupport = cl.classLoaderSupport;
         ModuleFinder beforeFinder = isolated == null ? classLoaderSupport.modulepathModuleFinder : cl.guestModules;
         ModuleFinder afterFinder = classLoaderSupport.upgradeAndSystemModuleFinder;
+        if (isolated != null) {
+            ModuleFinder upgrades = upgradeModuleFinder();
+            if (upgrades != null) {
+                afterFinder = ModuleFinder.compose(upgrades, afterFinder);
+            }
+            ModuleFinder support = NativeImageClassLoaderSupport.finderFor(NativeImageGeneratorRunner.GUEST_SUPPORT_PATH);
+            if (support != null) {
+                afterFinder = ModuleFinder.compose(afterFinder, support);
+            }
+        }
         Configuration runtimeModuleLayerConfiguration;
         if (cfOverride == null) {
             List<Configuration> parentConfigs = parentLayers.stream().map(ModuleLayer::configuration).collect(Collectors.toList());
