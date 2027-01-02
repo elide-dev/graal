@@ -36,6 +36,10 @@ final class Target_java_text_BreakIterator {
 
     @Substitute
     private static BreakIterator getWordInstance(Locale locale) {
+        // ConditionalSpecialCasing uses the requested locale to find word boundaries for final sigma.
+        if (Locale.ROOT.equals(locale)) {
+            return (BreakIterator) Util_java_text_BreakIterator.ROOT_WORD_INSTANCE.clone();
+        }
         assert locale == Locale.getDefault();
         return (BreakIterator) Util_java_text_BreakIterator.WORD_INSTANCE.clone();
     }
@@ -61,6 +65,7 @@ final class Target_java_text_BreakIterator {
 
 final class Util_java_text_BreakIterator {
     static final BreakIterator WORD_INSTANCE = BreakIterator.getWordInstance();
+    static final BreakIterator ROOT_WORD_INSTANCE = BreakIterator.getWordInstance(Locale.ROOT);
     static final BreakIterator LINE_INSTANCE = BreakIterator.getLineInstance();
     static final BreakIterator CHARACTER_INSTANCE = BreakIterator.getCharacterInstance();
     static final BreakIterator SENTENCE_INSTANCE = BreakIterator.getSentenceInstance();
