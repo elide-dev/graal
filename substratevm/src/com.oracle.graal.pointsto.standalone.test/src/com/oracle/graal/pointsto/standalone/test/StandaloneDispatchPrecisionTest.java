@@ -25,6 +25,10 @@
 
 package com.oracle.graal.pointsto.standalone.test;
 
+import static org.junit.Assert.assertEquals;
+
+import java.util.Set;
+
 import org.junit.Test;
 
 import com.oracle.graal.pointsto.standalone.test.classes.StandaloneDispatchPrecisionCase;
@@ -62,5 +66,14 @@ public class StandaloneDispatchPrecisionTest extends StandaloneAnalysisTest {
         assertInvokeCallees(finalDispatch, findOnlyInvokeBci(finalDispatch),
                         findMethod(StandaloneDispatchPrecisionCase.FinalWorker.class, "work"));
         assertResultTypes(finalDispatch, StandaloneDispatchPrecisionCase.ResultC.class);
+
+        /*
+         * The implementation set spans all instantiated receivers, including the final receiver
+         * invoked directly above. It must be complete regardless of subtype discovery order.
+         */
+        var contract = findMethod(StandaloneDispatchPrecisionCase.Worker.class, "work");
+        assertEquals(Set.of(findMethod(StandaloneDispatchPrecisionCase.A.class, "work"),
+                        findMethod(StandaloneDispatchPrecisionCase.B.class, "work"),
+                        findMethod(StandaloneDispatchPrecisionCase.FinalWorker.class, "work")), contract.collectMethodImplementations(false));
     }
 }
