@@ -47,6 +47,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.HostModuleUtil;
 
 import jdk.internal.module.ServicesCatalog;
 
@@ -113,7 +114,7 @@ public class ServiceCatalogSupport {
             result.removeIf(provider -> omitted.contains(provider.providerName()));
         }
         if (sort) {
-            result.sort(Comparator.comparing(provider -> provider.module().getName()));
+            result.sort(Comparator.comparing(provider -> HostModuleUtil.hostedModuleName(provider.module())));
         }
         return new CopyOnWriteArrayList<>(result);
     }
@@ -127,11 +128,12 @@ public class ServiceCatalogSupport {
         boolean unordered = false;
         for (var provider : providers) {
             Module module = provider.module();
-            if (!module.isNamed() || module.getLayer() != first.getLayer() || module.getClassLoader() != first.getClassLoader()) {
+            String name = HostModuleUtil.hostedModuleName(module);
+            if (name == null || !HostModuleUtil.sameHostedModuleScope(module, first)) {
                 return false;
             }
-            unordered |= previous.compareTo(module.getName()) > 0;
-            previous = module.getName();
+            unordered |= previous.compareTo(name) > 0;
+            previous = name;
         }
         return unordered;
     }
