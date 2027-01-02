@@ -45,7 +45,7 @@ terminus_builder(
     bootstrap = ":bootstrap_terminus",
     gc = "@labs_openjdk//:hotspot/libshenandoahgc-ur.a",
     home = ":terminus_jdk",
-    provider = "//espresso-compiler-stub/src/com.oracle.truffle.espresso.vmaccess/src/com/oracle/truffle/espresso/vmaccess:com.oracle.truffle.espresso.vmaccess.srcs",
+    provider = "//espresso-compiler-stub:vmaccess_provider_sources",
     tags = ["manual"],
     target_compatible_with = _LINUX_AMD64,
 )
