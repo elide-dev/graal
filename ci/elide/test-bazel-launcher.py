@@ -13,6 +13,27 @@ launcher = runpy.run_path(str(Path(__file__).parent / "bin/bazel"))
 
 
 class BazelLauncherTest(unittest.TestCase):
+    def test_peer_pins_follow_the_selected_suites(self):
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.run") as run:
+            root = Path(directory)
+            (root / "common.json").write_text("{}")
+            js = root / "graaljs/graal-js"
+            python = root / "graalpython"
+            peers = {"graaljs": js.parent, "graalpython": python}
+            for suite in (js, python):
+                metadata = suite / f"mx.{suite.name}/suite.py"
+                metadata.parent.mkdir(parents=True)
+                metadata.write_text("suite = {}")
+            refresh = launcher["refresh_pins"]
+            refresh(root, root, peers)
+            refresh(root, root, peers)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-4:],
+                             ["--peer", f"graal-js={js}", "--peer", f"graalpython={python}"])
+            (js / "mx.graal-js/suite.py").write_text("suite = {'name': 'graal-js'}")
+            refresh(root, root, peers)
+            self.assertEqual(run.call_count, 2)
+
     def test_automatic_profile(self):
         for system, arch, profile in (
             ("Linux", "x86_64", "remote"),

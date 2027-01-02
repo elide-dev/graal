@@ -69,7 +69,10 @@ def main():
     parser.add_argument("version")
     parser.add_argument("platform", choices=natives.PLATFORMS)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--maven-only", action="store_true", help="Stage only the Maven tree at OUTPUT")
     args = parser.parse_args()
+    if args.maven_only and args.platform != "linux-amd64":
+        parser.error("Maven staging requires linux-amd64")
     os.environ.pop("MX_ALT_OUTPUT_ROOT", None)
     for peer in ("graaljs", "graalpython"):
         key = peer.upper() + "_SOURCE"
@@ -77,7 +80,7 @@ def main():
     flags = ["--//graal/vm:release_version=" + args.version]
     if args.platform == "macos-aarch64":
         flags.append("--macos_minimum_os=" + os.environ["MACOS_FLOOR"])
-    targets = ["@graal//graalpython:maven_native_resources"]
+    targets = [] if args.maven_only else ["@graal//graalpython:maven_native_resources"]
     primary = args.platform == "linux-amd64"
     bin_dir = info("workspace") / "bazel-bin"
     with tempfile.TemporaryDirectory(prefix="release_", dir=bin_dir.parent) as temp:
@@ -86,20 +89,23 @@ def main():
             maven(package, bin_dir, args.version)
             targets.append(f"//{package.name}:repository")
         bazel("build", "--config=download", "--tool_java_runtime_version=labsjdk_25", *flags, *targets)
-        if os.name == "nt":
-            bin_dir = Path(subprocess.check_output([*BAZEL, "info", *flags, "bazel-bin"],
-                                                    cwd=ROOT, text=True).strip())
-        [bundle] = (bin_dir / "external").glob("*/graalpython/maven_native_resources.zip")
-        unpack(bundle, args.output / "natives", args.platform, args.version)
+        if not args.maven_only:
+            if os.name == "nt":
+                bin_dir = Path(subprocess.check_output([*BAZEL, "info", *flags, "bazel-bin"],
+                                                        cwd=ROOT, text=True).strip())
+            [bundle] = (bin_dir / "external").glob("*/graalpython/maven_native_resources.zip")
+            unpack(bundle, args.output / "natives", args.platform, args.version)
         if primary:
-            repo = args.output / "maven"
-            shutil.copytree(bin_dir / package.name / "repository", repo, copy_function=shutil.copyfile)
+            repo = args.output if args.maven_only else args.output / "maven"
+            shutil.copytree(bin_dir / package.name / "repository", repo, copy_function=shutil.copyfile, dirs_exist_ok=True)
             for component in ("js/js-language", "js/js-typescript", "python/python-language",
                               "nativeimage/truffle-checkpoint"):
                 jar = repo / "org/graalvm" / component / args.version / f"{Path(component).name}-{args.version}.jar"
                 if not jar.is_file() or not jar.stat().st_size:
                     raise ValueError(f"Missing release artifact {jar}")
             subprocess.run([sys.executable, ROOT / "ci/elide/check-maven-closure.py", repo], check=True)
+            if args.maven_only:
+                return
             bazel("test", "--tool_java_runtime_version=labsjdk_25", *flags, "//graal/graaljs:test", "//graal/graalpy:test",
                   "@graal//truffle:sl.test.Fibonacci")
 

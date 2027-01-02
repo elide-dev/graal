@@ -16,8 +16,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[3]
-RULES_MX = "5a8fed317df23189091334203d8127559982dd97"
-SHA256 = "fa1a4befeaa2a200060210dce55160fff370675c07b7a21eecaad661efee79f9"
+RULES_MX = "061d5e73b566dbed500748283e0effaf3db2ed2f"
+SHA256 = "097236628be9ff1eeea668de328f2786ec1729e6018feac155cfecf0c7cf58e1"
 
 
 def workspace(cache, source):

@@ -94,30 +94,15 @@ jobs:
         if: matrix.sanitizer == 'asan'
         run: python3 graal/ci/elide/test-sanitizer-natives.py
       - name: Build and test sanitizer archives with Bazel
-        working-directory: graal
         env:
           VERSION: ${{ inputs.version }}
           SANITIZER: ${{ matrix.sanitizer }}
-          TOOLCHAIN: ${{ inputs.toolchain-version }}
-          GRAALPYTHON_SOURCE: ${{ github.workspace }}/graalpython
+          ELIDE_TOOLCHAIN_VERSION: ${{ inputs.toolchain-version }}
           BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
           GRAAL_BAZEL_REMOTE: auto
         run: |
-          unset MX_ALT_OUTPUT_ROOT
-          rm -rf ../sanitizer-out
-          mkdir ../sanitizer-out
-          workspace=$(bazelisk info workspace)
-          grep -Fx "ELIDE_TOOLCHAIN = \"$TOOLCHAIN\"" "$workspace/tools/cc/extensions.bzl"
-          platform="//tools/cc:linux_amd64_${SANITIZER}"
-          target="@graal//graalpython:sanitizer_${SANITIZER}"
-          # The test runs both native probes and, for ASan, the packaged JVM resource check.
-          bazelisk test --config=download "--platforms=$platform" \
-            "--extra_execution_platforms=//tools:linux_x86_64,$platform" \
-            "--//graal/vm:release_version=$VERSION" "$target" "${target}_test"
-          file="graalvm-natives-${VERSION}-linux-amd64-sanitizer-${SANITIZER}.tar.xz"
-          cp "$workspace"/bazel-bin/external/*/graalpython/"$file"{,.sha256} ../sanitizer-out/
-          cd ../sanitizer-out
-          sha256sum --check "$file.sha256"
+          rm -rf sanitizer-out
+          ./graal/ci/elide/build-sanitizer-natives.sh "$VERSION" "$SANITIZER" "$PWD/sanitizer-out"
       - name: Upload native-library add-on
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
