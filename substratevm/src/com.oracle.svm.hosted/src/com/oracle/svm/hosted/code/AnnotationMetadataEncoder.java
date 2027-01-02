@@ -30,6 +30,8 @@ import java.lang.annotation.AnnotationFormatError;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 import com.oracle.svm.util.OriginalClassProvider;
@@ -53,6 +55,14 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 public final class AnnotationMetadataEncoder {
 
     /**
+     * Default values can arrive in VM method order. Visit named elements in the same order
+     * during registration and encoding. Array elements retain their declared order.
+     */
+    private static Map<String, Object> orderedElements(Map<String, Object> elements) {
+        return elements.size() < 2 ? elements : new TreeMap<>(elements);
+    }
+
+    /**
      * Encodes {@code value} into {@code buf} in a format decoded by
      * {@code Target_sun_reflect_annotation_AnnotationParser#parseAnnotation2}.
      */
@@ -65,7 +75,7 @@ public final class AnnotationMetadataEncoder {
         Class<?> annotationType = OriginalClassProvider.getJavaClass(value.getAnnotationType());
         buf.putS4(encoders.classes.getIndex(annotationType));
         buf.putU2(value.getElements().size());
-        value.getElements().forEach((memberName, memberValue) -> {
+        orderedElements(value.getElements()).forEach((memberName, memberValue) -> {
             buf.putS4(encoders.memberNames.getIndex(memberName));
             encodeAnnotationMember(buf, memberValue, encoders);
         });
@@ -82,7 +92,7 @@ public final class AnnotationMetadataEncoder {
         }
         Class<?> annotationType = OriginalClassProvider.getJavaClass(value.getAnnotationType());
         encoders.classes.addObject(annotationType);
-        value.getElements().forEach((memberName, memberValue) -> {
+        orderedElements(value.getElements()).forEach((memberName, memberValue) -> {
             encoders.memberNames.addObject(memberName);
             registerAnnotationMember(memberValue, encoders);
         });
