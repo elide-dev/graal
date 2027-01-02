@@ -30,6 +30,7 @@ import java.nio.ByteOrder;
 import org.junit.Assert;
 import org.junit.Test;
 
+import com.oracle.svm.core.code.CodeInfoEncoder.Encoders;
 import com.oracle.svm.core.code.CodeInfoEncoder.Encoders.Member;
 
 import jdk.graal.compiler.core.common.util.FrequencyEncoder;
