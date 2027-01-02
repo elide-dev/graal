@@ -3,6 +3,9 @@ name: Elide sanitizer native libraries
 
 on:
   workflow_call:
+    secrets:
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       version:
         required: true
@@ -63,7 +66,16 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal
+      - name: Checkout graalpython
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: elide-dev/graalpython
+          ref: ${{ inputs.graalpython-ref }}
+          path: graalpython
+      - uses: ./graal/.github/actions/setup-bazel
+      # The negative fixtures use the installed driver to build intentionally invalid objects.
       - name: Install Elide toolchain and sanitizer add-on
+        if: matrix.sanitizer == 'asan'
         id: toolchain
         uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6  # v2026.12.5
         with:
@@ -72,70 +84,40 @@ jobs:
           sanitizer: ${{ matrix.sanitizer }}
       # The installer otherwise treats a missing ASan or TSan add-on as optional.
       - name: Require the matching sanitizer add-on
+        if: matrix.sanitizer == 'asan'
         env:
           EXPECTED: elide-toolchain-${{ inputs.toolchain-version }}-linux-amd64-sanitizer-${{ matrix.sanitizer }}.tar.xz
           INSTALLED: ${{ steps.toolchain.outputs.sanitizer-addon }}
         run: |
           [[ "$INSTALLED" == "$EXPECTED" ]] || { echo "::error::Expected $EXPECTED, got $INSTALLED"; exit 1; }
-      - name: Checkout graalpython
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          repository: elide-dev/graalpython
-          ref: ${{ inputs.graalpython-ref }}
-          path: graalpython
-      # The runners are persistent and shared with other workflows of this repository, which leave
-      # their own checkouts here (for example source/). mx resolves suites in sibling directories, so
-      # a second graal tree makes every suite import ambiguous ("Multiple suites match").
-      - name: Remove other workflows' checkouts
-        run: find . -mindepth 1 -maxdepth 1 ! -name graal ! -name graalpython ! -name refcache -print -exec rm -rf {} +
-      - name: Set up environment
-        run: |
-          {
-            echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")"
-            echo "MX=${PWD}/mx/mx"
-            echo "MX_PYTHON=python3"
-            echo "JAVA_HOME=${PWD}/labsjdk"
-            echo "LANG=C.UTF-8"
-            echo "LC_ALL=C.UTF-8"
-          } >> "${GITHUB_ENV}"
-      - name: Checkout mx
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          repository: graalvm/mx
-          ref: ${{ env.MX_VERSION }}
-          path: mx
-      - name: Fetch LabsJDK
-        run: |
-          # GitHub sometimes answers release-asset downloads with 504 for minutes at a time; retry.
-          for attempt in 1 2 3 4 5; do
-            if "${MX}" -p graal/vm --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to jdks --alias "${JAVA_HOME}"; then
-              break
-            fi
-            if [ "${attempt}" -eq 5 ]; then
-              echo "::error::fetch-jdk failed 5 times"
-              exit 1
-            fi
-            echo "fetch-jdk failed (attempt ${attempt}); retrying in $((attempt * 30))s"
-            sleep $((attempt * 30))
-          done
       - name: Test artifact validation
         if: matrix.sanitizer == 'asan'
         run: python3 graal/ci/elide/test-sanitizer-natives.py
-      - name: Build, inspect, and smoke-test native libraries
+      - name: Build and test sanitizer archives with Bazel
+        working-directory: graal
         env:
           VERSION: ${{ inputs.version }}
           SANITIZER: ${{ matrix.sanitizer }}
+          TOOLCHAIN: ${{ inputs.toolchain-version }}
+          GRAALPYTHON_SOURCE: ${{ github.workspace }}/graalpython
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+          GRAAL_BAZEL_REMOTE: auto
         run: |
-          rm -rf sanitizer-out
-          ./graal/ci/elide/build-sanitizer-natives.sh "${VERSION}" "${SANITIZER}" "${PWD}/sanitizer-out"
-      - name: Smoke-test packaged ASan resources in a JVM
-        if: matrix.sanitizer == 'asan'
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          python3 graal/ci/elide/check-sanitizer-resources.py "${ELIDE_TOOLCHAIN_HOME}" \
-            "${PWD}/sanitizer-out/graalvm-natives-${VERSION}-linux-amd64-sanitizer-asan" \
-            "${PWD}/sanitizer-out/work-asan/mxbuild"
+          unset MX_ALT_OUTPUT_ROOT
+          rm -rf ../sanitizer-out
+          mkdir ../sanitizer-out
+          workspace=$(bazelisk info workspace)
+          grep -Fx "ELIDE_TOOLCHAIN = \"$TOOLCHAIN\"" "$workspace/tools/cc/extensions.bzl"
+          platform="//tools/cc:linux_amd64_${SANITIZER}"
+          target="@graal//graalpython:sanitizer_${SANITIZER}"
+          # The test runs both native probes and, for ASan, the packaged JVM resource check.
+          bazelisk test --config=download "--platforms=$platform" \
+            "--extra_execution_platforms=//tools:linux_x86_64,$platform" \
+            "--//graal/vm:release_version=$VERSION" "$target" "${target}_test"
+          file="graalvm-natives-${VERSION}-linux-amd64-sanitizer-${SANITIZER}.tar.xz"
+          cp "$workspace"/bazel-bin/external/*/graalpython/"$file"{,.sha256} ../sanitizer-out/
+          cd ../sanitizer-out
+          sha256sum --check "$file.sha256"
       - name: Upload native-library add-on
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -145,4 +127,4 @@ jobs:
           retention-days: 7
       - name: Clean up
         if: always()
-        run: rm -rf graal graalpython mx sanitizer-out labsjdk jdks
+        run: rm -rf graal graalpython sanitizer-out
