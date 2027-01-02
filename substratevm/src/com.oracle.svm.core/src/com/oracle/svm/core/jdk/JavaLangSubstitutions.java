@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2007, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2007, 2027, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2020, 2020, Red Hat Inc. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
@@ -31,6 +31,7 @@ import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_
 
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
@@ -170,6 +171,51 @@ final class Target_java_lang_Integer {
     @AnnotateOriginal
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     native long longValue();
+}
+
+@TargetClass(className = "java.lang.ConditionalSpecialCasing$Entry")
+final class Target_java_lang_ConditionalSpecialCasing_Entry {
+    @Alias native int getCodePoint();
+
+    @Alias native String getLanguage();
+
+    @Alias native int getCondition();
+
+    @Alias native char[] getLowerCase();
+
+    @Alias native char[] getUpperCase();
+}
+
+@TargetClass(className = "java.lang.ConditionalSpecialCasing")
+final class Target_java_lang_ConditionalSpecialCasing {
+    @Alias static Target_java_lang_ConditionalSpecialCasing_Entry[] entry;
+
+    @Alias private static native boolean isConditionMet(String src, int index, Locale locale, int condition);
+
+    /*
+     * The JDK groups these few rules into identity-hashed sets. Use the original entries in
+     * table order so the image needs neither hash buckets nor collision chains. A matching
+     * locale-specific rule takes precedence regardless of where the default appears.
+     */
+    @Substitute
+    private static char[] lookUpTable(String src, int index, Locale locale, boolean lowerCase) {
+        int codePoint = src.codePointAt(index);
+        char[] fallback = null;
+        for (var rule : entry) {
+            if (rule.getCodePoint() != codePoint) {
+                continue;
+            }
+            String language = rule.getLanguage();
+            if ((language == null || language.equals(locale.getLanguage())) && isConditionMet(src, index, locale, rule.getCondition())) {
+                char[] result = lowerCase ? rule.getLowerCase() : rule.getUpperCase();
+                if (language != null) {
+                    return result;
+                }
+                fallback = result;
+            }
+        }
+        return fallback;
+    }
 }
 
 @TargetClass(className = "java.lang.StringLatin1")
