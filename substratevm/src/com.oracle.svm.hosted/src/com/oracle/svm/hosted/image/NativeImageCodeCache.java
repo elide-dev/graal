@@ -537,6 +537,17 @@ public abstract class NativeImageCodeCache {
         }
     }
 
+    private static <K, V> void forEachMember(Iterable<Map<K, V>> groups, Comparator<K> order, BiConsumer<K, V> action) {
+        List<Entry<K, V>> members = new ArrayList<>();
+        for (Map<K, V> group : groups) {
+            members.addAll(group.entrySet());
+        }
+        members.sort(Entry.comparingByKey(order));
+        for (Entry<K, V> entry : members) {
+            action.accept(entry.getKey(), entry.getValue());
+        }
+    }
+
     protected void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflection, CFunctionPointer firstMethod, UnsignedWord codeSize) {
         // Build run-time metadata.
         HostedFrameInfoCustomization frameInfoCustomization = new HostedFrameInfoCustomization();
@@ -615,36 +626,45 @@ public abstract class NativeImageCodeCache {
         Map<AnalysisType, Map<AnalysisField, ConditionalRuntimeValue<Field>>> configurationFields = reflectionSupport.getReflectionFields();
         Map<AnalysisType, Map<AnalysisMethod, ConditionalRuntimeValue<Executable>>> configurationExecutables = reflectionSupport.getReflectionExecutables();
 
-        reflectionSupport.getHeapReflectionFields().forEach(((analysisField, reflectField) -> {
+        /*
+         * Registration order breaks frequency ties in the object constant pool. Preserve the
+         * precedence of objects already in the heap over configured entries, but visit members
+         * in hosted signature order within each group.
+         */
+        Comparator<AnalysisMethod> methodOrder = Comparator.comparing(hUniverse::lookup, HostedUniverse.METHOD_COMPARATOR);
+        Comparator<AnalysisField> fieldOrder = Comparator.comparing((AnalysisField f) -> hUniverse.lookup(f.getDeclaringClass()), HostedUniverse.TYPE_COMPARATOR)
+                        .thenComparing(AnalysisField::getName)
+                        .thenComparing(f -> f.getType().getName());
+        forEachMember(List.of(reflectionSupport.getHeapReflectionFields()), fieldOrder, (analysisField, reflectField) -> {
             if (includedFields.add(analysisField)) {
                 HostedField hostedField = hUniverse.lookup(analysisField);
                 runtimeMetadataEncoder.addHeapAccessibleObjectMetadata(hostedField, reflectField,
                                 configurationFields.getOrDefault(analysisField.getDeclaringClass(), Collections.emptyMap()).containsKey(analysisField));
             }
-        }));
+        });
 
-        reflectionSupport.getHeapReflectionExecutables().forEach(((analysisMethod, reflectMethod) -> {
+        forEachMember(List.of(reflectionSupport.getHeapReflectionExecutables()), methodOrder, (analysisMethod, reflectMethod) -> {
             if (includedMethods.add(analysisMethod)) {
                 HostedMethod hostedMethod = hUniverse.lookup(analysisMethod);
                 runtimeMetadataEncoder.addHeapAccessibleObjectMetadata(hostedMethod, reflectMethod,
                                 configurationExecutables.getOrDefault(analysisMethod.getDeclaringClass(), Collections.emptyMap()).containsKey(analysisMethod));
             }
-        }));
+        });
 
-        configurationFields.forEach((_, classFields) -> classFields.forEach((analysisField, reflectField) -> {
+        forEachMember(configurationFields.values(), fieldOrder, (analysisField, reflectField) -> {
             if (includedFields.add(analysisField)) {
                 HostedField hostedField = hUniverse.lookup(analysisField);
                 runtimeMetadataEncoder.addReflectionFieldMetadata(hostedField, reflectField);
             }
-        }));
+        });
 
-        configurationExecutables.forEach((_, classMethods) -> classMethods.forEach((analysisMethod, reflectMethod) -> {
+        forEachMember(configurationExecutables.values(), methodOrder, (analysisMethod, reflectMethod) -> {
             if (includedMethods.add(analysisMethod)) {
                 HostedMethod method = hUniverse.lookup(analysisMethod);
                 JavaConstant accessor = reflectionSupport.getAccessor(analysisMethod);
                 runtimeMetadataEncoder.addReflectionExecutableMetadata(method, reflectMethod, accessor);
             }
-        }));
+        });
 
         for (Object field : reflectionSupport.getHidingReflectionFields()) {
             AnalysisField analysisField = (AnalysisField) field;
